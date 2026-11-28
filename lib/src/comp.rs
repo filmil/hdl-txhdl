@@ -1768,7 +1768,7 @@ impl_join!(A 0, B 1, C 2, D 3, E 4, G 5);
 mod clock {
     use std::any::TypeId;
     use std::cell::{Cell, RefCell};
-    use std::collections::HashMap;
+    use std::collections::BTreeMap;
 
     /// A clock as the executor sees it.
     #[derive(Clone, Copy, PartialEq)]
@@ -1794,6 +1794,74 @@ mod clock {
         pub edge: u64,
     }
 
+    /// What the executor keeps of one process: its domain, and the
+    /// waits that have completed in it at one time step.
+    #[derive(Default)]
+    pub struct Slot {
+        /// Nothing until the process has crossed an edge.
+        pub proc_: Option<Proc>,
+        /// The step the waits below completed at.
+        done_at: u64,
+        /// The first wait, by address, to complete at `done_at`, kept
+        /// here so that a process of one wait a step allocates nothing.
+        first: usize,
+        /// The others that completed at it, in a group.
+        more: Vec<usize>,
+    }
+
+    impl Slot {
+        /// Whether `wait` has completed at the step `now`.
+        pub fn done(&self, wait: usize, now: u64) -> bool {
+            self.done_at == now
+                && (self.first == wait || self.more.contains(&wait))
+        }
+        /// Note that `wait` completed at `now`. Time only goes
+        /// forward, so what an earlier step left is of no more use.
+        pub fn complete(&mut self, wait: usize, now: u64) {
+            if self.done_at != now {
+                self.done_at = now;
+                self.first = wait;
+                self.more.clear();
+            } else if !self.done(wait, now) {
+                self.more.push(wait);
+            }
+        }
+    }
+
+    /// The processes. `process` numbers them in order from 1, and one
+    /// of them lies in a list at the place its number gives, so that a
+    /// wait finds its process without hashing anything (issue 2089).
+    pub struct Procs {
+        own: Vec<Slot>,
+        /// A wait polled with a waker that `process` did not make is
+        /// told apart by that waker's data all the same, which may be
+        /// any value at all, too large for a place in a list.
+        other: BTreeMap<usize, Slot>,
+    }
+
+    impl Procs {
+        pub const fn new() -> Self {
+            Procs {
+                own: Vec::new(),
+                other: BTreeMap::new(),
+            }
+        }
+        /// What is kept of process `p`, if anything is.
+        pub fn get(&self, p: usize) -> Option<&Slot> {
+            self.own.get(p).or_else(|| self.other.get(&p))
+        }
+        /// The place for process `p`, made if there is none.
+        pub fn slot(&mut self, p: usize) -> &mut Slot {
+            if p >= self.own.len() {
+                if p >= NEXT.with(|n| n.get()) {
+                    return self.other.entry(p).or_default();
+                }
+                self.own.resize_with(p + 1, Slot::default);
+            }
+            &mut self.own[p]
+        }
+    }
+
     thread_local! {
         pub static TIME: Cell<u64> = const { Cell::new(0) };
         pub static NEXT: Cell<usize> = const { Cell::new(1) };
@@ -1805,12 +1873,10 @@ mod clock {
         pub static PARALLEL: Cell<u32> = const { Cell::new(0) };
         /// The step at which the innermost group crossed its edge.
         pub static GROUP_EDGE: Cell<Option<u64>> = const { Cell::new(None) };
-        pub static PROCS: RefCell<HashMap<usize, Proc>> =
-            RefCell::new(HashMap::new());
-        /// Per process and wait: the last step it completed at, so a
-        /// wait in a group completes once per edge.
-        pub static DONE: RefCell<HashMap<(usize, usize), u64>> =
-            RefCell::new(HashMap::new());
+        /// Per process, its domain and the waits it completed in
+        /// this step, so a wait in a group completes once per edge.
+        pub static PROCS: RefCell<Procs> =
+            const { RefCell::new(Procs::new()) };
         /// Drives scheduled this step, applied when it ends.
         pub static COMMITS: RefCell<Vec<std::rc::Rc<dyn super::Commit>>> =
             RefCell::new(Vec::new());
@@ -1925,7 +1991,12 @@ impl Future for Tick {
         let p = cx.waker().data() as usize;
         let key = &*self as *const Tick as usize;
         let now = now();
-        let proc_ = clock::PROCS.with(|m| m.borrow().get(&p).copied());
+        // What the process has crossed, and whether this wait has not
+        // completed in it at this step.
+        let (proc_, fresh) = clock::PROCS.with(|m| match m.borrow().get(p) {
+            Some(s) => (s.proc_, !s.done(key, now)),
+            None => (None, true),
+        });
         // An operator's cycle is in the process's own clock; a process
         // that has crossed no edge yet is in the default clock.
         let clk = self
@@ -1938,12 +2009,14 @@ impl Future for Tick {
         let grouped = clock::PARALLEL.with(|g| g.get()) > 0;
         if !crossed && clk.edge_at(now, self.edge) {
             clock::PROCS.with(|m| {
-                m.borrow_mut().insert(p, clock::Proc { clk, edge: now })
+                let mut m = m.borrow_mut();
+                let s = m.slot(p);
+                s.proc_ = Some(clock::Proc { clk, edge: now });
+                s.complete(key, now);
             });
             if grouped {
                 clock::GROUP_EDGE.with(|g| g.set(Some(now)));
             }
-            clock::DONE.with(|d| d.borrow_mut().insert((p, key), now));
             clock::EDGE.with(|e| e.set(Some((clk, self.edge))));
             return Poll::Ready(());
         }
@@ -1951,10 +2024,8 @@ impl Future for Tick {
         // waits of the group complete at it too, each once.
         let group_here =
             grouped && clock::GROUP_EDGE.with(|g| g.get()) == Some(now);
-        let fresh =
-            clock::DONE.with(|d| d.borrow().get(&(p, key)) != Some(&now));
         if group_here && crossed && fresh {
-            clock::DONE.with(|d| d.borrow_mut().insert((p, key), now));
+            clock::PROCS.with(|m| m.borrow_mut().slot(p).complete(key, now));
             clock::EDGE.with(|e| e.set(Some((clk, self.edge))));
             return Poll::Ready(());
         }
@@ -1968,8 +2039,8 @@ pub(crate) fn process_in<C: Clock>() -> Waker {
     let w = process();
     let p = w.data() as usize;
     let clk = clk_of::<C>();
-    clock::PROCS
-        .with(|m| m.borrow_mut().insert(p, clock::Proc { clk, edge: now() }));
+    let proc_ = Some(clock::Proc { clk, edge: now() });
+    clock::PROCS.with(|m| m.borrow_mut().slot(p).proc_ = proc_);
     w
 }
 
@@ -2934,6 +3005,71 @@ mod mem_tests {
         for a in 0..4usize {
             assert_eq!(m.read(a).raw() as usize, a + 10);
         }
+    }
+}
+
+/// What the executor keeps of a process: a group of waits is one wait
+/// at each edge, and a process is told apart by its waker's data,
+/// whoever made the waker (issue 2089).
+#[cfg(test)]
+mod process_tests {
+    use super::{now, rising, run_for, settle, Clock, DefaultClock, Tick};
+    use std::cell::Cell;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::rc::Rc;
+    use std::task::{Context, RawWaker, RawWakerVTable, Waker};
+
+    const CYCLE: usize = DefaultClock::PERIOD as usize;
+
+    #[test]
+    fn a_group_is_one_wait_at_each_edge() {
+        let passes = Rc::new(Cell::new(0));
+        let seen = passes.clone();
+        run_for(
+            async move {
+                loop {
+                    crate::parallel!(
+                        rising::<DefaultClock>(),
+                        rising::<DefaultClock>()
+                    )
+                    .await;
+                    seen.set(seen.get() + 1);
+                }
+            },
+            10 * CYCLE,
+        );
+        assert_eq!(passes.get(), 10);
+    }
+
+    /// Poll a new wait each step until it completes, and say when.
+    fn next_edge(cx: &mut Context<'_>) -> u64 {
+        let mut wait: Tick = rising::<DefaultClock>();
+        for _ in 0..2 * CYCLE {
+            if Pin::new(&mut wait).poll(cx).is_ready() {
+                return now();
+            }
+            settle();
+        }
+        panic!("no edge in two cycles");
+    }
+
+    #[test]
+    fn a_waker_of_ones_own_names_a_process() {
+        fn nop(_: *const ()) {}
+        fn clone(p: *const ()) -> RawWaker {
+            RawWaker::new(p, &VT)
+        }
+        static VT: RawWakerVTable = RawWakerVTable::new(clone, nop, nop, nop);
+        // No number `process` gives out comes near this one.
+        let data = usize::MAX as *const ();
+        // Safety: no function of the table reads the data.
+        let w = unsafe { Waker::from_raw(RawWaker::new(data, &VT)) };
+        let mut cx = Context::from_waker(&w);
+        let first = next_edge(&mut cx);
+        // It has crossed this edge, so the next wait is the next one.
+        let second = next_edge(&mut cx);
+        assert_eq!(second - first, CYCLE as u64);
     }
 }
 
