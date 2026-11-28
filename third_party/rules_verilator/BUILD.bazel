@@ -32,7 +32,8 @@ sh_test(
     data = [
         "//docs:rstcheck_reset_vsim_test",
         "@llvm_toolchain_llvm//:bin/llvm-readelf",
-        # llvm-readelf is a symlink to it.
+        # llvm-readelf is a symlink to it. This toolchain's loads no
+        # library of LLVM's own, only libm, libz and libc of the host.
         "@llvm_toolchain_llvm//:bin/llvm-readobj",
     ],
     # An ELF simulation and a Linux link option.
