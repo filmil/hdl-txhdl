@@ -12,12 +12,24 @@ Every tool is named by a `Label`, so that it is TxHDL's whichever
 repository calls the macro: a module that depends on TxHDL proves its
 own units with TxHDL's SymbiYosys, Yosys and z3 (issue 2087). A string
 label in a macro would be resolved in the caller's repository.
+
+A workspace that depends on TxHDL registers nothing of its own for
+`formal_test` and `formal_run`: Python 3.12 comes from TxHDL's
+`python.toolchain`, the shell from `rules_shell`, and C and C++ from
+TxHDL's LLVM toolchain. `formal_trace` draws with `//tools/dt2tikz`, a
+Rust binary, so it needs the Rust toolchain that the root module
+registers, since `rules_rust` reads one only from there. `//tests/consumer/formal` uses all three
+from such a workspace, by hand through `//tests:consumer_check`.
 """
 
 load("//tools:quiet.bzl", "quiet_cmd")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
 _SBY = Label("//third_party/sby:sby")
+# The host's interpreter, not the toolchain's: formal.sh runs Yosys's
+# SMT helpers with it, on the machine that runs the test or the action,
+# and this tree runs both there, on linux/amd64. Its version is the one
+# //third_party/sby pins; the comment there says where else it is named.
 _PYTHON = Label("@python_3_12_host//:python")
 _FORMAL_SH = Label("//tools/formal:formal.sh")
 _VCDCVT = Label("@multitool//tools/vcdcvt")
@@ -96,13 +108,16 @@ def formal_run(name, verilog, top, mode = "prove", depth = 20, expect = 0, **kwa
         **kwargs
     )
 
-def formal_trace(name, run, signals, width = None, until = None, tex_sources = "//docs:tex_sources"):
+def formal_trace(name, run, signals, width = None, until = None, tex_sources = None):
     """The trace a `formal_run` wrote, drawn as a timing diagram,
     `NAME_timing.tex`, through the same three tools a `waveform()`
     uses on a run's FST; a counterexample or the path to a cover point
-    is a picture rather than a file, and `NAME_width_test` says that
-    it fits its column of the document in `tex_sources`, which is the
-    caller's: a string, resolved in the caller's repository."""
+    is a picture rather than a file.
+
+    With `tex_sources`, the caller's document's sources, a label of the
+    caller's own, `NAME_width_test` says that the drawing fits its
+    column there. Without it there is no width test, for a caller with
+    no document."""
     native.genrule(
         name = name + "_db",
         srcs = [run + ".vcd"],
@@ -132,6 +147,8 @@ def formal_trace(name, run, signals, width = None, until = None, tex_sources = "
               " --order " + order + " --color" + cut + " > $@",
         tools = [_DT2TIKZ],
     )
+    if not tex_sources:
+        return
     sh_test(
         name = name + "_width_test",
         srcs = [_FIGWIDTH_CHECK],
