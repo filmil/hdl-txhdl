@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# A patch to `rules_verilator` (Bazel Central Registry, from the
+# bazel_rules_hdl authors, Apache-2.0, LICENSE beside this file): its
+# Verilated runtime links libatomic statically, so that a Verilated
+# simulation runs on a host without libatomic.so.1 (issue 2078). The
+# module is not ours; the change goes upstream only with a separate word.
+exports_files(["libatomic_static.patch"])

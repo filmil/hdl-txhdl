@@ -1,0 +1,22 @@
+Link libatomic statically into Verilated simulations.
+
+rules_verilator's verilated_runtime adds -latomic on Linux, so every
+verilator_cc_library's binary needs libatomic.so.1 from the host that
+runs it. -l:libatomic.a links the toolchain's static archive instead.
+https://git.hdlfactory.com/HDL/txhdl/issues/2078
+
+--- a/verilator/BUILD.bazel	2026-11-28 10:54:00.756842404 +0100
++++ b/verilator/BUILD.bazel	2026-11-28 10:54:00.779842254 +0100
+@@ -32,8 +32,11 @@
+ 
+ cc_library(
+     name = "verilated_runtime",
++    # libatomic linked statically, from the toolchain's own search path,
++    # so that a Verilated simulation does not load libatomic.so.1 from the
++    # host that runs it.
+     linkopts = select({
+-        ":linux": ["-latomic"],
++        ":linux": ["-l:libatomic.a"],
+         "//conditions:default": [],
+     }),
+     visibility = ["//visibility:public"],

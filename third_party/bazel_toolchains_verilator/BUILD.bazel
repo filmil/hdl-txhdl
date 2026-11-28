@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# A patch to `bazel_toolchains_verilator`, the module that fetches the
+# prebuilt Verilator (https://github.com/filmil/bazel_toolchains_verilator,
+# Apache-2.0, LICENSE beside this file). It ships a libatomic.so.1 beside
+# the binary, so that a host without one can run it (issue 2078). It is to
+# be offered upstream once the upstream change is agreed; drop this when a
+# release of the module carries it.
+exports_files(["libatomic.patch"])
