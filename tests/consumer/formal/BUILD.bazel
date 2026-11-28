@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# TxHDL's formal_test, loaded from a workspace that depends on TxHDL
+# (issue 2087): its tools are TxHDL's, whichever repository calls it.
+# The counter proves; the broken counter, which wraps one step late,
+# fails in the solver. //tests:consumer_check runs both from
+# tests/consumer, where they are the workspace's own targets; inside
+# TxHDL's tree they are TxHDL's, and prove the same.
+load("@txhdl//tools/formal:defs.bzl", "formal_test")
+
+formal_test(
+    name = "counter_proof_test",
+    top = "counter",
+    verilog = "counter.v",
+)
+
+formal_test(
+    name = "counter_broken_proof_test",
+    expect = 2,
+    top = "counter_broken",
+    verilog = "counter_broken.v",
+)

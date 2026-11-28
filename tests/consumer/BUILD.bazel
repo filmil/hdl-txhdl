@@ -1,3 +1,4 @@
 # SPDX-License-Identifier: Apache-2.0
-# Empty: the workspace builds TxHDL's targets, not its own. See
-# MODULE.bazel beside it, and //tests:consumer_check.
+# Empty: the workspace builds TxHDL's targets, and the proofs in
+# formal/ (issue 2087). See MODULE.bazel beside it, and
+# //tests:consumer_check.

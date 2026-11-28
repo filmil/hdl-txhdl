@@ -2,9 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 #
 # Whether TxHDL's programs for the core build from a workspace that
-# depends on TxHDL (issue 1001): runs a Bazel of its own in
-# tests/consumer, whose MODULE.bazel is what such a workspace writes,
-# and analyses the targets that failed there. It fetches what TxHDL
+# depends on TxHDL (issue 1001), and whether such a workspace proves its
+# own units with TxHDL's formal_test (issue 2087): runs a Bazel of its
+# own in tests/consumer, whose MODULE.bazel is what such a workspace
+# writes, and analyses the targets that failed there. With --build it
+# builds them, and runs the workspace's two proofs: one must hold and
+# one must fail in the solver. It fetches what TxHDL
 # fetches, into an output base of its own, so it is run by hand:
 #
 #   bazel run //tests:consumer_check            # analysis only
@@ -28,6 +31,10 @@ targets=(
 	@txhdl//zephyr:hello_world
 	@txhdl//soc:demo
 	@txhdl//docs:soc_scene
+	//formal:all
 )
 bazel build "${mode[@]}" "${flags[@]}" "${targets[@]}"
+if [[ ${#mode[@]} -eq 0 ]]; then
+	bazel test "${flags[@]}" //formal:all
+fi
 echo "consumer_check: ${targets[*]} $([[ ${#mode[@]} -gt 0 ]] && echo analyse || echo build) from a dependent workspace"
