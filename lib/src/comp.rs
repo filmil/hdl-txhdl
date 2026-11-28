@@ -1843,8 +1843,13 @@ mod clock {
             s.complete(8, 0);
             assert!(s.done(7, 0) && s.done(8, 0));
             assert_eq!(s.more, [8]);
-            // The next step starts with nothing done.
+            // The next step starts with nothing done, and its first
+            // wait leaves nothing of the step before.
             assert!(!s.done(7, 1) && !s.done(8, 1));
+            s.complete(9, 1);
+            assert!(s.done(9, 1));
+            assert!(!s.done(8, 1), "the group of the step before is gone");
+            assert!(s.more.is_empty());
         }
     }
 
@@ -2082,6 +2087,12 @@ pub(crate) fn process_in<C: Clock>() -> Waker {
 
 /// The table of the wakers `process` makes. None of them wakes
 /// anything, and the runtime knows its own by this table.
+///
+/// It is known by its address. It is a `static`, which is one thing in
+/// a program, where a `const` could be many; the runtime relies on no
+/// linker folding it into another table of the same contents, as
+/// folding identical data and code (`--icf=all`) might. Nothing in
+/// this tree asks a linker to fold.
 static PROCESS: RawWakerVTable =
     RawWakerVTable::new(clone_process, ignore, ignore, ignore);
 
@@ -3159,6 +3170,19 @@ mod process_tests {
         let theirs: Vec<Waker> = (0..4).map(|_| process()).collect();
         assert!(poll_new(&theirs[3]).is_ready());
         assert!(poll_new(&mine).is_pending(), "it crossed one edge twice");
+    }
+
+    #[test]
+    fn a_clone_of_a_process_s_waker_is_that_process() {
+        let theirs = process();
+        let copy = theirs.clone();
+        next_edge(&theirs);
+        // The copy names the same process, which has crossed this edge.
+        assert!(poll_new(&copy).is_pending(), "the clone was another");
+        settle();
+        // And what is crossed through the copy, the process has crossed.
+        next_edge(&copy);
+        assert!(poll_new(&theirs).is_pending());
     }
 
     #[test]

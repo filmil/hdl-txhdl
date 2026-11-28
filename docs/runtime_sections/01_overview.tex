@@ -192,7 +192,8 @@ at the top of a loop, is read in the previous step and before that
 step's drives commit; state is read after the wait.
 
 \textbf{A process is its waker.} The executor tells processes apart by
-the data pointer of the waker they are polled with. \code{join2} and
+the waker they are polled with: by its data, and by whether the runtime
+made it. \code{join2} and
 \code{join\_all} give each child a fresh one, so the rule above holds
 per process rather than per unit.
 The runtime numbers the wakers it makes in order, and what it keeps of
