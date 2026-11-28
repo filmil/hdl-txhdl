@@ -1,0 +1,35 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# A patch to `rules_verilator` (Bazel Central Registry, from the
+# bazel_rules_hdl authors, Apache-2.0, LICENSE beside this file): its
+# Verilated runtime links libatomic statically, so that a Verilated
+# simulation runs on a host without libatomic.so.1 (issue 2078). The
+# module is not ours; the change goes upstream only with a separate word.
+#
+# -l:libatomic.a is a link option, not a dependency: it resolves against
+# the sysroot because the LLVM toolchain with that sysroot is the only C++
+# toolchain this tree registers on Linux. No target here makes a shared
+# library of a Verilated model, the one place a static libatomic would
+# need to be position-independent and could be linked twice.
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+exports_files(
+    ["libatomic_static.patch"],
+    visibility = ["//:__pkg__"],
+)
+
+# A Verilated simulation, as built here, does not load libatomic.so.1.
+# Continuous integration's hosts have the library, so a run there would
+# not notice if this patch were lost; this test does, on any host.
+sh_test(
+    name = "simulation_needs_no_libatomic_test",
+    srcs = ["simulation_needs_no_libatomic_test.sh"],
+    args = [
+        "$(rootpath @llvm_toolchain_llvm//:bin/llvm-readelf)",
+        "$(rootpath //docs:rstcheck_reset_vsim_test)",
+    ],
+    data = [
+        "//docs:rstcheck_reset_vsim_test",
+        "@llvm_toolchain_llvm//:bin/llvm-readelf",
+    ],
+)

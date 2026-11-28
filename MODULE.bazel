@@ -218,6 +218,18 @@ bazel_dep(name = "rules_nvc", version = "4.7.0")
 # and is not built here): the same lowered designs, as Verilog, are simulated against
 # the same traces, so both emitters are checked.
 bazel_dep(name = "rules_verilator", version = "1.1.2")
+
+# Its Verilated runtime adds -latomic on Linux, so every simulation it
+# builds needs libatomic.so.1 from the host that runs it (issue 2078).
+# The patch links the toolchain's static libatomic.a instead.
+# No version here: the bazel_dep above, and the dependency graph, decide
+# it, and a new version the patch no longer applies to fails to fetch,
+# loudly, rather than being held back here without a word.
+single_version_override(
+    module_name = "rules_verilator",
+    patch_strip = 1,
+    patches = ["//third_party/rules_verilator:libatomic_static.patch"],
+)
 bazel_dep(name = "rules_verilog", version = "1.4.3")
 bazel_dep(name = "rules_cc", version = "0.2.27")
 
@@ -260,9 +272,26 @@ register_toolchains("@llvm_toolchain//:cc-toolchain-x86_64-linux")
 # binary comes from changes.
 bazel_dep(name = "bazel_toolchains_verilator", version = "0.1.0")
 
+# The binary is linked against libatomic, and a host without
+# libatomic.so.1 cannot run it (issue 2078). The patch lets the module
+# ship one beside the binary; it is the sysroot's below, GCC 10's, whose
+# interface is stable. libstdc++ and libgcc_s are still the host's: the
+# sysroot's are older than the GCC 13 that built the binary. Drop the
+# override when a release of the module carries the change. No version
+# here, as for rules_verilator's above, so that a new release the patch
+# does not fit fails loudly.
+single_version_override(
+    module_name = "bazel_toolchains_verilator",
+    patch_strip = 1,
+    patches = ["//third_party/bazel_toolchains_verilator:libatomic.patch"],
+)
+
 verilator_binary = use_extension(
     "@bazel_toolchains_verilator//verilator:extension.bzl",
     "verilator_binary",
+)
+verilator_binary.use(
+    libatomic = "@sysroot_bullseye//:tree/usr/lib/x86_64-linux-gnu/libatomic.so.1",
 )
 use_repo(verilator_binary, "verilator_prebuilt")
 
