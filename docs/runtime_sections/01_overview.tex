@@ -195,9 +195,14 @@ step's drives commit; state is read after the wait.
 the data pointer of the waker they are polled with. \code{join2} and
 \code{join\_all} give each child a fresh one, so the rule above holds
 per process rather than per unit.
-The runtime numbers the wakers it makes in order, and what it keeps of a
-process, the clock it is in and the waits it has completed at this step,
-lies in a list at that number, so that a wait hashes nothing.
+The runtime numbers the wakers it makes in order, and what it keeps of
+one of its processes lies in a list at that number, so that a wait hashes
+nothing: the clock it is in, the last step it crossed an edge of it, and
+the waits it completed at that step.
+The list has a place for every number up to the highest that has crossed
+an edge, and gives none back when a process is dropped.
+A waker that somebody else made is known by its table of functions and
+kept apart, in a map by its data.
 \code{parallel!} keeps its futures in
 the one process, which is the difference between the two: \code{join2}
 forks, \code{parallel!} does not.
