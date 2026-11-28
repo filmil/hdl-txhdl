@@ -77,6 +77,9 @@ pub async fn cycles(n: usize) {
 /// advances and no input is taken, so the stall reaches the sender
 /// through the input channel's `ready`, and what `drive` holds is never
 /// more than the pipeline's depth (issue 730).
+///
+/// Its future is neither `Send` nor `Sync`: each invocation is a
+/// process, which belongs to the thread that made it (issue 2093).
 pub async fn drive<I, O, C, F, Fut>(f: F, input: Rx<I, C>, output: Tx<O, C>)
 where
     I: Transaction,

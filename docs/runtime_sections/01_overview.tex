@@ -208,9 +208,15 @@ So the list holds as many places as the most processes alive at once
 in the run so far, however many the run has made; it does not shrink
 when fewer are alive.
 A waker of the runtime's own also carries the generation of its
-number's place, which goes up each time the number is given back, so
-that a clone of a waker kept after its process is dropped is refused in
-a build with debug assertions rather than taken for the next process.
+number's place, which goes up each time the number is given back, and
+each thread's places start at a generation of the thread's own.
+A wait polled with a waker of an earlier generation, of another thread,
+or past the thread's list is refused in every build, with a panic,
+rather than taken for another process.
+A place whose generation would wrap is retired instead of given back.
+A process belongs to the thread that made it: the owners of processes,
+and with them \code{join2}, \code{join\_all}, \code{Running} and a
+pipeline's \code{drive}, are neither \code{Send} nor \code{Sync}.
 A waker that somebody else made is known by its table of functions and
 kept apart, in a map by its data.
 \code{parallel!} keeps its futures in

@@ -1575,7 +1575,8 @@ impl<F: Future<Output = ()>> Future for RestartOnReset<F> {
 }
 
 /// Run two processes concurrently. A unit does not terminate, so this
-/// completes only if both do.
+/// completes only if both do. It is neither `Send` nor `Sync`: its
+/// processes belong to the thread that made them (issue 2093).
 pub struct Join2<A, B> {
     a: A,
     b: B,
@@ -1634,7 +1635,9 @@ impl<A: Future<Output = ()>, B: Future<Output = ()>> Future for Join2<A, B> {
 
 /// Run every process in an iterator concurrently, for an array of
 /// instances. Polls all of them each cycle, because a process loops and
-/// a sequential join would never reach the second one.
+/// a sequential join would never reach the second one. Its future is
+/// neither `Send` nor `Sync`: its processes belong to the thread that
+/// made them (issue 2093).
 pub async fn join_all<F: Future<Output = ()>>(fs: impl IntoIterator<Item = F>) {
     // The processes are made before the futures are boxed, so that the
     // futures, declared after them, are dropped before them: a process
@@ -1840,7 +1843,7 @@ mod clock {
 
     #[cfg(test)]
     mod slot_tests {
-        use super::{Clk, Id, Proc, Procs, Slot};
+        use super::{Clk, Id, Proc, Procs, Slot, GEN_LIMIT};
         use std::any::TypeId;
 
         /// A place given back is cleared of both what its process
@@ -1859,11 +1862,35 @@ mod clock {
             s.proc_ = Some(Proc { clk, edge: 6 });
             s.complete(42, 6);
             s.complete(43, 6);
-            p.release(n);
+            p.release(n, g);
             assert_eq!(p.take(), (n, g + 1), "the number, a generation on");
             let s = p.get(Id::Ours(n, g + 1)).expect("the place is there");
             assert!(s.proc_.is_none(), "the edge was kept");
             assert!(!s.done(42, 6) && !s.done(43, 6), "a wait was kept");
+        }
+
+        /// A number given back twice is refused: the second release
+        /// names a generation its place has left.
+        #[test]
+        #[should_panic(expected = "refused")]
+        fn a_number_given_back_twice_is_refused() {
+            let mut p = Procs::new();
+            let (n, g) = p.take();
+            p.release(n, g);
+            p.release(n, g);
+        }
+
+        /// A place whose generation would wrap is retired, not handed
+        /// out again: a waker of its first generation could otherwise
+        /// pass for one of a later process.
+        #[test]
+        fn a_place_whose_generation_would_wrap_is_retired() {
+            let mut p = Procs::new();
+            let (n, _) = p.take();
+            p.own[n].gen = GEN_LIMIT;
+            p.release(n, GEN_LIMIT);
+            let (m, _) = p.take();
+            assert_ne!(m, n, "the place was handed out again");
         }
 
         #[test]
@@ -1890,20 +1917,48 @@ mod clock {
     /// low half of its data and the generation of the number's place in
     /// the high half (issue 2093).
     pub const GEN_SHIFT: u32 = usize::BITS / 2;
-    /// The low half: the number.
+    /// The low half: the number. At most this many processes are alive
+    /// on a thread at once: 2^32 - 1 on a 64-bit host, 65,535 on a
+    /// 32-bit one.
     pub const NUM_MASK: usize = (1 << GEN_SHIFT) - 1;
+    /// The last generation. A place that reaches it is retired when its
+    /// process is dropped, never handed out again, so that a waker of
+    /// its first generation cannot pass for a later process's after the
+    /// generation wraps. On a 64-bit host that is 2^32 releases of one
+    /// place; on a 32-bit one, 65,535.
+    pub const GEN_LIMIT: usize = usize::MAX >> GEN_SHIFT;
+    /// How far apart the threads' first generations are. Each thread's
+    /// places start at a generation of the thread's own, so that a
+    /// clone of a waker polled on another thread is refused there too,
+    /// unless the two threads' generations of that number have met:
+    /// 2^20 releases of it apart on a 64-bit host, which is the limit of
+    /// that check (16 on a 32-bit one, where it is weak).
+    pub const SALT: usize = 1 << (GEN_SHIFT - 12);
+    /// The threads that have made a process, for their first
+    /// generations.
+    pub static THREADS: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
 
-    /// Refuse a waker of a process that has been dropped. The check is
-    /// a debug assertion, so that a release build keeps the wait's path
-    /// as it was; the tree's tests and its measured builds run with
-    /// debug assertions, so a stale waker is found there.
-    fn alive(s: &Slot, n: usize, g: usize) {
-        debug_assert!(
-            s.gen == g,
-            "a waker kept after its process was dropped: process {n} of \
-             generation {g}, and its place is of generation {}",
-            s.gen
-        );
+    /// Refuse a waker that does not name a live process of this thread:
+    /// one kept after its process was dropped, one polled on another
+    /// thread than its own, or one whose number is past this thread's
+    /// list. In every build: it is one compare on a place the wait reads
+    /// anyway. A refused waker panics; it is a program's fault, and a
+    /// process taken for another would go on with the wrong edges.
+    fn alive(s: Option<&Slot>, n: usize, g: usize) {
+        match s {
+            Some(s) if s.gen == g => {}
+            Some(s) => panic!(
+                "a waker refused, kept after its process was dropped or \
+                 polled on another thread: process {n} of generation {g}, \
+                 its place here of generation {}",
+                s.gen
+            ),
+            None => panic!(
+                "a waker refused: process {n} of generation {g} is past \
+                 this thread's list, so another thread's"
+            ),
+        }
     }
 
     /// What names a process.
@@ -1931,6 +1986,8 @@ mod clock {
         other: BTreeMap<usize, Slot>,
         /// The numbers given back, to be handed out again.
         free: Vec<usize>,
+        /// This thread's first generation, once it has made a process.
+        salt: Option<usize>,
     }
 
     impl Procs {
@@ -1939,20 +1996,28 @@ mod clock {
                 own: Vec::new(),
                 other: BTreeMap::new(),
                 free: Vec::new(),
+                salt: None,
             }
         }
         /// Give process `n` back: its record is cleared, so that the
         /// next process to take the number starts with no edge crossed
         /// and no wait completed, and the number is handed out again.
         /// Its place's generation goes up, so that a waker of the
-        /// process kept after this is told from the next process's.
-        pub fn release(&mut self, n: usize) {
+        /// process kept after this is told from the next process's. `g`
+        /// is the process's generation, which must be its place's: a
+        /// number given back twice is refused. A place at the last
+        /// generation is cleared and retired instead of given back.
+        pub fn release(&mut self, n: usize, g: usize) {
+            alive(self.own.get(n), n, g);
             let s = &mut self.own[n];
+            let retire = s.gen >= GEN_LIMIT;
             *s = Slot {
-                gen: (s.gen + 1) & NUM_MASK,
+                gen: if retire { GEN_LIMIT } else { s.gen + 1 },
                 ..Slot::default()
             };
-            self.free.push(n);
+            if !retire {
+                self.free.push(n);
+            }
         }
         /// How many places the list holds.
         #[cfg(test)]
@@ -1972,7 +2037,11 @@ mod clock {
         /// What is kept of process `p`, if anything is.
         pub fn get(&self, p: Id) -> Option<&Slot> {
             match p {
-                Id::Ours(n, g) => self.own.get(n).inspect(|s| alive(s, n, g)),
+                Id::Ours(n, g) => {
+                    let s = self.own.get(n);
+                    alive(s, n, g);
+                    s
+                }
                 Id::Other(data) => self.other.get(&data),
             }
         }
@@ -1981,9 +2050,8 @@ mod clock {
         pub fn slot(&mut self, p: Id) -> &mut Slot {
             match p {
                 Id::Ours(n, g) => {
-                    let s = &mut self.own[n];
-                    alive(s, n, g);
-                    s
+                    alive(self.own.get(n), n, g);
+                    &mut self.own[n]
                 }
                 Id::Other(data) => self.other.entry(data).or_default(),
             }
@@ -1991,17 +2059,31 @@ mod clock {
         /// A number for a new process, and its place's generation: a
         /// number given back if there is one, else the next new one,
         /// whose place is made now.
+        /// No number past `NUM_MASK` is handed out: `take` refuses
+        /// before the next number moves.
         pub fn take(&mut self) -> (usize, usize) {
+            let salt = *self.salt.get_or_insert_with(|| {
+                let t =
+                    THREADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                t.wrapping_mul(SALT) % GEN_LIMIT
+            });
             let n = self.free.pop().unwrap_or_else(|| {
                 NEXT.with(|next| {
                     let i = next.get();
+                    assert!(
+                        i <= NUM_MASK,
+                        "a process refused: {NUM_MASK} are alive at once, \
+                         as many as a waker can number"
+                    );
                     next.set(i + 1);
                     i
                 })
             });
-            assert!(n <= NUM_MASK, "more processes alive than a waker holds");
             if n >= self.own.len() {
-                self.own.resize_with(n + 1, Slot::default);
+                self.own.resize_with(n + 1, || Slot {
+                    gen: salt,
+                    ..Slot::default()
+                });
             }
             (n, self.own[n].gen)
         }
@@ -2208,7 +2290,7 @@ fn ignore(_: *const ()) {}
 
 /// The process a waker names.
 fn id_of(w: &Waker) -> clock::Id {
-    let data = w.data() as usize;
+    let data = w.data().addr();
     if std::ptr::eq(w.vtable(), &PROCESS) {
         clock::Id::Ours(data & clock::NUM_MASK, data >> clock::GEN_SHIFT)
     } else {
@@ -2218,17 +2300,43 @@ fn id_of(w: &Waker) -> clock::Id {
 
 /// A process of the runtime's own: the waker that names it, held for
 /// as long as the process lives. Dropping it gives the number back to
-/// be handed out again, cleared (issue 2093).
+/// be handed out again, cleared and a generation on (issue 2093).
 ///
-/// A clone of the waker kept after this is dropped would name the
-/// next process to take the number. Nothing in the runtime keeps one:
-/// a waker is lent to a `Context` for one poll, and the waits read its
-/// data and table, never storing it.
+/// A clone of the waker kept after this is dropped carries the old
+/// generation, and a wait polled with it is refused, in every build; so
+/// is one polled on another thread, whose places start at another
+/// generation (see `clock::SALT` for the limit of that). Nothing in the
+/// runtime keeps a clone: a waker is lent to a `Context` for one poll,
+/// and the waits read its data and table, never storing it.
 ///
 /// It is neither `Send` nor `Sync`: the list it gives its number back
 /// to is its thread's, and a drop on another thread would give the
-/// number to that thread's list instead.
+/// number to that thread's list instead. The check below fails to
+/// compile if it ever is either.
 pub(crate) struct Process(Waker, std::marker::PhantomData<*const ()>);
+
+// A process belongs to the thread that made it, since the list it
+// gives its number back to is that thread's: it must be neither
+// `Send` nor `Sync`, or a drop on another thread would give the
+// number to the wrong list (issue 2093). Each trait below is
+// ambiguous for a type that is `Send` (or `Sync`), so that the
+// check fails to compile then.
+#[allow(dead_code)]
+trait AmbiguousIfSend<A> {
+    fn some_item() {}
+}
+impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
+#[allow(dead_code)]
+trait AmbiguousIfSync<A> {
+    fn some_item() {}
+}
+impl<T: ?Sized> AmbiguousIfSync<()> for T {}
+impl<T: ?Sized + Sync> AmbiguousIfSync<u8> for T {}
+const _: fn() = || {
+    let _ = <Process as AmbiguousIfSend<_>>::some_item;
+    let _ = <Process as AmbiguousIfSync<_>>::some_item;
+};
 
 impl std::ops::Deref for Process {
     type Target = Waker;
@@ -2239,14 +2347,14 @@ impl std::ops::Deref for Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        if let clock::Id::Ours(n, _) = id_of(&self.0) {
+        if let clock::Id::Ours(n, g) = id_of(&self.0) {
             // At a thread's end the list may be gone already; then
             // nothing is lost but the place. Nothing in the runtime drops
             // a process while it holds the list, so a borrow refused here
             // is a fault, said in a debug build unless a panic is under
             // way already; the place is kept, not given back uncleared.
             let _ = clock::PROCS.try_with(|m| match m.try_borrow_mut() {
-                Ok(mut m) => m.release(n),
+                Ok(mut m) => m.release(n, g),
                 Err(_) => debug_assert!(
                     std::thread::panicking(),
                     "process {n} dropped while the list of processes is held"
@@ -2262,9 +2370,10 @@ impl Drop for Process {
 fn process() -> Process {
     let (n, gen) = clock::PROCS.with(|m| m.borrow_mut().take());
     let id = n | gen << clock::GEN_SHIFT;
+    let data: *const () = std::ptr::without_provenance(id);
     // Safety: no function of the table reads the data.
     Process(
-        unsafe { Waker::from_raw(RawWaker::new(id as *const (), &PROCESS)) },
+        unsafe { Waker::from_raw(RawWaker::new(data, &PROCESS)) },
         std::marker::PhantomData,
     )
 }
@@ -2368,7 +2477,9 @@ pub fn settle() {
 
 /// A design being run one time step at a time, so a testbench can look
 /// at its wires between steps. Clone the reading ends you want to watch
-/// before starting it, because starting it borrows the top.
+/// before starting it, because starting it borrows the top. It is
+/// neither `Send` nor `Sync`: its process belongs to the thread that made
+/// it (issue 2093).
 pub struct Running<F: Future<Output = ()>> {
     f: Pin<Box<F>>,
     w: Process,
@@ -3350,7 +3461,7 @@ mod process_tests {
             let mine = own_waker(next + 2);
             next_edge(&mine);
             let theirs: Vec<Process> = (0..4).map(|_| process()).collect();
-            assert_eq!(theirs[2].data() as usize, next + 2);
+            assert_eq!(number(&theirs[2]), next + 2);
             assert!(poll_new(&theirs[3]).is_ready());
             assert!(poll_new(&mine).is_pending(), "it crossed one edge twice");
         });
@@ -3370,8 +3481,9 @@ mod process_tests {
     }
 
     /// A process dropped gives its number back, and the next process
-    /// takes it with nothing of the one before: not the edge it
-    /// crossed, nor the wait it completed (issue 2093).
+    /// takes it without the edge the one before crossed (issue 2093).
+    /// That the completed waits go too is checked on the record itself,
+    /// in `slot_tests`.
     #[test]
     fn a_number_given_back_is_handed_out_again_cleared() {
         let first = process();
@@ -3394,9 +3506,9 @@ mod process_tests {
         let a = process();
         let b = process();
         let c = process();
-        assert_ne!(a.data(), b.data());
-        assert_ne!(c.data(), a.data());
-        assert_ne!(c.data(), b.data());
+        assert_ne!(number(&a), number(&b));
+        assert_ne!(number(&c), number(&a));
+        assert_ne!(number(&c), number(&b));
         let b_number = number(&b);
         drop(b);
         let d = process();
@@ -3405,36 +3517,11 @@ mod process_tests {
         assert_ne!(number(&d), number(&c));
     }
 
-    // A process belongs to the thread that made it, since the list it
-    // gives its number back to is that thread's: it must be neither
-    // `Send` nor `Sync`, or a drop on another thread would give the
-    // number to the wrong list (issue 2093). Each trait below is
-    // ambiguous for a type that is `Send` (or `Sync`), so that the
-    // check fails to compile then.
-    #[allow(dead_code)]
-    trait AmbiguousIfSend<A> {
-        fn some_item() {}
-    }
-    impl<T: ?Sized> AmbiguousIfSend<()> for T {}
-    impl<T: ?Sized + Send> AmbiguousIfSend<u8> for T {}
-    #[allow(dead_code)]
-    trait AmbiguousIfSync<A> {
-        fn some_item() {}
-    }
-    impl<T: ?Sized> AmbiguousIfSync<()> for T {}
-    impl<T: ?Sized + Sync> AmbiguousIfSync<u8> for T {}
-    const _: fn() = || {
-        let _ = <Process as AmbiguousIfSend<_>>::some_item;
-        let _ = <Process as AmbiguousIfSync<_>>::some_item;
-    };
-
     /// A clone of a process's waker kept after the process is dropped
     /// names a number that another process may hold by then. Polling a
-    /// wait with it is refused, in a build with debug assertions as the
-    /// tree's tests and measurements are, rather than read or change
-    /// the other process's place (issue 2093).
+    /// wait with it is refused, in every build, rather than read or
+    /// change the other process's place (issue 2093).
     #[test]
-    #[cfg(debug_assertions)]
     #[should_panic(expected = "kept after its process was dropped")]
     fn a_waker_kept_after_its_process_is_dropped_is_refused() {
         let first = process();
@@ -3443,6 +3530,68 @@ mod process_tests {
         let second = process();
         assert_eq!(number(&second), number(&stale), "the number is reused");
         let _ = poll_new(&stale);
+    }
+
+    /// A clone polled while its number is given back and not yet
+    /// handed out again is refused too, rather than leave its edge or
+    /// waits on a place the next process would then take.
+    #[test]
+    #[should_panic(expected = "kept after its process was dropped")]
+    fn a_waker_kept_while_its_number_is_free_is_refused() {
+        let first = process();
+        let stale = first.clone();
+        drop(first);
+        next_edge(&stale);
+    }
+
+    /// A clone of a process's waker polled on another thread, whose
+    /// list has a process of the same number, is refused, not taken for
+    /// that thread's process.
+    #[test]
+    fn a_waker_on_another_thread_is_refused() {
+        on_a_fresh_thread(|| {
+            let mine = process();
+            let clone = (*mine).clone();
+            on_a_fresh_thread(move || {
+                let theirs = process();
+                assert_eq!(number(&theirs), number(&clone));
+                let polled = std::panic::catch_unwind(
+                    std::panic::AssertUnwindSafe(|| next_edge(&clone)),
+                );
+                assert!(polled.is_err(), "taken for this thread's process");
+            });
+            drop(mine);
+        });
+    }
+
+    /// A waker of the runtime's table whose number is past the list is
+    /// refused with a message, not an index out of bounds.
+    #[test]
+    #[should_panic(expected = "refused")]
+    fn a_waker_past_the_list_is_refused() {
+        let past = clock::NUM_MASK;
+        // Safety: no function of the table reads the data.
+        let w = unsafe {
+            Waker::from_raw(RawWaker::new(
+                std::ptr::without_provenance(past),
+                &super::PROCESS,
+            ))
+        };
+        next_edge(&w);
+    }
+
+    /// When no number is left to hand out, `process` refuses, and the
+    /// next number is as it was.
+    #[test]
+    fn no_number_past_the_limit_is_handed_out() {
+        on_a_fresh_thread(|| {
+            let limit = clock::NUM_MASK + 1;
+            clock::NEXT.with(|n| n.set(limit));
+            let made = std::panic::catch_unwind(process);
+            assert!(made.is_err(), "a number past the limit");
+            assert_eq!(clock::NEXT.with(|n| n.get()), limit);
+            clock::NEXT.with(|n| n.set(1));
+        });
     }
 
     /// A process made at a step's edge by `process_in` on a number
