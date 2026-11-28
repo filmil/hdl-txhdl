@@ -194,7 +194,11 @@ step's drives commit; state is read after the wait.
 \textbf{A process is its waker.} The executor tells processes apart by
 the data pointer of the waker they are polled with. \code{join2} and
 \code{join\_all} give each child a fresh one, so the rule above holds
-per process rather than per unit. \code{parallel!} keeps its futures in
+per process rather than per unit.
+The runtime numbers the wakers it makes in order, and what it keeps of a
+process, the clock it is in and the waits it has completed at this step,
+lies in a list at that number, so that a wait hashes nothing.
+\code{parallel!} keeps its futures in
 the one process, which is the difference between the two: \code{join2}
 forks, \code{parallel!} does not.
 
