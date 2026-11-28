@@ -6,8 +6,12 @@
 # own units with TxHDL's formal_test (issue 2087): runs a Bazel of its
 # own in tests/consumer, whose MODULE.bazel is what such a workspace
 # writes, and analyses the targets that failed there. With --build it
-# builds them, and runs the workspace's two proofs: one must hold and
-# one must fail in the solver. It fetches what TxHDL
+# builds them, the bounded search's trace and its drawing included, and
+# runs the workspace's two proofs: one must hold and one must fail in
+# the solver. Continuous integration does not run it, since it fetches
+# into an output base of its own; the copies of tests/consumer/formal
+# that TxHDL's own build runs resolve @txhdl to this tree, and so are
+# not the proof from another repository. It fetches what TxHDL
 # fetches, into an output base of its own, so it is run by hand:
 #
 #   bazel run //tests:consumer_check            # analysis only
