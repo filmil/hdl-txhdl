@@ -1,0 +1,46 @@
+# SPDX-License-Identifier: Apache-2.0
+# TxHDL's formal rules, loaded from a workspace that depends on TxHDL
+# (issue 2087): their tools are TxHDL's, whichever repository calls them.
+# The counter proves; the broken counter, which wraps one step late,
+# fails in the solver. //tests:consumer_check runs both from
+# tests/consumer, where they are the workspace's own targets; inside
+# TxHDL's tree they are TxHDL's, and prove the same.
+load("@txhdl//tools/formal:defs.bzl", "formal_run", "formal_test", "formal_trace")
+
+formal_test(
+    name = "counter_proof_test",
+    top = "counter",
+    verilog = "counter.v",
+)
+
+formal_test(
+    name = "counter_broken_proof_test",
+    expect = 2,
+    top = "counter_broken",
+    verilog = "counter_broken.v",
+)
+
+# The same rule's other two macros, which take other paths: formal_run
+# is a genrule, with the tools in the execution configuration and the
+# trees found under the execution root; formal_trace draws its trace
+# with the multitool converters and dt2tikz. The broken counter's
+# bounded search finds the step at which it leaves 0 to 9, and the
+# drawing of that counterexample is built. No width test: this
+# workspace has no document.
+formal_run(
+    name = "counter_broken_search",
+    expect = 2,
+    mode = "bmc",
+    top = "counter_broken",
+    verilog = "counter_broken.v",
+)
+
+formal_trace(
+    name = "counter_broken_cex",
+    run = ":counter_broken_search",
+    signals = [
+        "//counter_broken/clk=>clk",
+        "//counter_broken/rst=>rst",
+        "//counter_broken/q=>q",
+    ],
+)

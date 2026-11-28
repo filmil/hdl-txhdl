@@ -3027,6 +3027,7 @@ formal_trace(
         "//digit/count=>count",
         "//digit/over=>over",
     ],
+    tex_sources = ":tex_sources",
     width = 3.3,
 )
 
@@ -3039,6 +3040,7 @@ formal_trace(
         "//digit/count=>count",
         "//digit/over=>over",
     ],
+    tex_sources = ":tex_sources",
     width = 3.3,
 )
 # end{formal}

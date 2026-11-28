@@ -7,19 +7,42 @@ expected to: a proof that holds, or a broken unit that fails.
 `formal_run` is the same run as a build step, for a document that
 includes the run's log and its trace. Both run formal.sh, which says
 how the tools are found and what the modes mean (issue 581).
+
+Every tool is named by a `Label`, so that it is TxHDL's whichever
+repository calls the macro: a module that depends on TxHDL proves its
+own units with TxHDL's SymbiYosys, Yosys and z3 (issue 2087). A string
+label in a macro would be resolved in the caller's repository.
+
+A workspace that depends on TxHDL registers nothing of its own for
+`formal_test` and `formal_run`: Python 3.12 comes from TxHDL's
+`python.toolchain`, the shell from `rules_shell`, and C and C++ from
+TxHDL's LLVM toolchain. `formal_trace` draws with `//tools/dt2tikz`, a
+Rust binary, so it needs the Rust toolchain that the root module
+registers, since `rules_rust` reads one only from there. `//tests/consumer/formal` uses all three
+from such a workspace, by hand through `//tests:consumer_check`.
 """
 
 load("//tools:quiet.bzl", "quiet_cmd")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 
-_TOOLS = [
-    "//third_party/sby:sby",
-    "@python_3_12_host//:python",
-]
+_SBY = Label("//third_party/sby:sby")
+# The host's interpreter, not the toolchain's: formal.sh runs Yosys's
+# SMT helpers with it, on the machine that runs the test or the action,
+# and this tree runs both there, on linux/amd64. Its version is the one
+# //third_party/sby pins; the comment there says where else it is named.
+_PYTHON = Label("@python_3_12_host//:python")
+_FORMAL_SH = Label("//tools/formal:formal.sh")
+_VCDCVT = Label("@multitool//tools/vcdcvt")
+_SQLITE2DRAWTIMING = Label("@multitool//tools/sqlite2drawtiming")
+_DT2TIKZ = Label("//tools/dt2tikz")
+_FIGWIDTH = Label("//tools/figwidth")
+_FIGWIDTH_CHECK = Label("//tools/figwidth:check.sh")
+
+_TOOLS = [_SBY, _PYTHON]
 
 _TREES = [
-    "//third_party/yosys:tree",
-    "//third_party/z3:tree",
+    Label("//third_party/yosys:tree"),
+    Label("//third_party/z3:tree"),
 ]
 
 def _args(verilog, top, mode, depth, expect):
@@ -29,8 +52,8 @@ def _args(verilog, top, mode, depth, expect):
         mode,
         str(depth),
         str(expect),
-        "$(rootpath //third_party/sby:sby)",
-        "$(rootpath @python_3_12_host//:python)",
+        "$(rootpath %s)" % _SBY,
+        "$(rootpath %s)" % _PYTHON,
     ]
 
 def formal_test(name, verilog, top, mode = "prove", depth = 20, expect = 0, **kwargs):
@@ -52,7 +75,7 @@ def formal_test(name, verilog, top, mode = "prove", depth = 20, expect = 0, **kw
     """
     sh_test(
         name = name,
-        srcs = ["//tools/formal:formal.sh"],
+        srcs = [_FORMAL_SH],
         args = _args(verilog, top, mode, depth, expect),
         data = [verilog] + _TOOLS + _TREES,
         size = kwargs.pop("size", "small"),
@@ -68,45 +91,49 @@ def formal_run(name, verilog, top, mode = "prove", depth = 20, expect = 0, **kwa
         srcs = [verilog] + _TREES,
         outs = [name + ".log", name + ".vcd"],
         cmd = " ".join(
-            ["$(location //tools/formal:formal.sh)"] +
+            ["$(location %s)" % _FORMAL_SH] +
             [
                 "$(location %s)" % verilog,
                 top,
                 mode,
                 str(depth),
                 str(expect),
-                "$(location //third_party/sby:sby)",
-                "$(location @python_3_12_host//:python)",
+                "$(location %s)" % _SBY,
+                "$(location %s)" % _PYTHON,
                 "$(location %s.log)" % name,
                 "$(location %s.vcd)" % name,
             ],
         ) + " > /dev/null",
-        tools = ["//tools/formal:formal.sh"] + _TOOLS,
+        tools = [_FORMAL_SH] + _TOOLS,
         **kwargs
     )
 
-def formal_trace(name, run, signals, width = None, until = None):
+def formal_trace(name, run, signals, width = None, until = None, tex_sources = None):
     """The trace a `formal_run` wrote, drawn as a timing diagram,
     `NAME_timing.tex`, through the same three tools a `waveform()`
     uses on a run's FST; a counterexample or the path to a cover point
-    is a picture rather than a file, and `NAME_width_test` says that
-    it fits its column."""
+    is a picture rather than a file.
+
+    With `tex_sources`, the caller's document's sources, a label of the
+    caller's own, `NAME_width_test` says that the drawing fits its
+    column there. Without it there is no width test, for a caller with
+    no document."""
     native.genrule(
         name = name + "_db",
         srcs = [run + ".vcd"],
         outs = [name + ".db"],
-        cmd = quiet_cmd("$(location @multitool//tools/vcdcvt) -logtostderr" +
+        cmd = quiet_cmd("$(location %s) -logtostderr" % _VCDCVT +
               " -in $(location " + run + ".vcd) -format sqlite -out $@"),
-        tools = ["@multitool//tools/vcdcvt"],
+        tools = [_VCDCVT],
     )
     native.genrule(
         name = name + "_dt",
         srcs = [name + ".db"],
         outs = [name + ".dt"],
-        cmd = quiet_cmd("$(location @multitool//tools/sqlite2drawtiming) -logtostderr" +
+        cmd = quiet_cmd("$(location %s) -logtostderr" % _SQLITE2DRAWTIMING +
               " -in $(location " + name + ".db) -ndots 1 " +
               " ".join(["-signal '" + s + "'" for s in signals]) + " > $@"),
-        tools = ["@multitool//tools/sqlite2drawtiming"],
+        tools = [_SQLITE2DRAWTIMING],
     )
     order = ",".join([s.split("=>")[-1] for s in signals])
     cut = " --until %d" % until if until else ""
@@ -116,22 +143,24 @@ def formal_trace(name, run, signals, width = None, until = None):
         name = name + "_timing",
         srcs = [name + ".dt"],
         outs = [name + "_timing.tex"],
-        cmd = "$(location //tools/dt2tikz) $(location " + name + ".dt)" +
+        cmd = "$(location %s) $(location " % _DT2TIKZ + name + ".dt)" +
               " --order " + order + " --color" + cut + " > $@",
-        tools = ["//tools/dt2tikz"],
+        tools = [_DT2TIKZ],
     )
+    if not tex_sources:
+        return
     sh_test(
         name = name + "_width_test",
-        srcs = ["//tools/figwidth:check.sh"],
+        srcs = [_FIGWIDTH_CHECK],
         args = [
-            "$(rootpath //tools/figwidth)",
+            "$(rootpath %s)" % _FIGWIDTH,
             "$(rootpath " + name + "_timing.tex)",
-            "$(rootpaths //docs:tex_sources)",
+            "$(rootpaths %s)" % tex_sources,
         ],
         data = [
             name + "_timing.tex",
-            "//docs:tex_sources",
-            "//tools/figwidth",
+            tex_sources,
+            _FIGWIDTH,
         ],
         size = "small",
     )
