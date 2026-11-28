@@ -23,6 +23,7 @@ exports_files(
 # not notice if this patch were lost; this test does, on any host.
 sh_test(
     name = "simulation_needs_no_libatomic_test",
+    size = "small",
     srcs = ["simulation_needs_no_libatomic_test.sh"],
     args = [
         "$(rootpath @llvm_toolchain_llvm//:bin/llvm-readelf)",
@@ -31,5 +32,12 @@ sh_test(
     data = [
         "//docs:rstcheck_reset_vsim_test",
         "@llvm_toolchain_llvm//:bin/llvm-readelf",
+        # llvm-readelf is a symlink to it.
+        "@llvm_toolchain_llvm//:bin/llvm-readobj",
+    ],
+    # An ELF simulation and a Linux link option.
+    target_compatible_with = [
+        "@platforms//os:linux",
+        "@platforms//cpu:x86_64",
     ],
 )

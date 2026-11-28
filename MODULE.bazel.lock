@@ -907,7 +907,7 @@
     },
     "@@bazel_toolchains_verilator+//verilator:extension.bzl%verilator_binary": {
       "general": {
-        "bzlTransitiveDigest": "TjhJq/YHaKeTszmP1HfmSfqWwUJXVj1RKCJj/BB6mao=",
+        "bzlTransitiveDigest": "8xrbnd+FT+yuKJvJrk+KkiMST3WAFBEwYX+Xg/NhYK8=",
         "usagesDigest": "Y/blkxNgYkYw4AoOLwwBUSJSQbCrMPm0tlxXjsXdWLw=",
         "recordedInputs": [
           "REPO_MAPPING:,sysroot_bullseye +cc_toolchain+sysroot_bullseye"
