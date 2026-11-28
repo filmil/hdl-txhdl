@@ -1581,8 +1581,8 @@ pub struct Join2<A, B> {
     b: B,
     da: bool,
     db: bool,
-    wa: Waker,
-    wb: Waker,
+    wa: Process,
+    wb: Process,
 }
 
 /// Run two processes concurrently, as one. Units are joined with
@@ -1638,7 +1638,7 @@ impl<A: Future<Output = ()>, B: Future<Output = ()>> Future for Join2<A, B> {
 pub async fn join_all<F: Future<Output = ()>>(fs: impl IntoIterator<Item = F>) {
     let mut fs: Vec<Pin<Box<F>>> = fs.into_iter().map(Box::pin).collect();
     let mut done = vec![false; fs.len()];
-    let ws: Vec<Waker> = fs.iter().map(|_| process()).collect();
+    let ws: Vec<Process> = fs.iter().map(|_| process()).collect();
     std::future::poll_fn(|_cx| {
         for (i, f) in fs.iter_mut().enumerate() {
             let mut c = Context::from_waker(&ws[i]);
@@ -1863,16 +1863,19 @@ mod clock {
         Other(usize),
     }
 
-    /// The processes. `process` numbers its own in order from 1, and
-    /// each of them lies in a list at the place its number gives, so
-    /// that a wait finds its process without hashing anything (issue
-    /// 2089). The list reaches the highest number that has crossed an
-    /// edge, so it is bounded by the processes ever made, and none is
-    /// taken out when its process is dropped, as none was before. The
-    /// others lie in a map. No process can be in both.
+    /// The processes. `process` numbers its own from 1, and each of
+    /// them lies in a list at the place its number gives, so that a
+    /// wait finds its process without hashing anything (issue 2089).
+    /// A process of the runtime's own gives its number back when it is
+    /// dropped, and `process` hands a number given back out again,
+    /// cleared, before it makes a new one. So the list reaches the
+    /// most processes alive at once, not the most ever made (issue
+    /// 2093). The others lie in a map. No process can be in both.
     pub struct Procs {
         own: Vec<Slot>,
         other: BTreeMap<usize, Slot>,
+        /// The numbers given back, to be handed out again.
+        free: Vec<usize>,
     }
 
     impl Procs {
@@ -1880,7 +1883,26 @@ mod clock {
             Procs {
                 own: Vec::new(),
                 other: BTreeMap::new(),
+                free: Vec::new(),
             }
+        }
+        /// Give process `n` back: its record is cleared, so that the
+        /// next process to take the number starts with no edge crossed
+        /// and no wait completed, and the number is handed out again.
+        pub fn release(&mut self, n: usize) {
+            if let Some(s) = self.own.get_mut(n) {
+                *s = Slot::default();
+            }
+            self.free.push(n);
+        }
+        /// A number given back, if there is one.
+        pub fn reuse(&mut self) -> Option<usize> {
+            self.free.pop()
+        }
+        /// How many places the list holds.
+        #[cfg(test)]
+        pub fn places(&self) -> usize {
+            self.own.len()
         }
         /// What is kept of process `p`, if anything is.
         pub fn get(&self, p: Id) -> Option<&Slot> {
@@ -2076,7 +2098,7 @@ impl Future for Tick {
 
 /// A process started at this step's edge of `C`: an invocation of a
 /// pipeline, whose first wait is then the next edge and not this one.
-pub(crate) fn process_in<C: Clock>() -> Waker {
+pub(crate) fn process_in<C: Clock>() -> Process {
     let w = process();
     let p = id_of(&w);
     let clk = clk_of::<C>();
@@ -2112,16 +2134,61 @@ fn id_of(w: &Waker) -> clock::Id {
     }
 }
 
-/// A waker that names a process. It never wakes anything, because the
-/// executor polls everything every cycle; its data is the process id.
-fn process() -> Waker {
-    let id = clock::NEXT.with(|n| {
-        let i = n.get();
-        n.set(i + 1);
-        i
-    });
+/// A process of the runtime's own: the waker that names it, held for
+/// as long as the process lives. Dropping it gives the number back to
+/// be handed out again, cleared (issue 2093).
+///
+/// A clone of the waker kept after this is dropped would name the
+/// next process to take the number. Nothing in the runtime keeps one:
+/// a waker is lent to a `Context` for one poll, and the waits read its
+/// data and table, never storing it.
+pub(crate) struct Process(Waker);
+
+impl std::ops::Deref for Process {
+    type Target = Waker;
+    fn deref(&self) -> &Waker {
+        &self.0
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        if let clock::Id::Ours(n) = id_of(&self.0) {
+            // At a thread's end the list may be gone already, and a
+            // process dropped while the list is borrowed keeps its
+            // place; either way nothing is lost but the place.
+            let _ = clock::PROCS.try_with(|m| {
+                if let Ok(mut m) = m.try_borrow_mut() {
+                    m.release(n)
+                }
+            });
+        }
+    }
+}
+
+/// A process: a waker that names it. It never wakes anything, because
+/// the executor polls everything every cycle; its data is the process
+/// id, a number given back if there is one, else the next new one.
+fn process() -> Process {
+    let id = clock::PROCS
+        .with(|m| m.borrow_mut().reuse())
+        .unwrap_or_else(|| {
+            clock::NEXT.with(|n| {
+                let i = n.get();
+                n.set(i + 1);
+                i
+            })
+        });
     // Safety: no function of the table reads the data.
-    unsafe { Waker::from_raw(RawWaker::new(id as *const (), &PROCESS)) }
+    Process(unsafe {
+        Waker::from_raw(RawWaker::new(id as *const (), &PROCESS))
+    })
+}
+
+/// How many places the list of processes holds, for the tests.
+#[cfg(test)]
+pub(crate) fn process_places() -> usize {
+    clock::PROCS.with(|m| m.borrow().places())
 }
 
 /// End the step: apply every drive scheduled in it, then advance time.
@@ -2200,7 +2267,7 @@ pub fn settle() {
 /// before starting it, because starting it borrows the top.
 pub struct Running<F: Future<Output = ()>> {
     f: Pin<Box<F>>,
-    w: Waker,
+    w: Process,
     done: bool,
 }
 
@@ -3078,7 +3145,7 @@ mod mem_tests {
 #[cfg(test)]
 mod process_tests {
     use super::{clock, now, process, rising, settle};
-    use super::{Clock, DefaultClock, Running, Tick};
+    use super::{Clock, DefaultClock, Process, Running, Tick};
     use std::cell::Cell;
     use std::future::Future;
     use std::pin::Pin;
@@ -3167,7 +3234,7 @@ mod process_tests {
         let next = clock::NEXT.with(|n| n.get());
         let mine = own_waker(next + 2);
         next_edge(&mine);
-        let theirs: Vec<Waker> = (0..4).map(|_| process()).collect();
+        let theirs: Vec<Process> = (0..4).map(|_| process()).collect();
         assert!(poll_new(&theirs[3]).is_ready());
         assert!(poll_new(&mine).is_pending(), "it crossed one edge twice");
     }
@@ -3183,6 +3250,35 @@ mod process_tests {
         // And what is crossed through the copy, the process has crossed.
         next_edge(&copy);
         assert!(poll_new(&theirs).is_pending());
+    }
+
+    /// A process dropped gives its number back, and the next process
+    /// takes it with nothing of the one before: not the edge it
+    /// crossed, nor the wait it completed (issue 2093).
+    #[test]
+    fn a_number_given_back_is_handed_out_again_cleared() {
+        let first = process();
+        let n = first.data() as usize;
+        next_edge(&first);
+        drop(first);
+        let second = process();
+        assert_eq!(second.data() as usize, n, "the number is handed out");
+        // At the step the first crossed its edge, the second has
+        // crossed none, so the edge is still there for it.
+        assert!(poll_new(&second).is_ready(), "it kept the old edge");
+        assert!(poll_new(&second).is_pending());
+    }
+
+    /// Only a dropped process gives its number back: one alive keeps
+    /// it, and a new one is numbered past both.
+    #[test]
+    fn a_live_process_keeps_its_number() {
+        let a = process();
+        let b = process();
+        assert_ne!(a.data(), b.data());
+        drop(b);
+        let c = process();
+        assert_ne!(a.data(), c.data());
     }
 
     #[test]
