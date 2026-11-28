@@ -204,8 +204,13 @@ A process of the runtime's own gives its number back when it is
 dropped, as a pipeline's invocation is when its result leaves, and the
 next process made takes a number given back before a new one, with a
 cleared place: no edge crossed and no wait completed.
-So the list holds about as many places as the processes alive at once,
-however many a run has made.
+So the list holds as many places as the most processes alive at once
+in the run so far, however many the run has made; it does not shrink
+when fewer are alive.
+A waker of the runtime's own also carries the generation of its
+number's place, which goes up each time the number is given back, so
+that a clone of a waker kept after its process is dropped is refused in
+a build with debug assertions rather than taken for the next process.
 A waker that somebody else made is known by its table of functions and
 kept apart, in a map by its data.
 \code{parallel!} keeps its futures in

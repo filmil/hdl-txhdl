@@ -118,7 +118,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::comp::{chan, join2, process_places, DefaultClock, Running};
+    use crate::comp::{chan, join2, on_a_fresh_thread, DefaultClock, Running};
+    use crate::comp::{process_free, process_numbers, process_places};
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -201,13 +202,31 @@ mod tests {
     /// thousand transactions, with or without processes made inside
     /// the invocation. Before issue 2093 there were ten thousand and
     /// more.
+    ///
+    /// Each pipeline runs on a thread of its own, so that no earlier
+    /// test's places count, and once its run is dropped every place is
+    /// given back, each once.
     #[test]
     fn a_long_run_keeps_a_place_per_live_process() {
-        assert!(run(inc, 10_000) > 9_900);
-        let plain = process_places();
-        assert!(plain < 32, "{plain} places for a plain pipeline");
-        assert!(run(inc_joined, 10_000) > 9_900);
-        let joined = process_places();
-        assert!(joined < 64, "{joined} places for a joined pipeline");
+        on_a_fresh_thread(|| {
+            assert!(run(inc, 10_000) > 9_900);
+            let places = process_places();
+            assert!(places < 32, "{places} places for a plain pipeline");
+            assert_eq!(
+                process_free(),
+                process_numbers(),
+                "each given back once"
+            );
+        });
+        on_a_fresh_thread(|| {
+            assert!(run(inc_joined, 10_000) > 9_900);
+            let places = process_places();
+            assert!(places < 64, "{places} places for a joined pipeline");
+            assert_eq!(
+                process_free(),
+                process_numbers(),
+                "each given back once"
+            );
+        });
     }
 }
