@@ -2,8 +2,23 @@
 #
 # A patch to `bazel_toolchains_verilator`, the module that fetches the
 # prebuilt Verilator (https://github.com/filmil/bazel_toolchains_verilator,
-# Apache-2.0, LICENSE beside this file). It ships a libatomic.so.1 beside
-# the binary, so that a host without one can run it (issue 2078). It is to
-# be offered upstream once the upstream change is agreed; drop this when a
-# release of the module carries it.
-exports_files(["libatomic.patch"])
+# Apache-2.0). LICENSE beside this file is that repository's own file,
+# unchanged: it is the license's short notice. The patch ships a
+# libatomic.so.1 beside the binary, so that a host without one can run it
+# (issue 2078). It is to be offered upstream once the upstream change is
+# agreed; drop this when a release of the module carries it.
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+exports_files(
+    ["libatomic.patch"],
+    visibility = ["//:__pkg__"],
+)
+
+# The wrapped driver runs, with the loader's path unset and with it set
+# to somewhere else: it finds the libatomic.so.1 shipped beside it.
+sh_test(
+    name = "wrapped_driver_test",
+    srcs = ["wrapped_driver_test.sh"],
+    args = ["$(rootpath @verilator_prebuilt//:verilator)"],
+    data = ["@verilator_prebuilt//:verilator"],
+)

@@ -379,8 +379,10 @@
     "https://bcr.bazel.build/modules/rules_swift/3.1.2/MODULE.bazel": "72c8f5cf9d26427cee6c76c8e3853eb46ce6b0412a081b2b6db6e8ad56267400",
     "https://bcr.bazel.build/modules/rules_venv/0.15.0/MODULE.bazel": "0eff85b23205d0f6928e3438038165e704d4123973aefa94ff03c7e93be770a7",
     "https://bcr.bazel.build/modules/rules_venv/0.15.0/source.json": "e50c3d977ddbbfc0f623cd1892403b56b276f5c1dbfda1189e22502aefc90132",
+    "https://bcr.bazel.build/modules/rules_verilator/1.1.0/MODULE.bazel": "894635345a219e04a94493965d64fd7bcea6394a95d0eed0c724e582643bf78a",
     "https://bcr.bazel.build/modules/rules_verilator/1.1.2/MODULE.bazel": "877e0e3918b6e982b30df6464a959e85bda605a8240d796f9b1a69e9930d4735",
     "https://bcr.bazel.build/modules/rules_verilator/1.1.2/source.json": "f67190c4b949ea3a1014f1413a941529dd31c0619de7effec39d0de5e808f66c",
+    "https://bcr.bazel.build/modules/rules_verilog/1.1.0/MODULE.bazel": "7b1d2d0321566572b61b76a4b4c263ce4da27ee0437552e1c70cff838101db57",
     "https://bcr.bazel.build/modules/rules_verilog/1.2.0/MODULE.bazel": "6e87d9b2a9f7232d9967ad936de06a198414e7efe9485cc6186485720836ed29",
     "https://bcr.bazel.build/modules/rules_verilog/1.4.0/MODULE.bazel": "c6f7953824237a448a8d57f167fec195a5df35e82f112a7daf0a28eba69731f4",
     "https://bcr.bazel.build/modules/rules_verilog/1.4.1/MODULE.bazel": "4a97926a2ec0807b7ecba376f7a6422e88ec5391374b4461f866376aeb70460c",
@@ -811,7 +813,9 @@
     "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/rules_swift/2.4.0/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/rules_swift/3.1.2/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/rules_venv/0.15.0/MODULE.bazel": "not found",
+    "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/rules_verilator/1.1.0/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/rules_verilator/1.1.2/MODULE.bazel": "not found",
+    "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/rules_verilog/1.1.0/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/rules_verilog/1.2.0/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/rules_verilog/1.4.0/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/rules_verilog/1.4.1/MODULE.bazel": "not found",
@@ -903,8 +907,8 @@
     },
     "@@bazel_toolchains_verilator+//verilator:extension.bzl%verilator_binary": {
       "general": {
-        "bzlTransitiveDigest": "zFJKMxGj/pGQtnm3O57YzzgE/s2NDPDz4WCDJrCnYvg=",
-        "usagesDigest": "u7P6gWKyERmp8+rNtcRUHzmHKFa39Jny1KOvFWg9GvU=",
+        "bzlTransitiveDigest": "TjhJq/YHaKeTszmP1HfmSfqWwUJXVj1RKCJj/BB6mao=",
+        "usagesDigest": "Y/blkxNgYkYw4AoOLwwBUSJSQbCrMPm0tlxXjsXdWLw=",
         "recordedInputs": [
           "REPO_MAPPING:,sysroot_bullseye +cc_toolchain+sysroot_bullseye"
         ],
@@ -914,7 +918,7 @@
             "attributes": {
               "url": "https://github.com/filmil/bazel_toolchains_verilator/releases/download/verilator-5.046/verilator-5.046-linux-amd64.tar.gz",
               "sha256": "2234af808104af6f1c43d774966815d43bf131f946fd868d0e01045e9b626ca8",
-              "libatomic": "@@+cc_toolchain+sysroot_bullseye//:tree/usr/lib/x86_64-linux-gnu/libatomic.so.1.2.0"
+              "libatomic": "@@+cc_toolchain+sysroot_bullseye//:tree/usr/lib/x86_64-linux-gnu/libatomic.so.1"
             }
           }
         }
