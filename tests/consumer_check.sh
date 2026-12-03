@@ -8,11 +8,14 @@
 # writes, and analyses the targets that failed there. With --build it
 # builds them, the bounded search's trace and its drawing included, and
 # runs the workspace's two proofs: one must hold and one must fail in
-# the solver. Continuous integration does not run it, since it fetches
-# into an output base of its own; the copies of tests/consumer/formal
-# that TxHDL's own build runs resolve @txhdl to this tree, and so are
-# not the proof from another repository. It fetches what TxHDL
-# fetches, into an output base of its own, so it is run by hand:
+# the solver. Continuous integration runs it without --build, after the
+# build of the tree (issue 2101), so that a module setting that only the
+# root module's own copy can carry, an override or a patch, fails before
+# the merge: from a dependent workspace it is not applied. The copies of
+# tests/consumer/formal that TxHDL's own build runs resolve @txhdl to
+# this tree, and so are not the proof from another repository. It
+# fetches what TxHDL fetches, into an output base of its own, and a
+# shared repository cache keeps that to what the build already fetched:
 #
 #   bazel run //tests:consumer_check            # analysis only
 #   bazel run //tests:consumer_check -- --build # and the build

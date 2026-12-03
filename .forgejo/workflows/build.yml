@@ -187,6 +187,19 @@ jobs:
             echo "no test targets yet; build is the only gate"
           }
 
+      # TxHDL as somebody else's dependency (issue 2101): a build inside
+      # this tree sees TxHDL as the root module, where an override or a
+      # patch in MODULE.bazel is applied, and a workspace that depends on
+      # it does not apply them. tests/consumer is such a workspace, and
+      # this analyses the targets of TxHDL that it uses, from its own
+      # Bazel, whose server is stopped after.
+      - name: TxHDL as a dependency
+        run: |
+          set -o pipefail
+          trap 'echo "consumer $(date +%s)" >> /tmp/ci-times' EXIT
+          bazel run --config=ci //tests:consumer_check 2>&1 | tee -a /tmp/ci-bazel.log
+          (cd tests/consumer && bazel shutdown)
+
       - name: Save the Bazelisk cache
         if: success() && steps.cache.outputs.cache-hit != 'true'
         uses: https://code.forgejo.org/actions/cache/save@v4
