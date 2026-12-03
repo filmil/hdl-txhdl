@@ -5,7 +5,9 @@ load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 
 # Runs a Bazel of its own in tests/consumer, a workspace that depends
 # on TxHDL, and analyses the targets that failed from such a workspace
-# (issue 1001). By hand, since it fetches what TxHDL fetches:
+# (issue 1001). Continuous integration runs its analysis after the build
+# of the tree (issue 2101); the build and the two proofs are by hand,
+# since they compile TxHDL's programs and run the solver:
 #
 #   bazel run //tests:consumer_check
 sh_binary(
