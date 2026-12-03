@@ -519,8 +519,8 @@
     "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/bazel_skylib/1.9.0/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/bazel_skylib/1.9.2/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/bazel_skylib_gazelle_plugin/1.9.0/MODULE.bazel": "not found",
-    "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/bazel_toolchains_verilator/0.1.0/MODULE.bazel": "bef981cb10eaaf0eda03802d57f7be74297036199a8f5d7028659a9a20c4abfe",
-    "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/bazel_toolchains_verilator/0.1.0/source.json": "8669b46e1c4e65c6317202ad501a6786ce7812af3d15fcd781e45d6e9e235681",
+    "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/bazel_toolchains_verilator/0.1.1/MODULE.bazel": "57eef781c78655760b601a028122acbd7f7d8fa2464aeab6124322499c1e6166",
+    "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/bazel_toolchains_verilator/0.1.1/source.json": "e500f16d86733215650d58d2ae832dc442d42b8e8c510c1e97dbdd3686340a29",
     "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/bazel_worker_api/0.0.10/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/bazel_worker_api/0.0.11/MODULE.bazel": "not found",
     "https://raw.githubusercontent.com/filmil/bazel-registry/main/modules/bazel_worker_api/0.0.8/MODULE.bazel": "not found",
@@ -907,18 +907,15 @@
     },
     "@@bazel_toolchains_verilator+//verilator:extension.bzl%verilator_binary": {
       "general": {
-        "bzlTransitiveDigest": "8xrbnd+FT+yuKJvJrk+KkiMST3WAFBEwYX+Xg/NhYK8=",
-        "usagesDigest": "Y/blkxNgYkYw4AoOLwwBUSJSQbCrMPm0tlxXjsXdWLw=",
-        "recordedInputs": [
-          "REPO_MAPPING:,sysroot_bullseye +cc_toolchain+sysroot_bullseye"
-        ],
+        "bzlTransitiveDigest": "spjUlqIqEoQC6rVyoFguMxivOz3hBSpqNCovYhZ8znM=",
+        "usagesDigest": "ZZAbfQmVvDS6D8tpVAJWDx9WJXNZIqamRWEZefnQq6s=",
+        "recordedInputs": [],
         "generatedRepoSpecs": {
           "verilator_prebuilt": {
             "repoRuleId": "@@bazel_toolchains_verilator+//verilator:extension.bzl%_prebuilt",
             "attributes": {
-              "url": "https://github.com/filmil/bazel_toolchains_verilator/releases/download/verilator-5.046/verilator-5.046-linux-amd64.tar.gz",
-              "sha256": "2234af808104af6f1c43d774966815d43bf131f946fd868d0e01045e9b626ca8",
-              "libatomic": "@@+cc_toolchain+sysroot_bullseye//:tree/usr/lib/x86_64-linux-gnu/libatomic.so.1"
+              "url": "https://github.com/filmil/bazel_toolchains_verilator/releases/download/verilator-5.046-1/verilator-5.046-linux-amd64.tar.gz",
+              "sha256": "ead2026405bc5d71a18c78af59fd6108b37b20b42c7a70c4d99bc75da6d427c8"
             }
           }
         }
