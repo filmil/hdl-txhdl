@@ -218,8 +218,10 @@ Each thread's places start at a generation of the thread's own, its
 salt, so that a waker polled on another thread is refused too.
 That check is best effort: it lets the waker through when the two
 threads' counts of processes of its number differ by exactly the
-difference of their salts, which on a 64-bit host is at least
-$7.4 \times 10^5$ for any two of the first 4,096 threads.
+difference of their salts, modulo the number of generations, $2^{32}$
+on a 64-bit host.
+Taken that way, round the circle, any two of the first 4,096 threads'
+salts are at least $7.4 \times 10^5$ apart on a 64-bit host.
 A process belongs to the thread that made it: the owners of processes,
 and with them \code{join2}, \code{join\_all}, \code{Running} and a
 pipeline's \code{drive}, are neither \code{Send} nor \code{Sync}.

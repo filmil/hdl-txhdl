@@ -1854,7 +1854,9 @@ mod clock {
 
     #[cfg(test)]
     mod slot_tests {
-        use super::{refusal, salt_of, Clk, Id, Proc, Procs, Slot, GEN_LIMIT};
+        use super::{
+            refusal, salt_of, Clk, Id, Proc, Procs, Slot, GEN_LIMIT, RETIRED,
+        };
         use std::any::TypeId;
 
         /// A place given back is cleared of both what its process
@@ -1884,7 +1886,7 @@ mod clock {
         /// A number given back twice is refused: the second release
         /// names a generation its place has left.
         #[test]
-        #[should_panic(expected = "refused")]
+        #[should_panic(expected = "kept after its process was dropped")]
         fn a_number_given_back_twice_is_refused() {
             let mut p = Procs::new();
             let (n, g) = p.take();
@@ -1929,31 +1931,44 @@ mod clock {
             }
         }
 
-        /// A retired place refuses the waker of its last process, and
-        /// a second release of it, as any place refuses a stale waker.
+        /// A retired place refuses the wakers of its first and its last
+        /// process, and a second release of it, as any place refuses a
+        /// stale waker, whatever the salt; so does a release that names
+        /// the retired mark itself.
         #[test]
-        fn a_retired_place_refuses_its_last_waker() {
-            let last = GEN_LIMIT;
-            let retired = || {
-                let mut p = Procs::salted(0);
-                let (n, _) = p.take();
-                p.own[n].gen = last;
-                p.release(n, last);
-                (p, n)
-            };
-            let (p, n) = retired();
-            let m = refusal(|| {
-                p.get(Id::Ours(n, last));
-            });
-            assert!(m.contains("retired"), "get: {m}");
-            let (mut p, n) = retired();
-            let m = refusal(|| {
-                p.slot(Id::Ours(n, last));
-            });
-            assert!(m.contains("retired"), "slot: {m}");
-            let (mut p, n) = retired();
-            let m = refusal(|| p.release(n, last));
-            assert!(m.contains("retired"), "release: {m}");
+        fn a_retired_place_refuses_its_first_and_last_wakers() {
+            for salt in [0_usize, 5] {
+                let last = salt.wrapping_sub(1) & GEN_LIMIT;
+                let retired = || {
+                    let mut p = Procs::salted(salt);
+                    let (n, _) = p.take();
+                    p.own[n].gen = last;
+                    p.release(n, last);
+                    (p, n)
+                };
+                for g in [salt, last] {
+                    let (p, n) = retired();
+                    let m = refusal(|| {
+                        p.get(Id::Ours(n, g));
+                    });
+                    assert!(m.contains("retired"), "get {salt} {g}: {m}");
+                    let (mut p, n) = retired();
+                    let m = refusal(|| {
+                        p.slot(Id::Ours(n, g));
+                    });
+                    assert!(m.contains("retired"), "slot {salt} {g}: {m}");
+                    let (mut p, n) = retired();
+                    let m = refusal(|| p.release(n, g));
+                    assert!(m.contains("retired"), "release {salt} {g}: {m}");
+                }
+                // No waker has the mark, so only a release can name it.
+                let (mut p, n) = retired();
+                let m = refusal(|| p.release(n, RETIRED));
+                assert!(
+                    m.contains("retired"),
+                    "release {salt} of the mark: {m}"
+                );
+            }
         }
 
         /// `slot` refuses a stale waker by itself, not only after `get`.
@@ -1982,7 +1997,8 @@ mod clock {
             assert!(gap >= 700_000, "two of 4,096 salts {gap} apart");
             #[cfg(target_pointer_width = "32")]
             assert!(gap >= 15, "two of 4,096 salts {gap} apart");
-            let near = salt_of(0).abs_diff(salt_of(1));
+            let d = salt_of(0).abs_diff(salt_of(1));
+            let near = d.min(GEN_LIMIT + 1 - d);
             assert!(near > GEN_LIMIT / 4, "threads 0 and 1 {near} apart");
         }
 
@@ -2026,6 +2042,7 @@ mod clock {
     /// The generation of a retired place: past `GEN_LIMIT`, so no
     /// waker has it.
     pub const RETIRED: usize = usize::MAX;
+    const _: () = assert!(RETIRED > GEN_LIMIT, "a waker could have RETIRED");
     /// What spreads the threads' salts: the golden ratio as a fraction
     /// of `GEN_LIMIT + 1`, made odd, so that the first `GEN_LIMIT + 1`
     /// threads have salts all different and any first few are far
@@ -2040,10 +2057,12 @@ mod clock {
     /// its places start at. A waker cloned to another thread names the
     /// place of its number there, and is refused unless that place's
     /// generation is the waker's. Each place's generation is its salt
-    /// plus the processes it has had, so the check is best effort: it
-    /// lets such a clone through exactly when the two threads' counts of
-    /// processes of that number differ by the difference of their
-    /// salts. On a 64-bit host the first two threads' salts are about
+    /// plus the processes it has had, modulo `GEN_LIMIT + 1`, so the
+    /// check is best effort: it lets such a clone through exactly when
+    /// the two threads' counts of processes of that number differ by the
+    /// difference of their salts, modulo `GEN_LIMIT + 1`, and the
+    /// distances below are taken that way round the circle. On a 64-bit
+    /// host the first two threads' salts are about
     /// 1.6 * 10^9 apart, any two of the first 16 at least 1.4 * 10^8 and
     /// any two of the first 4,096 at least 7.4 * 10^5. On a 32-bit host
     /// they are 25,033, 2,251 and 15, which catches little. A clone used
@@ -2146,7 +2165,7 @@ mod clock {
         pub fn release(&mut self, n: usize, g: usize) {
             let first = self.salt.unwrap_or_default();
             let s = match self.own.get_mut(n) {
-                Some(s) if s.gen == g => s,
+                Some(s) if s.gen == g && g <= GEN_LIMIT => s,
                 s => refuse(s.map(|s| s.gen), n, g),
             };
             let next = (g + 1) & GEN_LIMIT;
