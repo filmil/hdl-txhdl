@@ -1841,9 +1841,20 @@ mod clock {
         }
     }
 
+    /// The message a refused call panicked with.
+    #[cfg(test)]
+    pub fn refusal(f: impl FnOnce()) -> String {
+        let e = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+            .expect_err("not refused");
+        e.downcast_ref::<String>()
+            .cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default()
+    }
+
     #[cfg(test)]
     mod slot_tests {
-        use super::{Clk, Id, Proc, Procs, Slot, GEN_LIMIT};
+        use super::{refusal, salt_of, Clk, Id, Proc, Procs, Slot, GEN_LIMIT};
         use std::any::TypeId;
 
         /// A place given back is cleared of both what its process
@@ -1863,8 +1874,9 @@ mod clock {
             s.complete(42, 6);
             s.complete(43, 6);
             p.release(n, g);
-            assert_eq!(p.take(), (n, g + 1), "the number, a generation on");
-            let s = p.get(Id::Ours(n, g + 1)).expect("the place is there");
+            let g = (g + 1) & GEN_LIMIT;
+            assert_eq!(p.take(), (n, g), "the number, a generation on");
+            let s = p.get(Id::Ours(n, g)).expect("the place is there");
             assert!(s.proc_.is_none(), "the edge was kept");
             assert!(!s.done(42, 6) && !s.done(43, 6), "a wait was kept");
         }
@@ -1880,17 +1892,98 @@ mod clock {
             p.release(n, g);
         }
 
-        /// A place whose generation would wrap is retired, not handed
-        /// out again: a waker of its first generation could otherwise
-        /// pass for one of a later process.
+        /// A place is handed out at every generation once, on a thread
+        /// of any salt, and is retired after its last, not handed out
+        /// again: a waker of its first generation could otherwise pass
+        /// for one of a later process.
         #[test]
-        fn a_place_whose_generation_would_wrap_is_retired() {
-            let mut p = Procs::new();
-            let (n, _) = p.take();
-            p.own[n].gen = GEN_LIMIT;
-            p.release(n, GEN_LIMIT);
-            let (m, _) = p.take();
-            assert_ne!(m, n, "the place was handed out again");
+        fn a_place_is_retired_after_its_last_generation_whatever_the_salt() {
+            for salt in [0, 5, salt_of(4095), GEN_LIMIT - 1, GEN_LIMIT] {
+                let mut p = Procs::salted(salt);
+                let (n, g) = p.take();
+                assert_eq!(g, salt, "a new place starts at the salt");
+                let last = salt.wrapping_sub(1) & GEN_LIMIT;
+                p.own[n].gen = last.wrapping_sub(1) & GEN_LIMIT;
+                p.release(n, last.wrapping_sub(1) & GEN_LIMIT);
+                assert_eq!(p.take(), (n, last), "salt {salt}: retired early");
+                p.release(n, last);
+                let (m, _) = p.take();
+                assert_ne!(m, n, "salt {salt}: handed out after its last");
+            }
+        }
+
+        /// A thread whose salt is near the last generation reuses a
+        /// place as any other does: the list does not grow.
+        #[test]
+        fn a_thread_of_a_high_salt_reuses_its_places() {
+            for salt in [salt_of(4095), GEN_LIMIT - 1, GEN_LIMIT] {
+                let mut p = Procs::salted(salt);
+                let (n, mut g) = p.take();
+                for _ in 0..1000 {
+                    p.release(n, g);
+                    let (m, h) = p.take();
+                    assert_eq!(m, n, "salt {salt}: a new place made");
+                    g = h;
+                }
+                assert_eq!(p.places(), n + 1);
+            }
+        }
+
+        /// A retired place refuses the waker of its last process, and
+        /// a second release of it, as any place refuses a stale waker.
+        #[test]
+        fn a_retired_place_refuses_its_last_waker() {
+            let last = GEN_LIMIT;
+            let retired = || {
+                let mut p = Procs::salted(0);
+                let (n, _) = p.take();
+                p.own[n].gen = last;
+                p.release(n, last);
+                (p, n)
+            };
+            let (p, n) = retired();
+            let m = refusal(|| {
+                p.get(Id::Ours(n, last));
+            });
+            assert!(m.contains("retired"), "get: {m}");
+            let (mut p, n) = retired();
+            let m = refusal(|| {
+                p.slot(Id::Ours(n, last));
+            });
+            assert!(m.contains("retired"), "slot: {m}");
+            let (mut p, n) = retired();
+            let m = refusal(|| p.release(n, last));
+            assert!(m.contains("retired"), "release: {m}");
+        }
+
+        /// `slot` refuses a stale waker by itself, not only after `get`.
+        #[test]
+        fn slot_refuses_a_stale_waker() {
+            let mut p = Procs::salted(0);
+            let (n, g) = p.take();
+            p.release(n, g);
+            let m = refusal(|| {
+                p.slot(Id::Ours(n, g));
+            });
+            assert!(m.contains("kept after its process was dropped"), "{m}");
+        }
+
+        /// The first threads' salts are all different and far apart, so
+        /// that a waker moved between two of them is refused until the
+        /// two threads' releases of its number differ by that much.
+        #[test]
+        fn the_threads_salts_are_far_apart() {
+            let mut s: Vec<usize> = (0..4096).map(salt_of).collect();
+            s.sort_unstable();
+            let wrap = s[0] + GEN_LIMIT + 1 - s[4095];
+            let gap = s.windows(2).map(|w| w[1] - w[0]).min().unwrap();
+            let gap = gap.min(wrap);
+            #[cfg(target_pointer_width = "64")]
+            assert!(gap >= 700_000, "two of 4,096 salts {gap} apart");
+            #[cfg(target_pointer_width = "32")]
+            assert!(gap >= 15, "two of 4,096 salts {gap} apart");
+            let near = salt_of(0).abs_diff(salt_of(1));
+            assert!(near > GEN_LIMIT / 4, "threads 0 and 1 {near} apart");
         }
 
         #[test]
@@ -1917,42 +2010,77 @@ mod clock {
     /// low half of its data and the generation of the number's place in
     /// the high half (issue 2093).
     pub const GEN_SHIFT: u32 = usize::BITS / 2;
-    /// The low half: the number. At most this many processes are alive
-    /// on a thread at once: 2^32 - 1 on a 64-bit host, 65,535 on a
-    /// 32-bit one.
+    /// The low half: the number. At most this many numbers are handed
+    /// out on a thread, to processes alive at once or to places
+    /// retired: 2^32 - 1 on a 64-bit host, 65,535 on a 32-bit one.
     pub const NUM_MASK: usize = (1 << GEN_SHIFT) - 1;
-    /// The last generation. A place that reaches it is retired when its
-    /// process is dropped, never handed out again, so that a waker of
-    /// its first generation cannot pass for a later process's after the
-    /// generation wraps. On a 64-bit host that is 2^32 releases of one
-    /// place; on a 32-bit one, 65,535.
+    /// The high half: the generation, which counts modulo
+    /// `GEN_LIMIT + 1`. A place is handed out once at each generation,
+    /// starting at its thread's salt, and is retired when the process
+    /// of its last generation is dropped: cleared, marked `RETIRED` and
+    /// never handed out again, so that a waker of its first generation
+    /// cannot pass for a later process's. That is 2^32 processes of one
+    /// place on a 64-bit host and 65,536 on a 32-bit one, on every
+    /// thread alike.
     pub const GEN_LIMIT: usize = usize::MAX >> GEN_SHIFT;
-    /// How far apart the threads' first generations are. Each thread's
-    /// places start at a generation of the thread's own, so that a
-    /// clone of a waker polled on another thread is refused there too,
-    /// unless the two threads' generations of that number have met:
-    /// 2^20 releases of it apart on a 64-bit host, which is the limit of
-    /// that check (16 on a 32-bit one, where it is weak).
-    pub const SALT: usize = 1 << (GEN_SHIFT - 12);
-    /// The threads that have made a process, for their first
-    /// generations.
+    /// The generation of a retired place: past `GEN_LIMIT`, so no
+    /// waker has it.
+    pub const RETIRED: usize = usize::MAX;
+    /// What spreads the threads' salts: the golden ratio as a fraction
+    /// of `GEN_LIMIT + 1`, made odd, so that the first `GEN_LIMIT + 1`
+    /// threads have salts all different and any first few are far
+    /// apart.
+    pub const SPREAD: usize =
+        ((0x9E37_79B9_7F4A_7C15_u64 >> (64 - GEN_SHIFT)) | 1) as usize;
+    /// The threads that have made a process, for their salts.
     pub static THREADS: std::sync::atomic::AtomicUsize =
         std::sync::atomic::AtomicUsize::new(0);
 
+    /// The salt of the `t`th thread to make a process: the generation
+    /// its places start at. A waker cloned to another thread names the
+    /// place of its number there, and is refused unless that place's
+    /// generation is the waker's. Each place's generation is its salt
+    /// plus the processes it has had, so the check is best effort: it
+    /// lets such a clone through exactly when the two threads' counts of
+    /// processes of that number differ by the difference of their
+    /// salts. On a 64-bit host the first two threads' salts are about
+    /// 1.6 * 10^9 apart, any two of the first 16 at least 1.4 * 10^8 and
+    /// any two of the first 4,096 at least 7.4 * 10^5. On a 32-bit host
+    /// they are 25,033, 2,251 and 15, which catches little. A clone used
+    /// on the thread it was made on is refused exactly, whatever the
+    /// salt.
+    pub fn salt_of(t: usize) -> usize {
+        t.wrapping_mul(SPREAD) & GEN_LIMIT
+    }
+
     /// Refuse a waker that does not name a live process of this thread:
     /// one kept after its process was dropped, one polled on another
-    /// thread than its own, or one whose number is past this thread's
-    /// list. In every build: it is one compare on a place the wait reads
-    /// anyway. A refused waker panics; it is a program's fault, and a
-    /// process taken for another would go on with the wrong edges.
+    /// thread than its own (best effort, see `salt_of`), or one whose
+    /// number is past this thread's list. In every build: it is one
+    /// compare on a place the wait reads anyway. A refused waker panics;
+    /// it is a program's fault, and a process taken for another would
+    /// go on with the wrong edges.
+    #[inline]
     fn alive(s: Option<&Slot>, n: usize, g: usize) {
         match s {
             Some(s) if s.gen == g => {}
-            Some(s) => panic!(
+            s => refuse(s.map(|s| s.gen), n, g),
+        }
+    }
+
+    /// The panic of a refused waker, out of the wait's path.
+    #[cold]
+    #[inline(never)]
+    fn refuse(place: Option<usize>, n: usize, g: usize) -> ! {
+        match place {
+            Some(RETIRED) => panic!(
+                "a waker refused: process {n} of generation {g}, its place \
+                 here retired"
+            ),
+            Some(h) => panic!(
                 "a waker refused, kept after its process was dropped or \
                  polled on another thread: process {n} of generation {g}, \
-                 its place here of generation {}",
-                s.gen
+                 its place here of generation {h}"
             ),
             None => panic!(
                 "a waker refused: process {n} of generation {g} is past \
@@ -1978,15 +2106,15 @@ mod clock {
     /// A process of the runtime's own gives its number back when it is
     /// dropped, and `take` hands a number given back out again, cleared
     /// and a generation on, before it makes a new one. So the list
-    /// reaches the most processes alive at once so far, not the most
-    /// ever made, and does not shrink (issue 2093). The others lie in a
-    /// map. No process can be in both.
+    /// reaches the most processes alive at once so far, and the places
+    /// retired, not the most ever made, and does not shrink (issue
+    /// 2093). The others lie in a map. No process can be in both.
     pub struct Procs {
         own: Vec<Slot>,
         other: BTreeMap<usize, Slot>,
         /// The numbers given back, to be handed out again.
         free: Vec<usize>,
-        /// This thread's first generation, once it has made a process.
+        /// This thread's salt, once it has made a place.
         salt: Option<usize>,
     }
 
@@ -1999,20 +2127,32 @@ mod clock {
                 salt: None,
             }
         }
+        /// A list whose places start at generation `salt`.
+        #[cfg(test)]
+        pub fn salted(salt: usize) -> Self {
+            Procs {
+                salt: Some(salt),
+                ..Procs::new()
+            }
+        }
         /// Give process `n` back: its record is cleared, so that the
         /// next process to take the number starts with no edge crossed
         /// and no wait completed, and the number is handed out again.
         /// Its place's generation goes up, so that a waker of the
         /// process kept after this is told from the next process's. `g`
         /// is the process's generation, which must be its place's: a
-        /// number given back twice is refused. A place at the last
-        /// generation is cleared and retired instead of given back.
+        /// number given back twice is refused. A place whose next
+        /// generation would be its first again is retired instead.
         pub fn release(&mut self, n: usize, g: usize) {
-            alive(self.own.get(n), n, g);
-            let s = &mut self.own[n];
-            let retire = s.gen >= GEN_LIMIT;
+            let first = self.salt.unwrap_or_default();
+            let s = match self.own.get_mut(n) {
+                Some(s) if s.gen == g => s,
+                s => refuse(s.map(|s| s.gen), n, g),
+            };
+            let next = (g + 1) & GEN_LIMIT;
+            let retire = next == first;
             *s = Slot {
-                gen: if retire { GEN_LIMIT } else { s.gen + 1 },
+                gen: if retire { RETIRED } else { next },
                 ..Slot::default()
             };
             if !retire {
@@ -2034,7 +2174,9 @@ mod clock {
             assert_eq!(f.len(), n, "a number given back twice");
             f
         }
-        /// What is kept of process `p`, if anything is.
+        /// What is kept of process `p`, if anything is. One of the
+        /// runtime's own always has a place, or is refused; one of
+        /// somebody else's has none until a wait completes in it.
         pub fn get(&self, p: Id) -> Option<&Slot> {
             match p {
                 Id::Ours(n, g) => {
@@ -2049,35 +2191,37 @@ mod clock {
         /// runtime's own; one of somebody else's is made here.
         pub fn slot(&mut self, p: Id) -> &mut Slot {
             match p {
-                Id::Ours(n, g) => {
-                    alive(self.own.get(n), n, g);
-                    &mut self.own[n]
-                }
+                Id::Ours(n, g) => match self.own.get_mut(n) {
+                    Some(s) if s.gen == g => s,
+                    s => refuse(s.map(|s| s.gen), n, g),
+                },
                 Id::Other(data) => self.other.entry(data).or_default(),
             }
         }
         /// A number for a new process, and its place's generation: a
         /// number given back if there is one, else the next new one,
-        /// whose place is made now.
+        /// whose place is made now at the thread's salt.
         /// No number past `NUM_MASK` is handed out: `take` refuses
         /// before the next number moves.
         pub fn take(&mut self) -> (usize, usize) {
-            let salt = *self.salt.get_or_insert_with(|| {
-                let t =
-                    THREADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                t.wrapping_mul(SALT) % GEN_LIMIT
+            if let Some(n) = self.free.pop() {
+                return (n, self.own[n].gen);
+            }
+            let n = NEXT.with(|next| {
+                let i = next.get();
+                assert!(
+                    i <= NUM_MASK,
+                    "a process refused: no number is left, {NUM_MASK} \
+                     handed out on this thread, to processes alive at \
+                     once or to places retired"
+                );
+                next.set(i + 1);
+                i
             });
-            let n = self.free.pop().unwrap_or_else(|| {
-                NEXT.with(|next| {
-                    let i = next.get();
-                    assert!(
-                        i <= NUM_MASK,
-                        "a process refused: {NUM_MASK} are alive at once, \
-                         as many as a waker can number"
-                    );
-                    next.set(i + 1);
-                    i
-                })
+            let salt = *self.salt.get_or_insert_with(|| {
+                salt_of(
+                    THREADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                )
             });
             if n >= self.own.len() {
                 self.own.resize_with(n + 1, || Slot {
@@ -2303,11 +2447,12 @@ fn id_of(w: &Waker) -> clock::Id {
 /// be handed out again, cleared and a generation on (issue 2093).
 ///
 /// A clone of the waker kept after this is dropped carries the old
-/// generation, and a wait polled with it is refused, in every build; so
-/// is one polled on another thread, whose places start at another
-/// generation (see `clock::SALT` for the limit of that). Nothing in the
-/// runtime keeps a clone: a waker is lent to a `Context` for one poll,
-/// and the waits read its data and table, never storing it.
+/// generation, and a wait polled with it is refused, in every build. One
+/// polled on another thread, whose places start at another generation,
+/// is refused too, but only as best effort: `clock::salt_of` says what
+/// lets it through. Nothing in the runtime keeps a clone: a waker is
+/// lent to a `Context` for one poll, and the waits read its data and
+/// table, never storing it.
 ///
 /// It is neither `Send` nor `Sync`: the list it gives its number back
 /// to is its thread's, and a drop on another thread would give the
@@ -3555,10 +3700,10 @@ mod process_tests {
             on_a_fresh_thread(move || {
                 let theirs = process();
                 assert_eq!(number(&theirs), number(&clone));
-                let polled = std::panic::catch_unwind(
-                    std::panic::AssertUnwindSafe(|| next_edge(&clone)),
-                );
-                assert!(polled.is_err(), "taken for this thread's process");
+                let m = clock::refusal(|| {
+                    next_edge(&clone);
+                });
+                assert!(m.contains("polled on another thread"), "{m}");
             });
             drop(mine);
         });
@@ -3567,7 +3712,7 @@ mod process_tests {
     /// A waker of the runtime's table whose number is past the list is
     /// refused with a message, not an index out of bounds.
     #[test]
-    #[should_panic(expected = "refused")]
+    #[should_panic(expected = "past this thread's list")]
     fn a_waker_past_the_list_is_refused() {
         let past = clock::NUM_MASK;
         // Safety: no function of the table reads the data.
@@ -3587,8 +3732,8 @@ mod process_tests {
         on_a_fresh_thread(|| {
             let limit = clock::NUM_MASK + 1;
             clock::NEXT.with(|n| n.set(limit));
-            let made = std::panic::catch_unwind(process);
-            assert!(made.is_err(), "a number past the limit");
+            let m = clock::refusal(|| drop(process()));
+            assert!(m.contains("no number is left"), "{m}");
             assert_eq!(clock::NEXT.with(|n| n.get()), limit);
             clock::NEXT.with(|n| n.set(1));
         });

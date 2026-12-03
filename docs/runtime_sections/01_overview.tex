@@ -205,15 +205,21 @@ dropped, as a pipeline's invocation is when its result leaves, and the
 next process made takes a number given back before a new one, with a
 cleared place: no edge crossed and no wait completed.
 So the list holds as many places as the most processes alive at once
-in the run so far, however many the run has made; it does not shrink
-when fewer are alive.
+in the run so far, and the places retired, however many processes the
+run has made; it does not shrink when fewer are alive.
 A waker of the runtime's own also carries the generation of its
-number's place, which goes up each time the number is given back, and
-each thread's places start at a generation of the thread's own.
-A wait polled with a waker of an earlier generation, of another thread,
-or past the thread's list is refused in every build, with a panic,
-rather than taken for another process.
-A place whose generation would wrap is retired instead of given back.
+number's place, which goes up each time the number is given back.
+A wait polled with a waker of an earlier generation, or past the
+thread's list, is refused in every build, with a panic, rather than
+taken for another process.
+A place is handed out once at each generation and is then retired, not
+given back: $2^{32}$ processes of one place on a 64-bit host.
+Each thread's places start at a generation of the thread's own, its
+salt, so that a waker polled on another thread is refused too.
+That check is best effort: it lets the waker through when the two
+threads' counts of processes of its number differ by exactly the
+difference of their salts, which on a 64-bit host is at least
+$7.4 \times 10^5$ for any two of the first 4,096 threads.
 A process belongs to the thread that made it: the owners of processes,
 and with them \code{join2}, \code{join\_all}, \code{Running} and a
 pipeline's \code{drive}, are neither \code{Send} nor \code{Sync}.
