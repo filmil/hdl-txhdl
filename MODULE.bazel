@@ -272,10 +272,12 @@ register_toolchains("@llvm_toolchain//:cc-toolchain-x86_64-linux")
 # binary comes from changes.
 #
 # From 0.1.1 the binary links the C++ runtime and libatomic in, so the
-# host that runs it needs only the C and maths libraries and the loader (issues 2078
-# and 2101). Before, a patch here and a `libatomic` attribute shipped a
-# libatomic.so.1 beside it; both were applied only when this module was
-# the root, so a module that depended on this one failed at analysis.
+# host that runs it needs only the C and maths libraries and the loader
+# (issues 2078 and 2101). Before, a patch here shipped a libatomic.so.1
+# beside it and added the `libatomic` attribute to the extension's tag.
+# Bazel applies the patch only when this module is the root, but a
+# module that depends on this one evaluates the tag in this file all
+# the same, and failed at analysis with "unknown attribute 'libatomic'".
 bazel_dep(name = "bazel_toolchains_verilator", version = "0.1.1")
 
 verilator_binary = use_extension(

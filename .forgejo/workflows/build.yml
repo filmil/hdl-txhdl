@@ -191,14 +191,20 @@ jobs:
       # this tree sees TxHDL as the root module, where an override or a
       # patch in MODULE.bazel is applied, and a workspace that depends on
       # it does not apply them. tests/consumer is such a workspace, and
-      # this analyses the targets of TxHDL that it uses, from its own
-      # Bazel, whose server is stopped after.
+      # this analyses the targets of TxHDL that it uses.
+      #
+      # That Bazel is a second one, in tests/consumer, and --config=ci
+      # does not reach it. It reads the runner's system rc, which every
+      # Bazel of the job reads: the remote cache and the shared
+      # repository cache. It runs no action, since it only analyses, so
+      # jobs and a disk cache do not matter to it. Its server is stopped
+      # in the exit trap, which runs when the check fails too, and in
+      # the directory where consumer_check.sh started it.
       - name: TxHDL as a dependency
         run: |
           set -o pipefail
-          trap 'echo "consumer $(date +%s)" >> /tmp/ci-times' EXIT
+          trap 'echo "consumer $(date +%s)" >> /tmp/ci-times; (cd tests/consumer && bazel shutdown) || true' EXIT
           bazel run --config=ci //tests:consumer_check 2>&1 | tee -a /tmp/ci-bazel.log
-          (cd tests/consumer && bazel shutdown)
 
       - name: Save the Bazelisk cache
         if: success() && steps.cache.outputs.cache-hit != 'true'
