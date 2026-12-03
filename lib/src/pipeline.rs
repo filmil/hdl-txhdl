@@ -12,13 +12,13 @@
 //! `U<{A + B}>` needs nightly Rust. The prototype pays that in
 //! functions; a nightly build could pay it once.
 
-use crate::comp::{process_in, tick, Clock, Rx, Tx};
+use crate::comp::{process_in, tick, Clock, Process, Rx, Tx};
 use crate::types::Transaction;
 use crate::types::U;
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll};
 
 // In the prototype each operator yields to the executor once, so it
 // costs one cycle. A mapping would decide the real number.
@@ -77,6 +77,9 @@ pub async fn cycles(n: usize) {
 /// advances and no input is taken, so the stall reaches the sender
 /// through the input channel's `ready`, and what `drive` holds is never
 /// more than the pipeline's depth (issue 730).
+///
+/// Its future is neither `Send` nor `Sync`: each invocation is a
+/// process, which belongs to the thread that made it (issue 2093).
 pub async fn drive<I, O, C, F, Fut>(f: F, input: Rx<I, C>, output: Tx<O, C>)
 where
     I: Transaction,
@@ -85,7 +88,9 @@ where
     F: Fn(I) -> Fut,
     Fut: Future<Output = O>,
 {
-    let mut flying: VecDeque<(Pin<Box<Fut>>, Waker, Option<O>)> =
+    // Each invocation is a process of its own, given back when its
+    // result leaves (issue 2093).
+    let mut flying: VecDeque<(Pin<Box<Fut>>, Process, Option<O>)> =
         VecDeque::new();
     loop {
         C::rising().await;
@@ -116,7 +121,8 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::comp::{chan, join2, DefaultClock, Running};
+    use crate::comp::{chan, join2, on_a_fresh_thread, DefaultClock, Running};
+    use crate::comp::{process_free, process_numbers, process_places};
     use std::cell::Cell;
     use std::rc::Rc;
 
@@ -157,5 +163,73 @@ mod tests {
             sim.cycle();
         }
         assert_eq!(got, (1..=1000).collect::<Vec<u32>>(), "each once");
+    }
+
+    /// An invocation whose body joins two waits, so that it makes two
+    /// processes of its own each time.
+    async fn inc_joined(x: U<32>) -> U<32> {
+        join2(cycles(1), cycles(1)).await;
+        add(x, U::<32>::from(1u32)).await
+    }
+
+    /// Run `drive` over `f` for `n` cycles, with a transaction offered
+    /// at every edge and every result taken. Returns the results.
+    fn run<F, Fut>(f: F, n: usize) -> u32
+    where
+        F: Fn(U<32>) -> Fut,
+        Fut: Future<Output = U<32>>,
+    {
+        let (in_tx, in_rx) = chan::<U<32>, DefaultClock>();
+        let (out_tx, out_rx) = chan::<U<32>, DefaultClock>();
+        let source = async move {
+            loop {
+                DefaultClock::rising().await;
+                if in_tx.ready().to_bool() {
+                    in_tx.send(U::<32>::from(7u32));
+                }
+            }
+        };
+        let mut sim = Running::new(join2(source, drive(f, in_rx, out_tx)));
+        let mut got = 0;
+        for _ in 0..n {
+            if out_rx.recv().is_some() {
+                got += 1;
+            }
+            sim.cycle();
+        }
+        got
+    }
+
+    /// A long run keeps a place for each process alive, not for each
+    /// invocation ever made: the places stay a handful over ten
+    /// thousand transactions, with or without processes made inside
+    /// the invocation. Before issue 2093 there were ten thousand and
+    /// more.
+    ///
+    /// Each pipeline runs on a thread of its own, so that no earlier
+    /// test's places count, and once its run is dropped every place is
+    /// given back, each once.
+    #[test]
+    fn a_long_run_keeps_a_place_per_live_process() {
+        on_a_fresh_thread(|| {
+            assert!(run(inc, 10_000) > 9_900);
+            let places = process_places();
+            assert!(places < 32, "{places} places for a plain pipeline");
+            assert_eq!(
+                process_free(),
+                process_numbers(),
+                "each given back once"
+            );
+        });
+        on_a_fresh_thread(|| {
+            assert!(run(inc_joined, 10_000) > 9_900);
+            let places = process_places();
+            assert!(places < 64, "{places} places for a joined pipeline");
+            assert_eq!(
+                process_free(),
+                process_numbers(),
+                "each given back once"
+            );
+        });
     }
 }

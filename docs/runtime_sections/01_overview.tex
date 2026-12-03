@@ -196,12 +196,35 @@ the waker they are polled with: by its data, and by whether the runtime
 made it. \code{join2} and
 \code{join\_all} give each child a fresh one, so the rule above holds
 per process rather than per unit.
-The runtime numbers the wakers it makes in order, and what it keeps of
-one of its processes lies in a list at that number, so that a wait hashes
+The runtime numbers the wakers it makes, and what it keeps of one of
+its processes lies in a list at that number, so that a wait hashes
 nothing: the clock it is in, the last step it crossed an edge of it, and
 the waits it completed at that step.
-The list has a place for every number up to the highest that has crossed
-an edge, and gives none back when a process is dropped.
+A process of the runtime's own gives its number back when it is
+dropped, as a pipeline's invocation is when its result leaves, and the
+next process made takes a number given back before a new one, with a
+cleared place: no edge crossed and no wait completed.
+So the list holds as many places as the most processes alive at once
+in the run so far, and the places retired, however many processes the
+run has made; it does not shrink when fewer are alive.
+A waker of the runtime's own also carries the generation of its
+number's place, which goes up each time the number is given back.
+A wait polled with a waker of an earlier generation, or past the
+thread's list, is refused in every build, with a panic, rather than
+taken for another process.
+A place is handed out once at each generation and is then retired, not
+given back: $2^{32}$ processes of one place on a 64-bit host.
+Each thread's places start at a generation of the thread's own, its
+salt, so that a waker polled on another thread is refused too.
+That check is best effort: it lets the waker through when the two
+threads' counts of processes of its number differ by exactly the
+difference of their salts, modulo the number of generations, $2^{32}$
+on a 64-bit host.
+Taken that way, round the circle, any two of the first 4,096 threads'
+salts are at least $7.4 \times 10^5$ apart on a 64-bit host.
+A process belongs to the thread that made it: the owners of processes,
+and with them \code{join2}, \code{join\_all}, \code{Running} and a
+pipeline's \code{drive}, are neither \code{Send} nor \code{Sync}.
 A waker that somebody else made is known by its table of functions and
 kept apart, in a map by its data.
 \code{parallel!} keeps its futures in

@@ -4,7 +4,7 @@
 # provides has been deleted. Every concept the article introduces lives
 # here, and every one is exercised by a compiled example under
 # //lib/examples that the article's appendix includes verbatim.
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_proc_macro", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_proc_macro", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -102,6 +102,15 @@ exports_files([
     # For a document built outside the tree to quote (#1892).
     "foreign.bzl",
 ])
+
+# The peak memory of a run with a pipeline, against its length (issue
+# 2093): `bazel run //lib:proc_growth -- 1000000`.
+rust_binary(
+    name = "proc_growth",
+    srcs = ["tests/proc_growth.rs"],
+    edition = "2021",
+    deps = [":txhdl"],
+)
 
 # A field of a struct literal passed to a child joins the port of its
 # own side and path, not every port whose name ends in it (issue 1637).
