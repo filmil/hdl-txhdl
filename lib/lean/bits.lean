@@ -16,12 +16,10 @@ structure Outputs where
   «b3» : BitVec 1
   «bi» : BitVec 1
   «fb0» : BitVec 1
-  «fb1» : BitVec 1
   «sl» : BitVec 4
   «cat» : BitVec 9
   «sx» : BitVec 12
   «zx» : BitVec 12
-  «zsame» : BitVec 8
 deriving Repr, DecidableEq
 
 /-- The registers before the first edge. -/
@@ -44,7 +42,7 @@ def step (s' : State) (i' : Inputs) : Result := Id.run do
   let «i» := i'.«i»
   let «f» := i'.«f»
   let mut n' := s'
-  let mut o' : Outputs := { «b3» := 0#1, «bi» := 0#1, «fb0» := 0#1, «fb1» := 0#1, «sl» := 0#4, «cat» := 0#9, «sx» := 0#12, «zx» := 0#12, «zsame» := 0#8 }
+  let mut o' : Outputs := { «b3» := 0#1, «bi» := 0#1, «fb0» := 0#1, «sl» := 0#4, «cat» := 0#9, «sx» := 0#12, «zx» := 0#12 }
   let mut asserts' := true
   let mut assumes' := true
   let mut covers' : List String := []
@@ -52,12 +50,10 @@ def step (s' : State) (i' : Inputs) : Result := Id.run do
   o' := { o' with «b3» := (BitVec.ofBool («x».getLsbD 3)) }
   o' := { o' with «bi» := (BitVec.ofBool («x».getLsbD «i».toNat)) }
   o' := { o' with «fb0» := «f» }
-  o' := { o' with «fb1» := 0#1 }
   o' := { o' with «sl» := («x».extractLsb' 2 4) }
   o' := { o' with «cat» := («f» ++ «x») }
   o' := { o' with «sx» := («x».signExtend 12) }
   o' := { o' with «zx» := («x».setWidth 12) }
-  o' := { o' with «zsame» := «x» }
   if i'.«rst» then
     n' := «Bits».init
     asserts' := true

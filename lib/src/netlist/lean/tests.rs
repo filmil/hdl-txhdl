@@ -7,8 +7,9 @@
 //! not checked by Lean. Each test also writes the model it printed into
 //! Bazel's undeclared outputs, so a changed model can be read there.
 use super::super::{Checked, Expr, Lowered, Process, Stmt, Target};
-use super::lean;
+use super::{admitted, lean};
 use crate::comp::trace::Kind;
+use std::panic::AssertUnwindSafe;
 
 /// A unit named `name`: registers, inputs and outputs by name and
 /// width, its wires, and the one process's body.
@@ -77,28 +78,56 @@ fn pair(t: &str, e: Expr) -> (Target, Expr) {
     (Target::Name(t.to_string()), e)
 }
 
-/// The model of `u` equals `lib/lean/<name>.lean`.
-macro_rules! golden {
-    ($name:literal, $u:expr) => {{
-        let got = lean(&$u);
-        if let Ok(d) = std::env::var("TEST_UNDECLARED_OUTPUTS_DIR") {
-            let _ = std::fs::write(format!("{d}/{}.lean", $name), &got);
-        }
-        let want = include_str!(concat!("../../../lean/", $name, ".lean"));
-        assert!(got == want, "the model of {} is now:\n{got}", $name);
-    }};
-}
-
-/// The panic message of `f`.
-fn refusal(f: impl FnOnce() -> String) -> String {
+/// The panic message of `f`, or `None` when it does not panic.
+fn refusal_of(f: impl FnOnce() -> String) -> Option<String> {
     let f = std::panic::AssertUnwindSafe(f);
-    let e = std::panic::catch_unwind(f).expect_err("refused");
-    e.downcast_ref::<String>().cloned().unwrap_or_default()
+    std::panic::catch_unwind(f)
+        .err()
+        .map(|e| e.downcast_ref::<String>().cloned().unwrap_or_default())
 }
 
 fn refuses(u: Lowered, why: &str) {
-    let m = refusal(move || lean(&u));
-    assert!(m.contains(why), "refused with `{m}`, not for `{why}`");
+    match refusal_of(move || lean(&u)) {
+        Some(m) => assert!(m.contains(why), "refused with `{m}`, not `{why}`"),
+        None => panic!("admitted, not refused for `{why}`"),
+    }
+}
+
+/// Refused, for any one of `whys`.
+fn refuses_any(u: Lowered, whys: &[&str]) {
+    match refusal_of(move || lean(&u)) {
+        Some(m) => {
+            assert!(whys.iter().any(|w| m.contains(w)), "refused: `{m}`")
+        }
+        None => panic!("admitted, not refused"),
+    }
+}
+
+/// The rows the golden units use: every row a test shows the model of.
+fn covered_rows() -> Vec<&'static str> {
+    let mut rows: Vec<&'static str> = GOLDENS
+        .iter()
+        .flat_map(|(name, u, _)| {
+            admitted(&u()).unwrap_or_else(|w| panic!("{name}: {w}")).3
+        })
+        .collect();
+    rows.sort_unstable();
+    rows.dedup();
+    rows
+}
+
+/// Refused for `why`, or admitted only through rows a golden shows: for
+/// a construct the netlist's passes may turn into another.
+fn refused_or_covered(u: Lowered, why: &str) {
+    match admitted(&u) {
+        Err(m) => assert!(m.contains(why), "refused with `{m}`, not `{why}`"),
+        Ok((.., rows)) => {
+            let covered = covered_rows();
+            for r in rows {
+                assert!(covered.contains(&r), "admitted through `{r}`");
+            }
+        }
+    }
 }
 
 /// A counter: a register, an input zero-extended into a sum, an output.
@@ -119,62 +148,52 @@ fn counter(name: &str) -> Lowered {
     )
 }
 
-#[test]
-fn a_counter() {
-    golden!("counter", counter("counter"));
+fn g_counter() -> Lowered {
+    counter("counter")
 }
 
-#[test]
-fn a_when_with_an_else() {
-    golden!(
+fn g_when_else() -> Lowered {
+    unit(
         "when_else",
-        unit(
-            "when_else",
-            &[("r", 4)],
-            &[("go", 1), ("a", 4), ("b", 4)],
-            &[("q", 4)],
-            Vec::new(),
-            vec![
-                Stmt::When(
-                    n("go"),
-                    vec![pair("r", n("a"))],
-                    vec![pair("r", n("b"))]
-                ),
-                drive("q", n("r")),
-            ],
-        )
-    );
+        &[("r", 4)],
+        &[("go", 1), ("a", 4), ("b", 4)],
+        &[("q", 4)],
+        Vec::new(),
+        vec![
+            Stmt::When(
+                n("go"),
+                vec![pair("r", n("a"))],
+                vec![pair("r", n("b"))],
+            ),
+            drive("q", n("r")),
+        ],
+    )
 }
 
-#[test]
-fn a_case_of_two_arms() {
-    golden!(
+fn g_case_arms() -> Lowered {
+    unit(
         "case_arms",
-        unit(
-            "case_arms",
-            &[("r", 2)],
-            &[("sel", 2)],
-            &[("q", 2)],
-            Vec::new(),
-            vec![
-                Stmt::Case(vec![
-                    (
-                        bin("==", n("sel"), num(0)),
-                        vec![pair("r", Expr::Bits(2, "01".into()))]
-                    ),
-                    (
-                        bin("==", n("sel"), num(1)),
-                        vec![pair("r", Expr::Bits(2, "10".into()))]
-                    ),
-                ]),
-                drive("q", n("r")),
-            ],
-        )
-    );
+        &[("r", 2)],
+        &[("sel", 2)],
+        &[("q", 2)],
+        Vec::new(),
+        vec![
+            Stmt::Case(vec![
+                (
+                    bin("==", n("sel"), num(0)),
+                    vec![pair("r", Expr::Bits(2, "01".into()))],
+                ),
+                (
+                    bin("==", n("sel"), num(1)),
+                    vec![pair("r", Expr::Bits(2, "10".into()))],
+                ),
+            ]),
+            drive("q", n("r")),
+        ],
+    )
 }
 
-#[test]
-fn an_if_inside_an_if_with_a_check() {
+fn g_if_nested() -> Lowered {
     let inner = Stmt::If(
         vec![(n("b"), vec![drive("r", n("x"))])],
         vec![drive("r", num(0))],
@@ -184,363 +203,291 @@ fn an_if_inside_an_if_with_a_check() {
         bin("<=", n("r"), num(9)),
         "r is a digit".into(),
     );
-    golden!(
+    unit(
         "if_nested",
-        unit(
-            "if_nested",
-            &[("r", 4)],
-            &[("a", 1), ("b", 1), ("x", 4)],
-            &[("q", 4)],
-            Vec::new(),
-            vec![
-                Stmt::If(
-                    vec![(n("a"), vec![inner, check])],
-                    vec![drive("r", bin("+", n("r"), num(1)))]
-                ),
-                drive("q", n("r")),
-            ],
-        )
-    );
+        &[("r", 4)],
+        &[("a", 1), ("b", 1), ("x", 4)],
+        &[("q", 4)],
+        Vec::new(),
+        vec![
+            Stmt::If(
+                vec![(n("a"), vec![inner, check])],
+                vec![drive("r", bin("+", n("r"), num(1)))],
+            ),
+            drive("q", n("r")),
+        ],
+    )
 }
 
-#[test]
-fn a_check_an_assumption_and_a_cover_point() {
-    golden!(
+fn g_checks() -> Lowered {
+    unit(
         "checks",
-        unit(
-            "checks",
-            &[("c", 4)],
-            &[("s", 2)],
-            &[("q", 4)],
-            Vec::new(),
-            vec![
-                Stmt::Check(
-                    Checked::Assume,
-                    bin("!=", n("s"), num(3)),
-                    "s is not three".into()
-                ),
-                Stmt::Check(
-                    Checked::Assert,
-                    bin("<=", n("c"), num(9)),
-                    "c is a digit".into()
-                ),
-                Stmt::Check(
-                    Checked::Cover,
-                    bin("==", n("c"), num(9)),
-                    "c reaches \"nine\"".into()
-                ),
-                drive("c", bin("+", n("c"), Expr::Zext(Box::new(n("s")), 4))),
-                drive("q", n("c")),
-            ],
-        )
-    );
+        &[("c", 4)],
+        &[("s", 2)],
+        &[("q", 4)],
+        Vec::new(),
+        vec![
+            Stmt::Check(
+                Checked::Assume,
+                bin("!=", n("s"), num(3)),
+                "s is not three".into(),
+            ),
+            Stmt::Check(
+                Checked::Assert,
+                bin("<=", n("c"), num(9)),
+                "c is a digit".into(),
+            ),
+            Stmt::Check(
+                Checked::Cover,
+                bin("==", n("c"), num(9)),
+                "c reaches \"nine\"".into(),
+            ),
+            drive("c", bin("+", n("c"), Expr::Zext(Box::new(n("s")), 4))),
+            drive("q", n("c")),
+        ],
+    )
 }
 
-#[test]
-fn a_reset_the_unit_declares() {
-    golden!(
+fn g_declared_reset() -> Lowered {
+    unit(
         "declared_reset",
-        unit(
-            "declared_reset",
-            &[("r", 4)],
-            &[("rst", 1), ("a", 4)],
-            &[("q", 4)],
-            Vec::new(),
-            vec![
-                Stmt::When(
-                    n("rst"),
-                    vec![pair("r", num(0))],
-                    vec![pair("r", n("a"))]
-                ),
-                Stmt::Check(
-                    Checked::Assert,
-                    bin("<=", n("r"), num(15)),
-                    "r fits".into()
-                ),
-                drive("q", n("r")),
-            ],
-        )
-    );
+        &[("r", 4)],
+        &[("rst", 1), ("a", 4)],
+        &[("q", 4)],
+        Vec::new(),
+        vec![
+            Stmt::When(
+                n("rst"),
+                vec![pair("r", num(0))],
+                vec![pair("r", n("a"))],
+            ),
+            Stmt::Check(
+                Checked::Assert,
+                bin("<=", n("r"), num(15)),
+                "r fits".into(),
+            ),
+            drive("q", n("r")),
+        ],
+    )
 }
 
-#[test]
-fn a_sum_wider_than_its_operands() {
-    golden!(
+fn g_wide_target() -> Lowered {
+    unit(
         "wide_target",
-        unit(
-            "wide_target",
-            &[("r", 8)],
-            &[("a", 4), ("b", 4)],
-            &[("q", 8)],
-            Vec::new(),
-            vec![drive("r", bin("+", n("a"), n("b"))), drive("q", n("r"))],
-        )
-    );
+        &[("r", 8)],
+        &[("a", 4), ("b", 4)],
+        &[("q", 8)],
+        Vec::new(),
+        vec![drive("r", bin("+", n("a"), n("b"))), drive("q", n("r"))],
+    )
 }
 
-#[test]
-fn a_number_wider_than_what_it_meets() {
-    golden!(
+fn g_literal_widen() -> Lowered {
+    unit(
         "literal_widen",
-        unit(
-            "literal_widen",
-            &[("c", 4)],
-            &[],
-            &[("eq", 1), ("q", 4)],
-            vec![("big", bin("==", n("c"), num(16)))],
-            vec![
-                drive("eq", n("big")),
-                drive("c", bin("+", n("c"), num(1))),
-                drive("q", n("c")),
-            ],
-        )
-    );
+        &[("c", 4)],
+        &[],
+        &[("eq", 1), ("q", 4)],
+        vec![("big", bin("==", n("c"), num(16)))],
+        vec![
+            drive("eq", n("big")),
+            drive("c", bin("+", n("c"), num(1))),
+            drive("q", n("c")),
+        ],
+    )
 }
 
-#[test]
-fn and_or_and_not_on_wide_values() {
-    golden!(
+fn g_logic_ops() -> Lowered {
+    unit(
         "logic_ops",
-        unit(
-            "logic_ops",
-            &[("r", 1)],
-            &[("a", 4), ("b", 2), ("c", 1)],
-            &[("and_o", 1), ("or_o", 1), ("not_o", 1)],
-            Vec::new(),
-            vec![
-                drive("r", n("c")),
-                drive("and_o", bin("&&", n("a"), n("b"))),
-                drive("or_o", bin("||", n("a"), n("c"))),
-                drive("not_o", Expr::Not(Box::new(bin("==", n("a"), num(0))))),
-            ],
-        )
-    );
+        &[("r", 1)],
+        &[("a", 4), ("b", 2), ("c", 1)],
+        &[("and_o", 1), ("or_o", 1), ("not_o", 1)],
+        Vec::new(),
+        vec![
+            drive("r", n("c")),
+            drive("and_o", bin("&&", n("a"), n("b"))),
+            drive("or_o", bin("||", n("a"), n("c"))),
+            drive("not_o", Expr::Not(Box::new(bin("==", n("a"), num(0))))),
+        ],
+    )
 }
 
-#[test]
-fn a_signed_compare_and_an_arithmetic_shift() {
-    golden!(
+fn g_signed_ops() -> Lowered {
+    unit(
         "signed_ops",
-        unit(
-            "signed_ops",
-            &[("r", 4)],
-            &[("a", 4), ("c", 4), ("b", 8), ("s", 3)],
-            &[("lt", 1), ("sh", 8)],
-            Vec::new(),
-            vec![
-                drive("r", n("a")),
-                drive("lt", bin("<s", n("a"), n("c"))),
-                drive("sh", bin(">>>", n("b"), n("s"))),
-            ],
-        )
-    );
+        &[("r", 4)],
+        &[("a", 4), ("c", 4), ("b", 8), ("s", 3)],
+        &[("lt", 1), ("sh", 8)],
+        Vec::new(),
+        vec![
+            drive("r", n("a")),
+            drive("lt", bin("<s", n("a"), n("c"))),
+            drive("sh", bin(">>>", n("b"), n("s"))),
+        ],
+    )
 }
 
-#[test]
-fn shifts_by_a_number_and_by_a_value() {
-    golden!(
+fn g_shifts() -> Lowered {
+    unit(
         "shifts",
-        unit(
-            "shifts",
-            &[("r", 8)],
-            &[("x", 8), ("k", 3)],
-            &[("l2", 8), ("rk", 8)],
-            Vec::new(),
-            vec![
-                drive("r", n("x")),
-                drive("l2", bin("<<", n("x"), num(2))),
-                drive("rk", bin(">>", n("x"), n("k"))),
-            ],
-        )
-    );
+        &[("r", 8)],
+        &[("x", 8), ("k", 3)],
+        &[("l2", 8), ("rk", 8)],
+        Vec::new(),
+        vec![
+            drive("r", n("x")),
+            drive("l2", bin("<<", n("x"), num(2))),
+            drive("rk", bin(">>", n("x"), n("k"))),
+        ],
+    )
 }
 
-#[test]
-fn bits_slices_joins_and_extensions() {
+fn g_bits() -> Lowered {
     let b = Box::new;
-    golden!(
+    unit(
         "bits",
-        unit(
-            "bits",
-            &[("r", 8)],
-            &[("x", 8), ("i", 3), ("f", 1)],
-            &[
-                ("b3", 1),
-                ("bi", 1),
-                ("fb0", 1),
-                ("fb1", 1),
-                ("sl", 4),
-                ("cat", 9),
-                ("sx", 12),
-                ("zx", 12),
-                ("zsame", 8),
-            ],
-            Vec::new(),
-            vec![
-                drive("r", n("x")),
-                drive("b3", Expr::Index(b(n("x")), b(num(3)))),
-                drive("bi", Expr::Index(b(n("x")), b(n("i")))),
-                drive("fb0", Expr::Index(b(n("f")), b(num(0)))),
-                drive("fb1", Expr::Index(b(n("f")), b(num(1)))),
-                drive("sl", Expr::Slice(b(n("x")), 2, 4)),
-                drive("cat", Expr::Cat(b(n("f")), b(n("x")))),
-                drive("sx", Expr::Sext(b(n("x")), 12)),
-                drive("zx", Expr::Zext(b(n("x")), 12)),
-                drive("zsame", Expr::Zext(b(n("x")), 8)),
-            ],
-        )
-    );
+        &[("r", 8)],
+        &[("x", 8), ("i", 3), ("f", 1)],
+        &[
+            ("b3", 1),
+            ("bi", 1),
+            ("fb0", 1),
+            ("sl", 4),
+            ("cat", 9),
+            ("sx", 12),
+            ("zx", 12),
+        ],
+        Vec::new(),
+        vec![
+            drive("r", n("x")),
+            drive("b3", Expr::Index(b(n("x")), b(num(3)))),
+            drive("bi", Expr::Index(b(n("x")), b(n("i")))),
+            drive("fb0", Expr::Index(b(n("f")), b(num(0)))),
+            drive("sl", Expr::Slice(b(n("x")), 2, 4)),
+            drive("cat", Expr::Cat(b(n("f")), b(n("x")))),
+            drive("sx", Expr::Sext(b(n("x")), 12)),
+            drive("zx", Expr::Zext(b(n("x")), 12)),
+        ],
+    )
 }
 
-#[test]
-fn a_choice_with_numbers() {
+fn g_cond_num() -> Lowered {
     let c = |a: Expr, b: Expr| {
         Expr::Cond(Box::new(n("c")), Box::new(a), Box::new(b))
     };
-    golden!(
+    unit(
         "cond_num",
-        unit(
-            "cond_num",
-            &[("r", 4)],
-            &[("c", 1), ("a", 4)],
-            &[("q", 4), ("u", 4)],
-            Vec::new(),
-            vec![
-                drive("r", n("a")),
-                drive("q", c(n("a"), num(7))),
-                drive("u", c(num(3), num(5))),
-            ],
-        )
-    );
+        &[("r", 4)],
+        &[("c", 1), ("a", 4)],
+        &[("q", 4), ("u", 4)],
+        Vec::new(),
+        vec![
+            drive("r", n("a")),
+            drive("q", c(n("a"), num(7))),
+            drive("u", c(num(3), num(5))),
+        ],
+    )
 }
 
-#[test]
-fn a_name_lean_keeps_is_quoted() {
-    golden!(
+fn g_keyword() -> Lowered {
+    unit(
         "keyword",
-        unit(
-            "keyword",
-            &[("count", 4)],
-            &[("from", 2)],
-            &[("value", 4)],
-            Vec::new(),
-            vec![
-                drive("count", Expr::Zext(Box::new(n("from")), 4)),
-                drive("value", n("count")),
-            ],
-        )
-    );
+        &[("count", 4)],
+        &[("from", 2)],
+        &[("value", 4)],
+        Vec::new(),
+        vec![
+            drive("count", Expr::Zext(Box::new(n("from")), 4)),
+            drive("value", n("count")),
+        ],
+    )
 }
 
-#[test]
-fn a_bitwise_not() {
-    golden!(
+fn g_not_bitwise() -> Lowered {
+    unit(
         "not_bitwise",
-        unit(
-            "not_bitwise",
-            &[("r", 4)],
-            &[("a", 4)],
-            &[("q", 4)],
-            Vec::new(),
-            vec![drive("r", n("a")), drive("q", Expr::Not(Box::new(n("a"))))],
-        )
-    );
+        &[("r", 4)],
+        &[("a", 4)],
+        &[("q", 4)],
+        Vec::new(),
+        vec![drive("r", n("a")), drive("q", Expr::Not(Box::new(n("a"))))],
+    )
 }
 
-#[test]
-fn a_product_a_quotient_and_a_remainder() {
-    golden!(
+fn g_mul_div_mod() -> Lowered {
+    unit(
         "mul_div_mod",
-        unit(
-            "mul_div_mod",
-            &[("r", 4)],
-            &[("a", 4), ("b", 4)],
-            &[("p", 4), ("d", 4), ("m", 4)],
-            Vec::new(),
-            vec![
-                drive("r", n("a")),
-                drive("p", bin("*", n("a"), n("b"))),
-                drive("d", bin("/", n("a"), n("b"))),
-                drive("m", bin("%", n("a"), n("b"))),
-            ],
-        )
-    );
+        &[("r", 4)],
+        &[("a", 4), ("b", 4)],
+        &[("p", 4), ("d", 4), ("m", 4)],
+        Vec::new(),
+        vec![
+            drive("r", n("a")),
+            drive("p", bin("*", n("a"), n("b"))),
+            drive("d", bin("/", n("a"), n("b"))),
+            drive("m", bin("%", n("a"), n("b"))),
+        ],
+    )
 }
 
-#[test]
-fn and_or_and_exclusive_or() {
-    golden!(
+fn g_bitwise_ops() -> Lowered {
+    unit(
         "bitwise_ops",
-        unit(
-            "bitwise_ops",
-            &[("r", 4)],
-            &[("a", 4), ("b", 4)],
-            &[("x_and", 4), ("x_or", 4), ("x_xor", 4)],
-            Vec::new(),
-            vec![
-                drive("r", n("a")),
-                drive("x_and", bin("&", n("a"), n("b"))),
-                drive("x_or", bin("|", n("a"), n("b"))),
-                drive("x_xor", bin("^", n("a"), n("b"))),
-            ],
-        )
-    );
+        &[("r", 4)],
+        &[("a", 4), ("b", 4)],
+        &[("x_and", 4), ("x_or", 4), ("x_xor", 4)],
+        Vec::new(),
+        vec![
+            drive("r", n("a")),
+            drive("x_and", bin("&", n("a"), n("b"))),
+            drive("x_or", bin("|", n("a"), n("b"))),
+            drive("x_xor", bin("^", n("a"), n("b"))),
+        ],
+    )
 }
 
-#[test]
-fn less_than_and_at_least() {
-    golden!(
+fn g_compares() -> Lowered {
+    unit(
         "compares",
-        unit(
-            "compares",
-            &[("r", 4)],
-            &[("a", 4), ("b", 4)],
-            &[("lt", 1), ("ge", 1)],
-            Vec::new(),
-            vec![
-                drive("r", n("a")),
-                drive("lt", bin("<", n("a"), n("b"))),
-                drive("ge", bin(">=", n("a"), n("b"))),
-            ],
-        )
-    );
+        &[("r", 4)],
+        &[("a", 4), ("b", 4)],
+        &[("lt", 1), ("ge", 1)],
+        Vec::new(),
+        vec![
+            drive("r", n("a")),
+            drive("lt", bin("<", n("a"), n("b"))),
+            drive("ge", bin(">=", n("a"), n("b"))),
+        ],
+    )
 }
 
-#[test]
-fn a_shift_in_a_wider_context() {
-    golden!(
+fn g_shift_wide() -> Lowered {
+    unit(
         "shift_wide",
-        unit(
-            "shift_wide",
-            &[("r", 16)],
-            &[("x", 8)],
-            &[("q", 16)],
-            Vec::new(),
-            vec![drive("r", bin("<<", n("x"), num(2))), drive("q", n("r"))],
-        )
-    );
+        &[("r", 16)],
+        &[("x", 8)],
+        &[("q", 16)],
+        Vec::new(),
+        vec![drive("r", bin("<<", n("x"), num(2))), drive("q", n("r"))],
+    )
 }
 
-#[test]
-fn wires_given_out_of_order() {
-    golden!(
+fn g_wires_out_of_order() -> Lowered {
+    unit(
         "wires_out_of_order",
-        unit(
-            "wires_out_of_order",
-            &[("r", 4)],
-            &[("a", 2)],
-            &[("q", 4)],
-            vec![
-                ("w2", bin("+", n("w1"), num(1))),
-                ("w1", Expr::Zext(Box::new(n("a")), 4)),
-            ],
-            vec![drive("r", n("w2")), drive("q", n("r"))],
-        )
-    );
+        &[("r", 4)],
+        &[("a", 2)],
+        &[("q", 4)],
+        vec![
+            ("w2", bin("+", n("w1"), num(1))),
+            ("w1", Expr::Zext(Box::new(n("a")), 4)),
+        ],
+        vec![drive("r", n("w2")), drive("q", n("r"))],
+    )
 }
 
-#[test]
-fn registers_that_start_at_other_values() {
+fn g_reset_values() -> Lowered {
     let mut u = counter("reset_values");
     u.fields.push(("flag", Some(Kind::Reg), 1, 0));
     u.init_regs = vec![
@@ -550,26 +497,287 @@ fn registers_that_start_at_other_values() {
     u.procs[0]
         .body
         .push(drive("flag", Expr::Not(Box::new(n("flag")))));
-    golden!("reset_values", u);
+    u
 }
 
-#[test]
-fn a_bit_of_a_computed_one_bit_value() {
+fn g_index_compound() -> Lowered {
     let b = Box::new;
-    golden!(
+    unit(
         "index_compound",
-        unit(
-            "index_compound",
-            &[("r", 1)],
-            &[("f", 1), ("g", 1)],
-            &[("q", 1)],
-            Vec::new(),
-            vec![
-                drive("r", n("f")),
-                drive("q", Expr::Index(b(bin("&", n("f"), n("g"))), b(num(0)))),
-            ],
-        )
-    );
+        &[("r", 1)],
+        &[("f", 1), ("g", 1)],
+        &[("q", 1)],
+        Vec::new(),
+        vec![
+            drive("r", n("f")),
+            drive("q", Expr::Index(b(bin("&", n("f"), n("g"))), b(num(0)))),
+        ],
+    )
+}
+
+/// Every golden: its name, its unit, and its model under `lib/lean/`.
+#[allow(clippy::type_complexity)]
+const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
+    (
+        "counter",
+        g_counter,
+        include_str!("../../../lean/counter.lean"),
+    ),
+    (
+        "when_else",
+        g_when_else,
+        include_str!("../../../lean/when_else.lean"),
+    ),
+    (
+        "case_arms",
+        g_case_arms,
+        include_str!("../../../lean/case_arms.lean"),
+    ),
+    (
+        "if_nested",
+        g_if_nested,
+        include_str!("../../../lean/if_nested.lean"),
+    ),
+    (
+        "checks",
+        g_checks,
+        include_str!("../../../lean/checks.lean"),
+    ),
+    (
+        "declared_reset",
+        g_declared_reset,
+        include_str!("../../../lean/declared_reset.lean"),
+    ),
+    (
+        "wide_target",
+        g_wide_target,
+        include_str!("../../../lean/wide_target.lean"),
+    ),
+    (
+        "literal_widen",
+        g_literal_widen,
+        include_str!("../../../lean/literal_widen.lean"),
+    ),
+    (
+        "logic_ops",
+        g_logic_ops,
+        include_str!("../../../lean/logic_ops.lean"),
+    ),
+    (
+        "signed_ops",
+        g_signed_ops,
+        include_str!("../../../lean/signed_ops.lean"),
+    ),
+    (
+        "shifts",
+        g_shifts,
+        include_str!("../../../lean/shifts.lean"),
+    ),
+    ("bits", g_bits, include_str!("../../../lean/bits.lean")),
+    (
+        "cond_num",
+        g_cond_num,
+        include_str!("../../../lean/cond_num.lean"),
+    ),
+    (
+        "keyword",
+        g_keyword,
+        include_str!("../../../lean/keyword.lean"),
+    ),
+    (
+        "not_bitwise",
+        g_not_bitwise,
+        include_str!("../../../lean/not_bitwise.lean"),
+    ),
+    (
+        "mul_div_mod",
+        g_mul_div_mod,
+        include_str!("../../../lean/mul_div_mod.lean"),
+    ),
+    (
+        "bitwise_ops",
+        g_bitwise_ops,
+        include_str!("../../../lean/bitwise_ops.lean"),
+    ),
+    (
+        "compares",
+        g_compares,
+        include_str!("../../../lean/compares.lean"),
+    ),
+    (
+        "shift_wide",
+        g_shift_wide,
+        include_str!("../../../lean/shift_wide.lean"),
+    ),
+    (
+        "wires_out_of_order",
+        g_wires_out_of_order,
+        include_str!("../../../lean/wires_out_of_order.lean"),
+    ),
+    (
+        "reset_values",
+        g_reset_values,
+        include_str!("../../../lean/reset_values.lean"),
+    ),
+    (
+        "index_compound",
+        g_index_compound,
+        include_str!("../../../lean/index_compound.lean"),
+    ),
+];
+
+/// Each golden unit prints the model checked in for it, and is admitted.
+#[test]
+fn every_golden_unit_prints_its_model() {
+    let dir = std::env::var("TEST_UNDECLARED_OUTPUTS_DIR").ok();
+    let mut wrong = Vec::new();
+    for (name, u, want) in GOLDENS {
+        let got = lean(&u());
+        if let Some(d) = &dir {
+            let _ = std::fs::write(format!("{d}/{name}.lean"), &got);
+        }
+        if got != *want {
+            wrong.push(*name);
+        }
+    }
+    assert!(wrong.is_empty(), "these models are now other: {wrong:?}");
+}
+
+/// The rows of the gate that have a golden: every row but none.
+#[test]
+fn every_row_of_the_gate_has_a_golden() {
+    let rows = covered_rows();
+    for r in [
+        "drive",
+        "when",
+        "case",
+        "if",
+        "check",
+        "name",
+        "bits",
+        "num",
+        "arith",
+        "bitwise",
+        "compare",
+        "logic",
+        "not_bool",
+        "not_bits",
+        "shift",
+        "slt",
+        "sshr",
+        "cond",
+        "index_const",
+        "index_var",
+        "index_bit0",
+        "slice",
+        "cat",
+        "sext",
+        "zext",
+    ] {
+        assert!(rows.contains(&r), "no golden shows the row `{r}`");
+    }
+}
+
+/// Every expression kind over every operand kind, two deep, driven at
+/// one bit and at four: each is refused, or admitted only through rows a
+/// golden shows. This is the test of "nothing is admitted that no test
+/// covers".
+#[test]
+fn nothing_is_admitted_that_no_golden_covers() {
+    let b = Box::new;
+    let leaves = vec![
+        n("r"),
+        n("a"),
+        n("f"),
+        n("q"),
+        n("nowhere"),
+        num(3),
+        num(1 << 40),
+        Expr::Bits(4, "1010".into()),
+        Expr::Bits(4, "10x0".into()),
+        bin("+", n("a"), n("r")),
+        bin("<s", n("a"), n("r")),
+        Expr::Not(b(n("a"))),
+        Expr::Zext(b(n("f")), 4),
+        Expr::Sext(b(n("a")), 2),
+        Expr::Index(b(n("a")), b(num(1))),
+        Expr::Slice(b(n("a")), 0, 2),
+        Expr::Cat(b(n("f")), b(n("f"))),
+        Expr::Cond(b(n("f")), b(n("a")), b(n("r"))),
+        Expr::Cast(b(n("a")), 2),
+    ];
+    let ops = [
+        "+", "-", "*", "/", "%", "&", "|", "^", "==", "!=", "<", ">", "<=",
+        ">=", "&&", "||", "<<", ">>", ">>>", "<s",
+    ];
+    let mut exprs: Vec<Expr> = leaves.clone();
+    for x in &leaves {
+        for y in &leaves {
+            for op in ops {
+                exprs.push(bin(op, x.clone(), y.clone()));
+            }
+            exprs.push(Expr::Cat(b(x.clone()), b(y.clone())));
+            exprs.push(Expr::Index(b(x.clone()), b(y.clone())));
+            exprs.push(Expr::Cond(b(n("f")), b(x.clone()), b(y.clone())));
+            exprs.push(Expr::Cond(b(x.clone()), b(y.clone()), b(num(0))));
+        }
+        exprs.push(Expr::Not(b(x.clone())));
+        exprs.push(Expr::Slice(b(x.clone()), 1, 2));
+        exprs.push(Expr::Sext(b(x.clone()), 8));
+        exprs.push(Expr::Zext(b(x.clone()), 8));
+        exprs.push(Expr::Cast(b(x.clone()), 2));
+        exprs.push(Expr::Index(b(x.clone()), b(num(0))));
+    }
+    let covered = covered_rows();
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let mut bad = Vec::new();
+    for e in &exprs {
+        for w in [1, 4] {
+            for in_wire in [false, true] {
+                let mut u = unit(
+                    "probe",
+                    &[("r", 4)],
+                    &[("a", 4), ("f", 1)],
+                    &[("q", w)],
+                    Vec::new(),
+                    vec![drive("r", n("a"))],
+                );
+                if in_wire {
+                    u.wires.push(("pw".into(), e.clone()));
+                    u.procs[0].body.push(drive("q", n("pw")));
+                } else {
+                    u.procs[0].body.push(drive("q", e.clone()));
+                }
+                let got =
+                    std::panic::catch_unwind(AssertUnwindSafe(|| admitted(&u)));
+                if let Ok(Ok((.., rows))) = got {
+                    if let Some(r) = rows.iter().find(|r| !covered.contains(r))
+                    {
+                        bad.push(r.to_string());
+                    }
+                    // What is admitted also prints.
+                    if let Err(p) =
+                        std::panic::catch_unwind(AssertUnwindSafe(|| lean(&u)))
+                    {
+                        let why = p
+                            .downcast_ref::<String>()
+                            .cloned()
+                            .or_else(|| {
+                                p.downcast_ref::<&str>().map(|s| s.to_string())
+                            })
+                            .unwrap_or_default();
+                        bad.push(format!(
+                            "admitted but not printed (width {w}, wire \
+                             {in_wire}): {e:?}: {why}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    std::panic::set_hook(hook);
+    assert!(bad.is_empty(), "admitted outside the goldens: {bad:?}");
 }
 
 /// A test that a unit is refused, and for what.
@@ -593,6 +801,7 @@ fn push(u: &mut Lowered, s: Stmt) {
     u.procs[0].body.push(s);
 }
 
+// The unit.
 refused!(
     a_foreign_module,
     "a foreign module",
@@ -618,12 +827,12 @@ refused!(
 refused!(
     a_net,
     "children",
-    with(|u| { u.nets.push(("link".into(), Kind::Out, 1, "clk")) })
+    with(|u| u.nets.push(("link".into(), Kind::Out, 1, "clk")))
 );
 refused!(
     an_unregistered_channel,
     "children",
-    with(|u| { u.unregistered.push("link".into()) })
+    with(|u| u.unregistered.push("link".into()))
 );
 refused!(
     a_port_group,
@@ -640,7 +849,7 @@ refused!(
 refused!(
     two_processes,
     "not exactly one process",
-    with(|u| { u.procs.push(u.procs[0].clone()) })
+    with(|u| u.procs.push(u.procs[0].clone()))
 );
 refused!(
     a_falling_edge,
@@ -649,13 +858,13 @@ refused!(
 );
 refused!(
     a_memory,
-    "a memory `words`",
-    with(|u| { u.fields.push(("words", Some(Kind::Mem), 8, 16)) })
+    "a field `words`",
+    with(|u| u.fields.push(("words", Some(Kind::Mem), 8, 16)))
 );
 refused!(
     a_field_not_a_register,
     "a field `look`",
-    with(|u| { u.fields.push(("look", Some(Kind::Wire), 4, 0)) })
+    with(|u| u.fields.push(("look", Some(Kind::Wire), 4, 0)))
 );
 refused!(
     a_synchroniser,
@@ -665,12 +874,12 @@ refused!(
 refused!(
     an_array,
     "an array of registers",
-    with(|u| { u.arrays.push(("count".into(), 2)) })
+    with(|u| u.arrays.push(("count".into(), 2)))
 );
 refused!(
     an_alias,
     "another name",
-    with(|u| { u.aliases.push(("value".into(), "val".into())) })
+    with(|u| u.aliases.push(("value".into(), "val".into())))
 );
 refused!(
     an_axi_port,
@@ -680,13 +889,89 @@ refused!(
 refused!(
     a_channel_port,
     "a channel or pad port `req`",
-    with(|u| { u.ports.push(("req".to_string(), Kind::Tx, 8, "clk")) })
+    with(|u| u.ports.push(("req".to_string(), Kind::Tx, 8, "clk")))
 );
 refused!(
     a_port_on_another_clock,
     "on another clock",
-    with(|u| { u.ports.push(("slow".to_string(), Kind::In, 1, "clk2")) })
+    with(|u| u.ports.push(("slow".to_string(), Kind::In, 1, "clk2")))
 );
+refused!(
+    a_port_of_no_width,
+    "of no width",
+    with(|u| u.ports.push(("z".to_string(), Kind::In, 0, "clk")))
+);
+refused!(
+    a_clock_name_lean_cannot_take,
+    "a unit or clock name",
+    with(|u| u.procs[0].clock = "clk-a/b")
+);
+refused!(
+    a_namespace_lean_cannot_take,
+    "a unit or clock name",
+    counter("9lives")
+);
+refused!(
+    no_register_and_no_output,
+    "no register and no output",
+    unit("empty", &[], &[("a", 1)], &[], Vec::new(), Vec::new())
+);
+refused!(
+    an_output_never_driven,
+    "never driven",
+    with(|u| u.ports.push(("idle".to_string(), Kind::Out, 1, "clk")))
+);
+refused!(
+    an_output_driven_twice,
+    "driven more than once",
+    with(|u| push(u, drive("value", n("step"))))
+);
+refused!(
+    a_reset_wider_than_a_bit,
+    "not a one-bit",
+    with(|u| u.ports.push(("rst".to_string(), Kind::In, 2, "clk")))
+);
+refused!(
+    a_reset_as_an_output,
+    "not a one-bit",
+    with(|u| {
+        u.ports.push(("rst".to_string(), Kind::Out, 1, "clk"));
+        push(u, drive("rst", num(0)))
+    })
+);
+refused!(
+    a_register_named_rst,
+    "named `rst`",
+    with(|u| u.fields.push(("rst", Some(Kind::Reg), 1, 0)))
+);
+refused!(
+    a_name_the_model_reads,
+    "a name `decide`",
+    with(|u| {
+        // `decide` is no word Verilog or VHDL keeps, so the netlist keeps it
+        // as it is, and only the model refuses it.
+        u.ports[0].0 = "decide".to_string();
+    })
+);
+refused!(
+    wires_in_a_loop,
+    "a loop",
+    with(|u| {
+        u.wires.push(("w1".into(), bin("+", n("w2"), num(1))));
+        u.wires.push(("w2".into(), bin("+", n("w1"), num(1))));
+    })
+);
+
+refused!(
+    a_wire_of_no_width,
+    "of no width",
+    with(|u| {
+        u.wires.push(("pw".into(), num(3)));
+        push(u, drive("count", n("pw")));
+    })
+);
+
+// The statements: the default arm of each.
 refused!(
     a_guard,
     "a guard",
@@ -707,28 +992,13 @@ refused!(
 );
 refused!(
     an_output_under_a_condition,
-    "driven under a condition",
+    "under a condition",
     with(|u| {
         push(
             u,
             Stmt::When(n("step"), vec![pair("value", n("count"))], Vec::new()),
         )
     })
-);
-refused!(
-    an_output_driven_twice,
-    "driven more than once",
-    with(|u| { push(u, drive("value", n("step"))) })
-);
-refused!(
-    an_output_never_driven,
-    "never driven",
-    with(|u| { u.ports.push(("idle".to_string(), Kind::Out, 1, "clk")) })
-);
-refused!(
-    an_if_with_no_condition,
-    "an if with no condition",
-    with(|u| { push(u, Stmt::If(Vec::new(), vec![drive("count", num(0))])) })
 );
 refused!(
     a_memory_write,
@@ -738,65 +1008,118 @@ refused!(
     })
 );
 refused!(
-    a_cast,
-    "a cast",
-    with(|u| { push(u, drive("count", Expr::Cast(Box::new(n("count")), 4))) })
-);
-refused!(
-    a_signed_product,
-    "a signed product",
+    a_when_under_an_if,
+    "a when! under a condition",
     with(|u| {
-        u.fields.push(("p", Some(Kind::Reg), 8, 0));
-        let s = Expr::Sext(Box::new(n("count")), 8);
-        push(u, drive("p", bin("*", s.clone(), s)))
+        let w =
+            Stmt::When(n("step"), vec![pair("count", n("count"))], Vec::new());
+        push(u, Stmt::If(vec![(n("step"), vec![w])], Vec::new()))
     })
 );
 refused!(
-    a_slice_of_a_computed_value,
-    "a computed value",
+    an_empty_case,
+    "a case! under a condition or empty",
+    with(|u| push(u, Stmt::Case(Vec::new())))
+);
+refused!(
+    an_else_if,
+    "an else if",
     with(|u| {
-        let sum = bin("+", n("count"), num(1));
-        push(u, drive("count", Expr::Slice(Box::new(sum), 0, 4)))
+        push(
+            u,
+            Stmt::If(
+                vec![(n("step"), vec![]), (n("count"), vec![])],
+                Vec::new(),
+            ),
+        )
+    })
+);
+
+// The values and conditions: the default arm of each node kind.
+fn drives_count(e: Expr) -> Lowered {
+    with(|u| push(u, drive("count", e)))
+}
+refused!(
+    a_read_of_an_output,
+    "which is no register, input or wire",
+    drives_count(n("value"))
+);
+refused!(
+    a_read_of_an_unknown_name,
+    "which is no register, input or wire",
+    drives_count(n("nowhere"))
+);
+refused!(
+    a_literal_not_of_bits,
+    "a literal",
+    drives_count(Expr::Bits(4, "10x1".into()))
+);
+refused!(
+    a_number_beyond_31_bits,
+    "beyond 31 bits",
+    drives_count(num(1 << 40))
+);
+refused!(
+    an_operator_between_two_numbers,
+    "where a name is required",
+    drives_count(bin("<", num(1), num(2)))
+);
+refused!(
+    an_operand_of_arithmetic,
+    "as an operand of arithmetic",
+    drives_count(bin("+", Expr::Not(Box::new(n("count"))), n("count")))
+);
+refused!(
+    a_condition_of_arithmetic,
+    "as a condition",
+    with(|u| {
+        push(
+            u,
+            Stmt::When(
+                bin("+", n("count"), num(1)),
+                vec![pair("count", num(0))],
+                Vec::new(),
+            ),
+        )
     })
 );
 refused!(
-    an_extension_of_a_computed_value,
-    "a computed value",
-    with(|u| {
-        u.fields.push(("w", Some(Kind::Reg), 8, 0));
-        let sum = bin("+", n("count"), num(1));
-        push(u, drive("w", Expr::Sext(Box::new(sum), 8)))
-    })
+    a_not_of_arithmetic,
+    "of `+`",
+    drives_count(Expr::Not(Box::new(bin("+", n("count"), num(1)))))
 );
 refused!(
-    a_wide_bit_of_a_computed_value,
-    "a bit of a computed value",
-    with(|u| {
-        u.fields.push(("b", Some(Kind::Reg), 1, 0));
-        let sum = bin("+", n("count"), num(1));
-        push(u, drive("b", Expr::Index(Box::new(sum), Box::new(num(2)))))
-    })
+    a_choice_on_arithmetic,
+    "a choice's condition",
+    drives_count(Expr::Cond(
+        Box::new(bin("+", n("count"), num(1))),
+        Box::new(n("count")),
+        Box::new(n("count"))
+    ))
 );
 refused!(
-    wires_in_a_loop,
-    "a loop",
-    with(|u| {
-        u.wires.push(("w1".into(), bin("+", n("w2"), num(1))));
-        u.wires.push(("w2".into(), bin("+", n("w1"), num(1))));
-    })
+    a_choice_of_a_join,
+    "a choice's branch",
+    drives_count(Expr::Cond(
+        Box::new(n("step")),
+        Box::new(Expr::Cat(Box::new(n("step")), Box::new(n("step")))),
+        Box::new(n("count"))
+    ))
 );
 refused!(
     a_signed_compare_inside_an_or,
-    "a signed operator",
+    "`<s`",
     with(|u| {
         u.fields.push(("b", Some(Kind::Reg), 1, 0));
-        let lt = bin("<s", n("count"), n("count"));
-        push(u, drive("b", bin("||", lt, n("step"))))
+        push(
+            u,
+            drive("b", bin("||", bin("<s", n("count"), n("count")), n("step"))),
+        )
     })
 );
 refused!(
     a_signed_compare_of_two_widths,
-    "between two widths",
+    "`<s`",
     with(|u| {
         u.fields.push(("b", Some(Kind::Reg), 1, 0));
         push(u, drive("b", bin("<s", n("count"), n("step"))))
@@ -804,7 +1127,7 @@ refused!(
 );
 refused!(
     an_arithmetic_shift_widened,
-    "assigned to another width",
+    "`>>>`",
     with(|u| {
         u.fields.push(("w", Some(Kind::Reg), 8, 0));
         push(u, drive("w", bin(">>>", n("count"), n("step"))))
@@ -812,12 +1135,38 @@ refused!(
 );
 refused!(
     an_arithmetic_shift_by_a_number,
-    "beside a number",
-    with(|u| { push(u, drive("count", bin(">>>", n("count"), num(1)))) })
+    "`>>>`",
+    drives_count(bin(">>>", n("count"), num(1)))
+);
+refused!(
+    a_bit_past_the_top,
+    "a bit of",
+    drives_count(Expr::Index(Box::new(n("step")), Box::new(num(2))))
+);
+#[test]
+fn a_bit_of_a_computed_value() {
+    refuses_any(
+        with(|u| {
+            u.fields.push(("b", Some(Kind::Reg), 1, 0));
+            let sum = bin("+", n("count"), num(1));
+            push(u, drive("b", Expr::Index(Box::new(sum), Box::new(num(2)))))
+        }),
+        &["a bit of", "temporary"],
+    );
+}
+refused!(
+    a_slice_past_the_top,
+    "a slice of",
+    drives_count(Expr::Slice(Box::new(n("step")), 1, 2))
+);
+refused!(
+    an_extension_that_narrows,
+    "does not widen",
+    drives_count(Expr::Zext(Box::new(n("count")), 4))
 );
 refused!(
     a_number_in_a_join,
-    "an unsized number",
+    "where a name is required",
     with(|u| {
         u.ports.push(("wide".to_string(), Kind::Out, 36, "clk"));
         push(
@@ -827,61 +1176,59 @@ refused!(
     })
 );
 refused!(
-    a_number_deep_in_a_join,
-    "an unsized number",
+    a_computed_value_in_a_join,
+    "where a name is required",
     with(|u| {
         u.ports.push(("wide".to_string(), Kind::Out, 8, "clk"));
-        let sum = bin("+", n("count"), num(1));
         push(
             u,
-            drive("wide", Expr::Cat(Box::new(sum), Box::new(n("count")))),
+            drive(
+                "wide",
+                Expr::Cat(
+                    Box::new(bin("+", n("count"), num(1))),
+                    Box::new(n("count")),
+                ),
+            ),
         )
     })
 );
-refused!(
-    a_reset_wider_than_a_bit,
-    "not a one-bit input",
-    with(|u| { u.ports.push(("rst".to_string(), Kind::In, 2, "clk")) })
-);
-refused!(
-    a_reset_as_an_output,
-    "not a one-bit input",
-    with(|u| {
-        u.ports.push(("rst".to_string(), Kind::Out, 1, "clk"));
-        push(u, drive("rst", num(0)))
-    })
-);
-refused!(
-    a_register_named_rst,
-    "named `rst`",
-    with(|u| { u.fields.push(("rst", Some(Kind::Reg), 1, 0)) })
-);
-refused!(
-    a_name_the_model_reads,
-    "a name `decide`",
-    with(|u| {
-        // `decide` is no word Verilog or VHDL keeps, so the netlist keeps it
-        // as it is, and only the model refuses it.
-        u.ports[0].0 = "decide".to_string();
-    })
-);
-refused!(
-    a_namespace_lean_cannot_take,
-    "the namespace",
-    counter("9lives")
-);
-refused!(
-    a_name_bound_twice,
-    "the name `count` twice",
-    with(|u| { u.wires.push(("count".into(), n("step"))) })
-);
-refused!(
-    a_number_beyond_32_bits,
-    "a 32-bit decimal",
-    with(|u| { push(u, drive("count", num(1 << 40))) })
-);
-refused!(
-    an_operator_between_two_numbers,
-    "two unsized numbers",
-    with(|u| { push(u, drive("count", bin("<", num(1), num(2)))) })
-);
+
+// What the netlist's passes may turn into another construct: refused,
+// or admitted only through rows a golden shows.
+#[test]
+fn a_cast() {
+    refused_or_covered(
+        drives_count(Expr::Cast(Box::new(n("count")), 4)),
+        "a cast",
+    );
+}
+
+#[test]
+fn a_signed_product() {
+    refused_or_covered(
+        with(|u| {
+            u.fields.push(("p", Some(Kind::Reg), 8, 0));
+            let s = Expr::Sext(Box::new(n("count")), 8);
+            push(u, drive("p", bin("*", s.clone(), s)))
+        }),
+        "temporary",
+    );
+}
+
+#[test]
+fn an_if_with_no_condition() {
+    // The netlist's pass writes it as its else, so the printer never sees
+    // the empty if.
+    refused_or_covered(
+        with(|u| push(u, Stmt::If(Vec::new(), vec![drive("count", num(0))]))),
+        "an if",
+    );
+}
+
+#[test]
+fn a_name_bound_twice() {
+    refused_or_covered(
+        with(|u| u.wires.push(("count".into(), n("step")))),
+        "twice",
+    );
+}

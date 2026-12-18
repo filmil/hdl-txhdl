@@ -15,22 +15,19 @@
 //!   comparison, `&&`, `||`, `!`, a concatenation, a slice, a bit and a
 //!   shift's amount are evaluated at their own widths. Every value is
 //!   unsigned.
-//! - `<s` and `>>>`, which the writer marks `$signed`, are covered only
-//!   as the whole of what is assigned, with no number beside them: `<s`
-//!   between two values of one width, assigned to one bit, and `>>>` of
-//!   a value assigned at its own width.
-//! - A number beside a value of known width is written at that width,
-//!   or wider when it needs more bits, as the writer's `vnum` does; any
-//!   other number is Verilog's unsized decimal, 32 bits wide. A number
-//!   inside a concatenation or in the value a bit is selected from is
-//!   refused.
+//! - `<s` and `>>>`, which the writer marks `$signed`, are admitted only
+//!   in the forms the gate's table lists.
+//! - A number is below 2^31: beside a value of known width it is written
+//!   at that width, or wider when it needs more bits, as the writer's
+//!   `vnum` does; elsewhere it is Verilog's unsized decimal, 32 bits wide
+//!   and signed, so a number of 2^31 or more is refused.
 //! - A condition, of an `if`, a choice, `&&`, `||` or a check, holds when
 //!   it is not nought.
 //! - An assignment cuts its value to the width of what it drives.
 //!
 //! Where the two still differ, the model is total and the Verilog is
-//! not: a division or remainder by nought, a bit index past the top and
-//! a slice past the top are `x` in Verilog and a number in `BitVec`.
+//! not: a division or remainder by nought is `x` in Verilog and a number
+//! in `BitVec`.
 //!
 //! Nothing here is checked by Lean yet, but the model of `ex_formal`'s
 //! digit as first printed, which was checked once by hand. The tests hold
@@ -44,12 +41,10 @@
 //! a check, an assumption or a cover point counts only out of reset, as
 //! the Verilog's `if (!rst)` gate has it.
 //!
-//! Covered: one process on one rising clock edge, registers, `In` and
-//! `Out` ports on that clock, wires, and the statements `Drive`, `When`,
-//! `Case`, `If` and `Check`, each as a test under `lib/lean/` shows it.
-//! Everything else is refused with a message that names it, so that a
-//! unit the model does not cover fails rather than getting a model that
-//! means something else. A unit's every name is written between Lean's
+//! What the model admits is the closed table of one function, `gate`,
+//! which runs on the unit as the printer sees it and refuses, naming its
+//! kind, the first node in no row. Every row has a model under
+//! `lib/lean/`. A unit's every name is written between Lean's
 //! guillemets; the model's own names end in a prime.
 use super::{Checked, Expr, Lowered, Process, Stmt, Target};
 use crate::comp::trace::Kind;
@@ -57,251 +52,599 @@ use std::fmt::Write;
 
 /// The Lean text of `l`, in a namespace named after the unit.
 ///
-/// Panics, naming the construct, on a unit the model does not cover.
+/// Panics, naming what it found, on a unit the gate does not admit.
 pub fn lean(unit: &Lowered) -> String {
-    // What must be refused before the netlist's own passes see the unit:
-    // a loop of wires sends their widths round for ever.
-    if let Some(w) = unsupported_raw(unit) {
-        panic!(
-            "lean: unit `{}` has {w}, which the Lean model does not cover",
+    let (l, procs, wires) = match admitted(unit) {
+        Ok((l, procs, wires, _)) => (l, procs, wires),
+        Err(why) => panic!(
+            "lean: unit `{}` has {why}, which the Lean model does not cover",
             unit.name
-        );
-    }
-    let l = unit.escaped();
-    let (procs, wires, temps) = l.hoisted();
-    // A temporary the netlist hoists, a slice or a bit of a computed
-    // value or a signed product, has no test here: refused.
-    if let Some((t, _, _)) = temps.first() {
-        panic!(
-            "lean: unit `{}` has a value the netlist hoists into a \
-             temporary, `{t}`, which the Lean model does not cover",
-            l.name
-        );
-    }
-    // Every computed value with the width it is declared at.
+        ),
+    };
     let comb: Vec<(String, usize, Expr)> = wires
         .iter()
         .map(|(n, e)| (n.clone(), l.ewidth(e), e.clone()))
         .collect();
-    refuse_unsupported(&l, &procs, &comb);
     let m = Model { l: &l };
     m.print(&procs[0], &comb)
 }
 
-/// What the unit as `#[lower]` gave it has that the model does not
-/// cover, found before the netlist's passes run, or `None`.
-fn unsupported_raw(l: &Lowered) -> Option<String> {
-    if l.foreign.is_some() {
-        return Some("a foreign module".to_string());
+/// The unit as the printer sees it, escaped and through the netlist's
+/// passes, with the rows of the gate it uses; or why the gate refuses
+/// it.
+#[allow(clippy::type_complexity)]
+pub(super) fn admitted(
+    unit: &Lowered,
+) -> Result<
+    (
+        Lowered,
+        Vec<Process>,
+        Vec<(String, Expr)>,
+        Vec<&'static str>,
+    ),
+    String,
+> {
+    // A loop of wires sends the netlist's own width of a wire round for
+    // ever, so it is found by name before the passes run.
+    if wire_loop(&unit.wires) {
+        return Err("wires that form a loop".to_string());
     }
-    if !l.instances.is_empty()
-        || !l.nets.is_empty()
-        || !l.unregistered.is_empty()
-    {
-        return Some("children".to_string());
+    if unit.foreign.is_some() {
+        return Err("a foreign module".to_string());
     }
-    if !l.groups.is_empty() {
-        return Some("a port group".to_string());
+    // Before the netlist's passes too, which rename some names and keep
+    // `rst` to themselves.
+    if !plain(&unit.name) {
+        return Err(format!("a unit or clock name `{}`", unit.name));
     }
-    if l.procs.len() != 1 {
-        return Some("not exactly one process".to_string());
-    }
-    // Before the netlist's passes, which make an if with no condition
-    // its else.
-    if l.procs[0].body.iter().any(empty_if) {
-        return Some("an if with no condition".to_string());
-    }
-    let ns = camel(&l.name);
-    if !plain(&ns) || SHADOWED.contains(&ns.as_str()) {
-        return Some(format!("a name that gives the namespace `{ns}`"));
-    }
-    let wires: Vec<(String, usize, Expr)> = l
-        .wires
+    let r = crate::comp::RESET_NAME;
+    if unit
+        .ports
         .iter()
-        .map(|(n, e)| (n.clone(), 0, e.clone()))
-        .collect();
-    if let Some(why) = bad_reset(l, &wires) {
-        return Some(why);
+        .any(|(n, k, w, _)| n == r && (*k != Kind::In || *w != 1))
+    {
+        return Err(format!("a port `{r}` that is not a one-bit input"));
     }
-    // A loop of wires, by name.
+    let l = unit.escaped();
+    let (procs, wires, temps) = l.hoisted();
+    let rows = gate(&l, &procs, &wires, temps.len())?;
+    Ok((l, procs, wires, rows))
+}
+
+/// Whether the wires, by name, form a loop.
+fn wire_loop(wires: &[(String, Expr)]) -> bool {
     let mut done: Vec<&str> = Vec::new();
-    while done.len() < l.wires.len() {
+    while done.len() < wires.len() {
         let before = done.len();
-        for (n, e) in &l.wires {
+        for (n, e) in wires {
             if done.contains(&n.as_str()) {
                 continue;
             }
             let mut names = Vec::new();
             e.names_into(&mut names);
             if names.iter().all(|m| {
-                !l.wires.iter().any(|(w, _)| w == m)
-                    || done.contains(&m.as_str())
+                !wires.iter().any(|(w, _)| w == m) || done.contains(&m.as_str())
             }) {
                 done.push(n);
             }
         }
         if done.len() == before {
-            return Some("wires that form a loop".to_string());
+            return true;
         }
     }
-    let all: Vec<&Expr> = l
-        .wires
-        .iter()
-        .map(|(_, e)| e)
-        .chain(exprs(&l.procs[0].body))
-        .collect();
-    all.iter().find_map(|e| shape(l, e))
+    false
 }
 
-/// What `e` holds that has no test: a cast, a signed product, or a
-/// slice, a bit or an extension of a computed value.
-fn shape(l: &Lowered, e: &Expr) -> Option<String> {
-    let named = |x: &Expr| matches!(x, Expr::Name(_));
-    match e {
-        Expr::Cast(..) => Some("a cast".to_string()),
-        Expr::Bin("*", a, b)
-            if matches!(**a, Expr::Sext(..))
-                || matches!(**b, Expr::Sext(..)) =>
-        {
-            Some("a signed product".to_string())
-        }
-        Expr::Slice(a, ..) | Expr::Sext(a, _) | Expr::Zext(a, _)
-            if !named(a) =>
-        {
-            Some("a slice or an extension of a computed value".to_string())
-        }
-        // A computed value's bit only as the writer's bit of a one-bit
-        // value at a number.
-        Expr::Index(a, i)
-            if !named(a)
-                && (!matches!(**i, Expr::Num(_)) || l.ewidth(a) != 1) =>
-        {
-            Some("a bit of a computed value".to_string())
-        }
-        Expr::Name(_) | Expr::Num(_) | Expr::Bits(..) => None,
-        Expr::Bin(_, a, b) | Expr::Cat(a, b) | Expr::Index(a, b) => {
-            shape(l, a).or_else(|| shape(l, b))
-        }
-        Expr::Cond(c, a, b) => {
-            shape(l, c).or_else(|| shape(l, a)).or_else(|| shape(l, b))
-        }
-        Expr::Not(a)
-        | Expr::Slice(a, ..)
-        | Expr::Sext(a, _)
-        | Expr::Zext(a, _) => shape(l, a),
-    }
-}
-
-/// What a unit the model does not cover has, or `None`.
-fn unsupported(
+/// The one gate: what the model admits, as a closed table, on the unit
+/// exactly as the printer sees it. It returns the rows a unit uses, and
+/// refuses with the kind of the first node that is in no row.
+///
+/// The unit: one process on one rising edge, no children, no foreign
+/// module, no port group, no temporary of the netlist's passes, fields
+/// that are registers only, ports `In` and `Out` on the process's clock,
+/// every name `plain`, no name bound twice or hiding one the model
+/// reads, every width at least one, at least one register or output,
+/// and `rst`, if declared, a one-bit input.
+///
+/// The statements, at the top of the body:
+/// - `drive`: a register or an output takes a value; an output exactly
+///   once, at the top, and every output so.
+/// - `when`: a condition, then at least one register drive, else any.
+/// - `case`: at least one arm, each a condition and at least one
+///   register drive.
+/// - `if`: exactly one arm, whose condition and body, and an else, may
+///   hold register drives, checks and `if`s.
+/// - `check`: an assertion, an assumption or a cover point on a
+///   condition.
+///
+/// A condition is a name, a comparison, `&&` or `||` of names, or `!` of
+/// a comparison. A value, what is driven or what a wire is, is one of:
+/// - `name` of a register, an input or a wire; `bits`, a sized literal
+///   of 0s and 1s at its width; `num`, a number below 2^31;
+/// - `arith` (`+ - * / %`) and `bitwise` (`& | ^`) of two operands, each
+///   a name, a number or an extension of a name, not both numbers;
+/// - `compare` of a name and a name or a number;
+/// - `logic`, `&&` or `||` of two names;
+/// - `not_bool`, `!` of a comparison; `not_bits`, `~` of a name;
+/// - `shift`, `<<` or `>>` of a name by a name or a number;
+/// - `slt` and `sshr`, `<s` of two names of one width driven into one
+///   bit, and `>>>` of a name by a name driven at the name's width,
+///   each only as the whole of what is driven;
+/// - `cond`, a choice on a name or a comparison between two of: a name,
+///   a number, an `arith`;
+/// - `index_const`, a bit of a name below its width at a number;
+///   `index_var`, at a name; `index_bit0`, bit nought of `&`, `|` or `^`
+///   of two one-bit names;
+/// - `slice` of a name, inside its width;
+/// - `cat` of two names;
+/// - `sext` and `zext` of a name to a wider width.
+#[allow(clippy::too_many_lines)]
+fn gate(
     l: &Lowered,
     procs: &[Process],
-    comb: &[(String, usize, Expr)],
-) -> Option<String> {
-    let proc_ok = procs.len() == 1;
-    let why = if l.foreign.is_some() {
-        "a foreign module".to_string()
-    } else if !l.instances.is_empty()
+    wires: &[(String, Expr)],
+    temps: usize,
+) -> Result<Vec<&'static str>, String> {
+    let fail =
+        |s: &str| -> Result<Vec<&'static str>, String> { Err(s.to_string()) };
+    if !l.instances.is_empty()
         || !l.nets.is_empty()
         || !l.unregistered.is_empty()
     {
-        "children".to_string()
-    } else if !l.groups.is_empty() {
-        "a port group".to_string()
-    } else if !proc_ok {
-        "not exactly one process".to_string()
-    } else if procs[0].falling {
-        "a falling edge".to_string()
-    } else if let Some((n, k, _, _)) =
-        l.fields.iter().find(|(_, k, _, _)| *k != Some(Kind::Reg))
-    {
-        match k {
-            Some(Kind::Mem) => format!("a memory `{n}`"),
-            _ => format!("a field `{n}` that is not a register"),
-        }
-    } else if !l.async_regs.is_empty() {
-        "a synchroniser's registers".to_string()
-    } else if !l.arrays.is_empty() {
-        "an array of registers".to_string()
-    } else if !l.aliases.is_empty() || !l.axi_ports.is_empty() {
-        "a port traced or written under another name".to_string()
-    } else if let Some((n, _, _, _)) = l
-        .ports
-        .iter()
-        .find(|(_, k, _, _)| !matches!(k, Kind::In | Kind::Out))
-    {
-        format!("a channel or pad port `{n}`")
-    } else if let Some((n, _, _, c)) =
-        l.ports.iter().find(|(_, _, _, c)| *c != procs[0].clock)
-    {
-        format!("a port `{n}` on another clock, `{c}`")
-    } else if procs[0].body.iter().any(has_guard) {
-        "a guard (several waits)".to_string()
-    } else if let Some(n) = cond_out(l, &procs[0].body) {
-        format!(
-            "an output `{n}` driven under a condition, which the netlist \
-             writes as an unconditional assign"
-        )
-    } else if let Some(n) = twice_out(l, &procs[0].body) {
-        format!("an output `{n}` driven more than once")
-    } else if let Some(n) = undriven_out(l, &procs[0].body) {
-        format!("an output `{n}` that is never driven")
-    } else if procs[0].body.iter().any(empty_if) {
-        "an if with no condition".to_string()
-    } else if let Some(why) = bad_reset(l, comb) {
-        why
-    } else if comb
-        .iter()
-        .map(|(_, _, e)| e)
-        .chain(exprs(&procs[0].body))
-        .any(|e| num_in(e, false))
-    {
-        "an unsized number in a concatenation or a bit select".to_string()
-    } else {
-        return None;
-    };
-    Some(why)
-}
-
-fn refuse_unsupported(
-    l: &Lowered,
-    procs: &[Process],
-    comb: &[(String, usize, Expr)],
-) {
-    if let Some(w) = unsupported(l, procs, comb) {
-        panic!(
-            "lean: unit `{}` has {w}, which the Lean model does not cover",
-            l.name
-        );
+        return fail("children");
+    }
+    if !l.groups.is_empty() {
+        return fail("a port group");
+    }
+    if procs.len() != 1 {
+        return fail("not exactly one process");
+    }
+    if procs[0].falling {
+        return fail("a falling edge");
+    }
+    if temps > 0 {
+        return fail("a value the netlist hoists into a temporary");
+    }
+    if !l.async_regs.is_empty() || !l.arrays.is_empty() {
+        return fail("a synchroniser's registers or an array of registers");
+    }
+    if !l.aliases.is_empty() || !l.axi_ports.is_empty() {
+        return fail("a port traced or written under another name");
+    }
+    let clock = procs[0].clock;
+    if !plain(clock) || !plain(&l.name) {
+        return Err(format!("a unit or clock name `{}`/`{clock}`", l.name));
     }
     let ns = camel(&l.name);
     if !plain(&ns) || SHADOWED.contains(&ns.as_str()) {
-        panic!(
-            "lean: unit `{}` gives the namespace `{ns}`, which Lean cannot \
-             take",
-            l.name
-        );
+        return Err(format!("a name that gives the namespace `{ns}`"));
     }
-    // Every name the model binds: none may be one the model itself
-    // reads, nor two of them the same.
-    let mut seen: Vec<&str> = Vec::new();
-    let names = l
-        .fields
+    let mut g = Gate {
+        l,
+        rows: Vec::new(),
+        outs_driven: Vec::new(),
+    };
+    let r = crate::comp::RESET_NAME;
+    let mut names: Vec<&str> = Vec::new();
+    for (n, k, w, _) in &l.fields {
+        if *k != Some(Kind::Reg) {
+            return Err(format!("a field `{n}` that is not a register"));
+        }
+        if *w == 0 || *n == r {
+            return Err(format!("a register `{n}` of no width or named `{r}`"));
+        }
+        names.push(n);
+    }
+    for (n, k, w, c) in &l.ports {
+        if !matches!(k, Kind::In | Kind::Out) {
+            return Err(format!("a channel or pad port `{n}`"));
+        }
+        if *c != clock {
+            return Err(format!("a port `{n}` on another clock, `{c}`"));
+        }
+        if *w == 0 || (n == r && (*k != Kind::In || *w != 1)) {
+            return Err(format!(
+                "a port `{n}` of no width, or a `{r}` that is not a one-bit \
+                 input"
+            ));
+        }
+        names.push(n);
+    }
+    for (n, _) in wires {
+        if n == r {
+            return Err(format!("a wire named `{r}`"));
+        }
+        names.push(n);
+    }
+    for (k, n) in names.iter().enumerate() {
+        if !plain(n) || SHADOWED.contains(n) || **n == *ns {
+            return Err(format!("a name `{n}` the Lean model cannot bind"));
+        }
+        if names[..k].contains(n) {
+            return Err(format!("the name `{n}` twice"));
+        }
+    }
+    let outs: Vec<&str> = l
+        .ports
         .iter()
-        .map(|(n, _, _, _)| *n)
-        .chain(l.ports.iter().map(|(n, _, _, _)| n.as_str()))
-        .chain(comb.iter().map(|(n, _, _)| n.as_str()));
-    for n in names {
-        if !plain(n) || SHADOWED.contains(&n) || n == ns {
-            panic!(
-                "lean: unit `{}` has a name `{n}` the Lean model cannot bind",
-                l.name
-            );
+        .filter(|(_, k, _, _)| *k == Kind::Out)
+        .map(|(n, _, _, _)| n.as_str())
+        .collect();
+    if l.fields.is_empty() && outs.is_empty() {
+        return fail("no register and no output");
+    }
+    if wire_loop(wires) {
+        return fail("wires that form a loop");
+    }
+    for (n, e) in wires {
+        // A wire takes its width from its value, so a value with no width
+        // of its own, a bare number or a choice of two, leaves it none.
+        if l.ewidth(e) == 0 {
+            return Err(format!("a wire `{n}` of no width"));
         }
-        if seen.contains(&n) {
-            panic!("lean: unit `{}` has the name `{n}` twice", l.name);
+        g.value(e, l.ewidth(e), false)
+            .map_err(|w| format!("{w}, in the wire `{n}`"))?;
+    }
+    for s in &procs[0].body {
+        g.stmt(s, true)?;
+    }
+    if let Some(o) = outs.iter().find(|o| !g.outs_driven.contains(o)) {
+        return Err(format!("an output `{o}` that is never driven"));
+    }
+    let mut rows = g.rows;
+    rows.sort_unstable();
+    rows.dedup();
+    Ok(rows)
+}
+
+/// The gate's walk of a unit's statements and values.
+struct Gate<'a> {
+    l: &'a Lowered,
+    rows: Vec<&'static str>,
+    outs_driven: Vec<&'a str>,
+}
+
+impl<'a> Gate<'a> {
+    fn row(&mut self, r: &'static str) -> Result<(), String> {
+        self.rows.push(r);
+        Ok(())
+    }
+
+    fn is_reg(&self, n: &str) -> bool {
+        self.l.fields.iter().any(|(f, _, _, _)| *f == n)
+    }
+
+    fn is_out(&self, n: &str) -> bool {
+        self.l
+            .ports
+            .iter()
+            .any(|(p, k, _, _)| p == n && *k == Kind::Out)
+    }
+
+    /// A name the model binds: a register, an input or a wire.
+    fn bound(&self, n: &str) -> bool {
+        self.is_reg(n)
+            || self.l.wires.iter().any(|(w, _)| w == n)
+            || self
+                .l
+                .ports
+                .iter()
+                .any(|(p, k, _, _)| p == n && *k == Kind::In)
+    }
+
+    fn width(&self, n: &str) -> usize {
+        self.l.width(n)
+    }
+
+    fn stmt(&mut self, s: &'a Stmt, top: bool) -> Result<(), String> {
+        match s {
+            Stmt::Drive(Target::Name(t), e) if self.is_reg(t) => {
+                self.value(e, self.width(t), true)?;
+                self.row("drive")
+            }
+            Stmt::Drive(Target::Name(t), e) if top && self.is_out(t) => {
+                if self.outs_driven.contains(&t.as_str()) {
+                    return Err(format!(
+                        "an output `{t}` driven more than once"
+                    ));
+                }
+                self.outs_driven.push(t);
+                self.value(e, self.width(t), true)?;
+                self.row("drive")
+            }
+            Stmt::When(c, a, b) if top && !a.is_empty() => {
+                self.cond(c)?;
+                for (t, e) in a.iter().chain(b) {
+                    self.reg_drive(t, e)?;
+                }
+                self.row("when")
+            }
+            Stmt::Case(arms) if top && !arms.is_empty() => {
+                for (c, ds) in arms {
+                    if ds.is_empty() {
+                        return Err("a case arm that drives nothing".into());
+                    }
+                    self.cond(c)?;
+                    for (t, e) in ds {
+                        self.reg_drive(t, e)?;
+                    }
+                }
+                self.row("case")
+            }
+            Stmt::If(arms, els) if arms.len() == 1 => {
+                self.cond(&arms[0].0)?;
+                for s in arms[0].1.iter().chain(els) {
+                    self.stmt(s, false)?;
+                }
+                self.row("if")
+            }
+            Stmt::Check(_, c, _) => {
+                self.cond(c)?;
+                self.row("check")
+            }
+            Stmt::Drive(..) => Err(
+                "a drive of a memory, of an output under a condition, or of \
+                 a name that is neither a register nor an output"
+                    .into(),
+            ),
+            Stmt::When(..) => Err("a when! under a condition or empty".into()),
+            Stmt::Case(..) => Err("a case! under a condition or empty".into()),
+            Stmt::If(..) => {
+                Err("an if with no condition, or with an else if".into())
+            }
+            Stmt::Guard(_) => Err("a guard (several waits)".into()),
         }
-        seen.push(n);
+    }
+
+    fn reg_drive(&mut self, t: &Target, e: &Expr) -> Result<(), String> {
+        match t {
+            Target::Name(n) if self.is_reg(n) => {
+                self.value(e, self.width(n), true)
+            }
+            _ => {
+                Err("a drive under a condition of what is not a register"
+                    .into())
+            }
+        }
+    }
+
+    fn name(&mut self, n: &str) -> Result<(), String> {
+        if self.bound(n) {
+            self.row("name")
+        } else {
+            Err(format!(
+                "a read of `{n}`, which is no register, input or wire"
+            ))
+        }
+    }
+
+    fn named(&mut self, e: &Expr) -> Result<(), String> {
+        match e {
+            Expr::Name(n) => self.name(n),
+            _ => Err(format!("{} where a name is required", kind(e))),
+        }
+    }
+
+    fn compare_op(op: &str) -> bool {
+        matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=")
+    }
+
+    /// A comparison of a name and a name or a number.
+    fn compare(&mut self, a: &Expr, b: &Expr) -> Result<(), String> {
+        self.named(a)?;
+        match b {
+            Expr::Num(k) => self.num(*k),
+            b => self.named(b),
+        }?;
+        self.row("compare")
+    }
+
+    fn num(&mut self, k: u128) -> Result<(), String> {
+        if k < 1 << 31 {
+            self.row("num")
+        } else {
+            Err(format!("the number {k}, beyond 31 bits"))
+        }
+    }
+
+    /// A condition: a name, a comparison, `&&` or `||` of names, or `!`
+    /// of a comparison.
+    fn cond(&mut self, c: &Expr) -> Result<(), String> {
+        match c {
+            Expr::Name(n) => self.name(n),
+            Expr::Bin(op, a, b) if Self::compare_op(op) => self.compare(a, b),
+            Expr::Bin("&&" | "||", a, b) => {
+                self.named(a)?;
+                self.named(b)?;
+                self.row("logic")
+            }
+            Expr::Not(a) => match &**a {
+                Expr::Bin(op, x, y) if Self::compare_op(op) => {
+                    self.compare(x, y)?;
+                    self.row("not_bool")
+                }
+                _ => Err(format!("`!` of {}", kind(a))),
+            },
+            c => Err(format!("{} as a condition", kind(c))),
+        }
+    }
+
+    /// An operand of `arith` or `bitwise`: a name, a number, or an
+    /// extension of a name.
+    fn operand(&mut self, x: &Expr) -> Result<(), String> {
+        match x {
+            Expr::Name(n) => self.name(n),
+            Expr::Num(k) => self.num(*k),
+            Expr::Sext(..) | Expr::Zext(..) => self.value(x, 0, false),
+            x => Err(format!("{} as an operand of arithmetic", kind(x))),
+        }
+    }
+
+    /// A value: what a register or an output is driven with (`whole`),
+    /// or what a wire is. `w` is what it is assigned to.
+    fn value(&mut self, e: &Expr, w: usize, whole: bool) -> Result<(), String> {
+        let num = |x: &Expr| matches!(x, Expr::Num(_));
+        match e {
+            Expr::Name(n) => self.name(n),
+            Expr::Bits(bw, b) => {
+                if *bw == 0
+                    || b.len() != *bw
+                    || !b.chars().all(|c| c == '0' || c == '1')
+                {
+                    return Err(format!("a literal `{b}` of {bw} bits"));
+                }
+                self.row("bits")
+            }
+            Expr::Num(k) => self.num(*k),
+            Expr::Bin(
+                op @ ("+" | "-" | "*" | "/" | "%" | "&" | "|" | "^"),
+                a,
+                b,
+            ) if !(num(a) && num(b)) => {
+                self.operand(a)?;
+                self.operand(b)?;
+                self.row(if matches!(*op, "&" | "|" | "^") {
+                    "bitwise"
+                } else {
+                    "arith"
+                })
+            }
+            Expr::Bin(op, a, b) if Self::compare_op(op) => self.compare(a, b),
+            Expr::Bin("&&" | "||", a, b) => {
+                self.named(a)?;
+                self.named(b)?;
+                self.row("logic")
+            }
+            Expr::Bin("<<" | ">>", a, b) => {
+                self.named(a)?;
+                match &**b {
+                    Expr::Num(k) => self.num(*k),
+                    b => self.named(b),
+                }?;
+                self.row("shift")
+            }
+            Expr::Bin("<s", a, b)
+                if whole
+                    && w == 1
+                    && matches!((&**a, &**b), (Expr::Name(x), Expr::Name(y))
+                        if self.width(x) == self.width(y)) =>
+            {
+                self.named(a)?;
+                self.named(b)?;
+                self.row("slt")
+            }
+            Expr::Bin(">>>", a, b)
+                if whole
+                    && matches!(&**a, Expr::Name(x) if self.width(x) == w)
+                    && matches!(&**b, Expr::Name(_)) =>
+            {
+                self.named(a)?;
+                self.named(b)?;
+                self.row("sshr")
+            }
+            Expr::Not(a) => match &**a {
+                Expr::Bin(op, x, y) if Self::compare_op(op) => {
+                    self.compare(x, y)?;
+                    self.row("not_bool")
+                }
+                Expr::Name(n) => {
+                    self.name(n)?;
+                    self.row("not_bits")
+                }
+                a => Err(format!("`!` or `~` of {}", kind(a))),
+            },
+            Expr::Cond(c, a, b) => {
+                match &**c {
+                    Expr::Name(n) => self.name(n),
+                    Expr::Bin(op, x, y) if Self::compare_op(op) => {
+                        self.compare(x, y)
+                    }
+                    c => Err(format!("{} as a choice's condition", kind(c))),
+                }?;
+                for x in [a, b] {
+                    match &**x {
+                        Expr::Name(n) => self.name(n),
+                        Expr::Num(k) => self.num(*k),
+                        Expr::Bin("+" | "-" | "*" | "/" | "%", ..) => {
+                            self.value(x, w, false)
+                        }
+                        x => Err(format!("{} as a choice's branch", kind(x))),
+                    }?;
+                }
+                self.row("cond")
+            }
+            Expr::Index(a, i) => match (&**a, &**i) {
+                (Expr::Name(n), Expr::Num(k))
+                    if (*k as usize) < self.width(n) =>
+                {
+                    self.name(n)?;
+                    self.row("index_const")
+                }
+                (Expr::Name(n), Expr::Name(_)) => {
+                    self.name(n)?;
+                    self.named(i)?;
+                    self.row("index_var")
+                }
+                (Expr::Bin("&" | "|" | "^", x, y), Expr::Num(0))
+                    if matches!((&**x, &**y), (Expr::Name(p), Expr::Name(q))
+                        if self.width(p) == 1 && self.width(q) == 1) =>
+                {
+                    self.named(x)?;
+                    self.named(y)?;
+                    self.row("index_bit0")
+                }
+                _ => Err(format!(
+                    "a bit of {} at {}, or past the top",
+                    kind(a),
+                    kind(i)
+                )),
+            },
+            Expr::Slice(a, lo, len) => match &**a {
+                Expr::Name(n) if *len >= 1 && lo + len <= self.width(n) => {
+                    self.name(n)?;
+                    self.row("slice")
+                }
+                a => Err(format!("a slice of {}, or past the top", kind(a))),
+            },
+            Expr::Cat(a, b) => {
+                self.named(a)?;
+                self.named(b)?;
+                self.row("cat")
+            }
+            Expr::Sext(a, m) | Expr::Zext(a, m) => match &**a {
+                Expr::Name(n) if *m > self.width(n) => {
+                    self.name(n)?;
+                    self.row(if matches!(e, Expr::Sext(..)) {
+                        "sext"
+                    } else {
+                        "zext"
+                    })
+                }
+                a => Err(format!(
+                    "an extension of {} that does not widen it",
+                    kind(a)
+                )),
+            },
+            e => Err(format!("{} in a value", kind(e))),
+        }
+    }
+}
+
+/// What kind of node `e` is, for a message.
+fn kind(e: &Expr) -> String {
+    match e {
+        Expr::Name(n) => format!("the name `{n}`"),
+        Expr::Num(k) => format!("the number {k}"),
+        Expr::Bits(w, _) => format!("a literal of {w} bits"),
+        Expr::Bin(op, ..) => format!("`{op}`"),
+        Expr::Not(_) => "`!` or `~`".to_string(),
+        Expr::Cond(..) => "a choice".to_string(),
+        Expr::Index(..) => "a bit".to_string(),
+        Expr::Slice(..) => "a slice".to_string(),
+        Expr::Cat(..) => "a concatenation".to_string(),
+        Expr::Sext(..) => "a sign extension".to_string(),
+        Expr::Zext(..) => "a zero extension".to_string(),
+        Expr::Cast(..) => "a cast".to_string(),
     }
 }
 
@@ -311,164 +654,6 @@ fn plain(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with(|c: char| c.is_ascii_digit())
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-}
-
-/// Why the unit's `rst` is not the one-bit input or the added reset
-/// the model knows, or `None`.
-fn bad_reset(l: &Lowered, comb: &[(String, usize, Expr)]) -> Option<String> {
-    let r = crate::comp::RESET_NAME;
-    if l.ports
-        .iter()
-        .any(|(n, k, w, _)| n == r && (*k != Kind::In || *w != 1))
-    {
-        return Some(format!("a port `{r}` that is not a one-bit input"));
-    }
-    if l.fields.iter().any(|(n, _, _, _)| *n == r)
-        || comb.iter().any(|(n, _, _)| n == r)
-    {
-        return Some(format!("a register or wire named `{r}`"));
-    }
-    None
-}
-
-/// Whether `s` holds an `if` with no condition, at any depth.
-fn empty_if(s: &Stmt) -> bool {
-    match s {
-        Stmt::If(arms, els) => {
-            arms.is_empty()
-                || arms.iter().any(|(_, ss)| ss.iter().any(empty_if))
-                || els.iter().any(empty_if)
-        }
-        _ => false,
-    }
-}
-
-/// Every expression a body reads: conditions, driven values and checks.
-fn exprs(body: &[Stmt]) -> Vec<&Expr> {
-    let mut out = Vec::new();
-    fn walk<'a>(s: &'a Stmt, out: &mut Vec<&'a Expr>) {
-        match s {
-            Stmt::Drive(_, e) | Stmt::Guard(e) | Stmt::Check(_, e, _) => {
-                out.push(e)
-            }
-            Stmt::When(c, a, b) => {
-                out.push(c);
-                out.extend(a.iter().chain(b).map(|(_, e)| e));
-            }
-            Stmt::Case(arms) => {
-                for (c, ds) in arms {
-                    out.push(c);
-                    out.extend(ds.iter().map(|(_, e)| e));
-                }
-            }
-            Stmt::If(arms, els) => {
-                for (c, ss) in arms {
-                    out.push(c);
-                    ss.iter().for_each(|s| walk(s, out));
-                }
-                els.iter().for_each(|s| walk(s, out));
-            }
-        }
-    }
-    body.iter().for_each(|s| walk(s, &mut out));
-    out
-}
-
-/// Whether `e` has a number inside a concatenation or the value a bit
-/// is selected from, at any depth (`inside`: below one already).
-fn num_in(e: &Expr, inside: bool) -> bool {
-    match e {
-        Expr::Num(_) => inside,
-        Expr::Name(_) | Expr::Bits(..) => false,
-        Expr::Cat(a, b) => num_in(a, true) || num_in(b, true),
-        Expr::Index(a, i) => {
-            num_in(a, true) || (!matches!(**i, Expr::Num(_)) && num_in(i, true))
-        }
-        Expr::Bin(_, a, b) => num_in(a, inside) || num_in(b, inside),
-        Expr::Cond(c, a, b) => {
-            num_in(c, inside) || num_in(a, inside) || num_in(b, inside)
-        }
-        Expr::Not(a)
-        | Expr::Slice(a, _, _)
-        | Expr::Sext(a, _)
-        | Expr::Zext(a, _)
-        | Expr::Cast(a, _) => num_in(a, inside),
-    }
-}
-
-fn has_guard(s: &Stmt) -> bool {
-    match s {
-        Stmt::Guard(_) => true,
-        Stmt::If(arms, els) => {
-            arms.iter().any(|(_, ss)| ss.iter().any(has_guard))
-                || els.iter().any(has_guard)
-        }
-        _ => false,
-    }
-}
-
-/// The outputs `s` drives, and under a condition or not.
-fn outs_driven<'a>(
-    l: &Lowered,
-    s: &'a Stmt,
-    under: bool,
-    out: &mut Vec<(&'a str, bool)>,
-) {
-    let mut push = |t: &'a Target, c: bool| {
-        if let Target::Name(n) = t {
-            if !l.is_reg(n) {
-                out.push((n.as_str(), c));
-            }
-        }
-    };
-    match s {
-        Stmt::Drive(t, _) => push(t, under),
-        Stmt::When(_, a, b) => {
-            a.iter().chain(b).for_each(|(t, _)| push(t, true))
-        }
-        Stmt::Case(arms) => arms
-            .iter()
-            .flat_map(|(_, ds)| ds)
-            .for_each(|(t, _)| push(t, true)),
-        Stmt::If(arms, els) => {
-            for s in arms.iter().flat_map(|(_, ss)| ss).chain(els) {
-                outs_driven(l, s, true, out);
-            }
-        }
-        Stmt::Guard(_) | Stmt::Check(..) => {}
-    }
-}
-
-fn all_outs<'a>(l: &Lowered, body: &'a [Stmt]) -> Vec<(&'a str, bool)> {
-    let mut out = Vec::new();
-    for s in body {
-        outs_driven(l, s, false, &mut out);
-    }
-    out
-}
-
-fn undriven_out<'a>(l: &'a Lowered, body: &[Stmt]) -> Option<&'a str> {
-    let outs = all_outs(l, body);
-    l.ports
-        .iter()
-        .filter(|(_, k, _, _)| *k == Kind::Out)
-        .map(|(n, _, _, _)| n.as_str())
-        .find(|n| !outs.iter().any(|(m, _)| m == n))
-}
-
-fn cond_out<'a>(l: &Lowered, body: &'a [Stmt]) -> Option<&'a str> {
-    all_outs(l, body)
-        .into_iter()
-        .find(|(_, c)| *c)
-        .map(|(n, _)| n)
-}
-
-fn twice_out<'a>(l: &Lowered, body: &'a [Stmt]) -> Option<&'a str> {
-    let outs = all_outs(l, body);
-    outs.iter()
-        .enumerate()
-        .find(|(i, (n, _))| outs[..*i].iter().any(|(m, _)| m == n))
-        .map(|(_, (n, _))| *n)
 }
 
 /// The width the writer's `vnum` gives `k` beside a value `w` wide.
@@ -609,11 +794,9 @@ impl Model<'_> {
         }
     }
 
+    /// What the gate excludes: no unit it admits reaches here.
     fn refuse(&self, what: &str) -> ! {
-        panic!(
-            "lean: unit `{}` has {what}, which the Lean model does not cover",
-            self.name()
-        )
+        unreachable!("lean: the gate admits no {what} (unit `{}`)", self.name())
     }
 
     /// `e` evaluated by itself, at its own width.
