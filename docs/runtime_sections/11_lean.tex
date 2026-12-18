@@ -35,7 +35,8 @@ more is refused. A condition holds when it is not nought, and an
 assignment cuts its value to the width of what it drives. Where the
 two still differ, the model is total and the Verilog is not: a
 division or a remainder by nought is \code{x} in Verilog and a number
-in \code{BitVec}.
+in \code{BitVec}, and a bit selected by a name past the top is
+\code{x} in Verilog and nought in the model.
 
 What the model admits is one closed table, in one function, the gate,
 which runs on the unit as the printer sees it: escaped and through the
@@ -44,7 +45,7 @@ of the first node that is in no row. The unit has one process on one
 rising edge and no children, foreign module, port group or temporary
 of the passes; its fields are registers, its ports \code{In} and
 \code{Out} on the process's clock; every name is letters, digits and
-\code{\_}, bound once, and none hides a name the model reads; every
+\code{\_}, with at least one letter or digit, bound once, and none hides a name the model reads; every
 width is at least one; it has a register or an output; and an
 \code{rst} it declares is a one-bit input. Its statements are a drive
 of a register, or of an output exactly once at the top; a
@@ -75,6 +76,15 @@ Nothing there is checked by Lean yet, but the digit's model as first
 printed, which was checked once by hand: the tests hold the generator
 to its own earlier output, and a Lean the build fetches is a later
 step of issue 2105.
+
+What the table establishes is a shape: a unit it admits is built only
+of forms a golden shows. It does not establish that the printed model
+means what the Verilog means. Inside a row, for every combination of
+widths, that rests on the goldens, each of which is one combination,
+and on the exhaustive test, which shows only that every unit it
+admits prints. No model is checked by Lean in the build. The check of
+meaning is the replay of a unit's trace in Lean, a later step of
+issue 2105.
 
 The model is printed from \code{Lowered}, so a proof about it says
 nothing of the \code{\#[lower]} macro before it or of synthesis after
