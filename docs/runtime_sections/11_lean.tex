@@ -21,44 +21,51 @@ itself, it is an input like any other. Either way a check counts only
 out of reset, as the Verilog's \code{if (!rst)} has it.
 
 Every expression has the value Verilog gives the text the writer
-prints. An operator of \code{+ - * / \% \& | \^{} \~{}}, the left
-operand of \code{<<} and \code{>>}, and a choice's branches take the
-width of their context: the widest of the operands and of what the
-result is assigned to. A comparison, \code{\&\&}, \code{||}, \code{!},
-a concatenation, a slice, a bit and a shift's amount are evaluated at
-their own widths. Every value is unsigned. The two operators the writer
-marks \code{\$signed} are covered only as the whole of what is
-assigned, with no number beside them: \code{<s} between two values of
-one width, assigned to one bit, and \code{>>>} of a value assigned at
-its own width. A number beside a value of known width is written at
-that width, or wider when it needs more bits; any other number is
-Verilog's unsized decimal, 32 bits wide. A condition holds when it is
-not nought, and an assignment cuts its value to the width of what it
-drives. Where the two still differ, the model is total and the
-Verilog is not: a division or a remainder by nought, a bit index past
-the top and a slice past the top are \code{x} in Verilog and a number
+prints, with Verilog's widths: an operator of
+\code{+ - * / \% \& | \^{} \~{}}, the left operand of a shift and a
+choice's branches take the width of their context, the widest of the
+operands and of what the result is assigned to; a comparison,
+\code{\&\&}, \code{||}, \code{!}, a concatenation, a slice, a bit and a
+shift's amount take their own. Every value is unsigned, but under the
+two operators the writer marks \code{\$signed}. A number is below
+$2^{31}$: beside a sized value it is written at that value's width, or
+wider when it needs more bits; elsewhere it is Verilog's unsized
+decimal, which is 32 bits wide and signed, so a number of $2^{31}$ or
+more is refused. A condition holds when it is not nought, and an
+assignment cuts its value to the width of what it drives. Where the
+two still differ, the model is total and the Verilog is not: a
+division or a remainder by nought is \code{x} in Verilog and a number
 in \code{BitVec}.
 
-The model covers one process on one rising edge, registers,
-\code{In} and \code{Out} ports on that edge's clock, wires, and the
-statements \code{Drive}, \code{When}, \code{Case}, \code{If} and
-\code{Check}, each in the form a test shows. Everything else is
-refused with a message that names it: memories and other fields that
-are not registers, synchronisers' registers, arrays of registers,
-channels and pads, children, foreign modules, port groups, ports
-traced or written under another name, ports on another clock, guards
-at any depth, a falling edge, more than one process, an output driven
-under a condition, more than once or never, an \code{if} with no
-condition, a value the netlist hoists into a temporary (a slice or a
-bit of a computed value, or a signed product), \code{<s} and
-\code{>>>} in any other form, a number inside a concatenation or in the
-value a bit is selected from, a number beyond 32 bits, an operator
-between two unsized numbers, an \code{rst} that is not a one-bit input
-or that names a register or a wire, and names that would hide a name
-the model reads. Every name of the unit is written between Lean's
-guillemets, and the model's own names end in a prime. A unit the model
-does not cover fails rather than getting a model that means something
-else.
+What the model admits is one closed table, in one function, the gate,
+which runs on the unit as the printer sees it: escaped and through the
+netlist's passes. Anything not in the table is refused with the kind
+of the first node that is in no row. The unit has one process on one
+rising edge and no children, foreign module, port group or temporary
+of the passes; its fields are registers, its ports \code{In} and
+\code{Out} on the process's clock; every name is letters, digits and
+\code{\_}, bound once, and none hides a name the model reads; every
+width is at least one; it has a register or an output; and an
+\code{rst} it declares is a one-bit input. Its statements are a drive
+of a register, or of an output exactly once at the top; a
+\code{when!} and a \code{case!} at the top, of register drives; an
+\code{if} of exactly one arm, holding register drives, checks and
+\code{if}s; and a check. A condition is a name, a comparison,
+\code{\&\&} or \code{||} of names, or \code{!} of a comparison. A value
+is a name of a register, an input or a wire; a literal of 0s and 1s at
+its width; a number; arithmetic or a bitwise operator of names,
+numbers and extensions of names; a comparison of a name and a name or
+a number; \code{\&\&} or \code{||} of names; \code{!} of a comparison;
+\code{\~{}} of a name; a shift of a name by a name or a number;
+\code{<s} of two names of one width driven into one bit, and
+\code{>>>} of a name by a name driven at the name's width, each only as
+the whole of a drive; a choice on a name or a comparison between
+names, numbers and arithmetic; a bit of a name at a number below its
+width or at a name, and bit nought of a bitwise operator of two one-bit
+names; a slice of a name inside its width; a concatenation of two
+names; and an extension of a name to a wider width. Every name of the
+unit is written between Lean's guillemets, and the model's own names
+end in a prime.
 
 \code{ex\_formal} prints the model of its digit with \code{--lean}.
 \code{//lib/examples:ex\_formal\_lean\_test} holds it to
