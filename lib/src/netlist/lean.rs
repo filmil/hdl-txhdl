@@ -105,7 +105,22 @@ pub(super) fn admitted(
     {
         return Err(format!("a port `{r}` that is not a one-bit input"));
     }
+    // A name of underscores alone, before escaping can rename it: no
+    // test shows that Lean takes one, even between guillemets.
+    let names = unit.ports.iter().map(|(n, ..)| n.as_str());
+    let names = names.chain(unit.fields.iter().map(|(n, ..)| *n));
+    if let Some(n) = names
+        .chain(unit.wires.iter().map(|(n, _)| n.as_str()))
+        .find(|n| !n.is_empty() && n.chars().all(|c| c == '_'))
+    {
+        return Err(format!("a name `{n}` the Lean model cannot bind"));
+    }
     let l = unit.escaped();
+    // And again after it, since escaping renames, before the hoisting
+    // pass works out widths.
+    if wire_loop(&l.wires) {
+        return Err("wires that form a loop".to_string());
+    }
     let (procs, wires, temps) = l.hoisted();
     let rows = gate(&l, &procs, &wires, temps.len())?;
     Ok((l, procs, wires, rows))
@@ -232,6 +247,12 @@ fn gate(
         }
         if *w == 0 || *n == r {
             return Err(format!("a register `{n}` of no width or named `{r}`"));
+        }
+        // The start is printed as a literal of its bits, so it must be
+        // bits, and no more of them than the register holds.
+        let s = l.reg_init(n);
+        if s.len() > *w || s.chars().any(|c| c != '0' && c != '1') {
+            return Err(format!("a register `{n}` that starts at `{s}`"));
         }
         names.push(n);
     }
@@ -574,9 +595,7 @@ impl<'a> Gate<'a> {
                 self.row("cond")
             }
             Expr::Index(a, i) => match (&**a, &**i) {
-                (Expr::Name(n), Expr::Num(k))
-                    if (*k as usize) < self.width(n) =>
-                {
+                (Expr::Name(n), Expr::Num(k)) if *k < self.width(n) as u128 => {
                     self.name(n)?;
                     self.row("index_const")
                 }
@@ -654,6 +673,7 @@ fn plain(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with(|c: char| c.is_ascii_digit())
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && s.chars().any(|c| c.is_ascii_alphanumeric())
 }
 
 /// The width the writer's `vnum` gives `k` beside a value `w` wide.

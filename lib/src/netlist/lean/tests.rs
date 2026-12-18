@@ -954,6 +954,19 @@ refused!(
     })
 );
 refused!(
+    a_port_named_underscore,
+    "a name `_`",
+    with(|u| u.ports[0].0 = "_".to_string())
+);
+refused!(
+    a_wire_of_underscores,
+    "a name `__`",
+    with(|u| {
+        u.wires.push(("__".into(), n("count")));
+        push(u, drive("count", n("__")));
+    })
+);
+refused!(
     wires_in_a_loop,
     "a loop",
     with(|u| {
@@ -962,6 +975,27 @@ refused!(
     })
 );
 
+refused!(
+    a_start_that_is_not_bits,
+    "starts at",
+    with(|u| u.init_regs.push(("count".into(), "1x".into())))
+);
+refused!(
+    a_start_wider_than_its_register,
+    "starts at",
+    with(|u| u.init_regs.push(("count".into(), "10000".into())))
+);
+refused!(
+    a_bit_index_beyond_64_bits,
+    "a bit of",
+    with(|u| {
+        let k = Expr::Num((1u128 << 64) + 1);
+        push(
+            u,
+            drive("count", Expr::Index(Box::new(n("count")), Box::new(k))),
+        )
+    })
+);
 refused!(
     a_wire_of_no_width,
     "of no width",
