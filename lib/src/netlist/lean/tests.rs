@@ -3,9 +3,9 @@
 //! a model checked in under `lib/lean/`, and a unit per construct it
 //! refuses, held to its message.
 //!
-//! The models under `lib/lean/` were checked by hand with Lean; each test
-//! also writes the model it printed into Bazel's undeclared outputs, so
-//! a changed model can be read there and checked again.
+//! The models under `lib/lean/` are the generator's own earlier output,
+//! not checked by Lean. Each test also writes the model it printed into
+//! Bazel's undeclared outputs, so a changed model can be read there.
 use super::super::{Checked, Expr, Lowered, Process, Stmt, Target};
 use super::lean;
 use crate::comp::trace::Kind;
@@ -324,12 +324,12 @@ fn a_signed_compare_and_an_arithmetic_shift() {
         unit(
             "signed_ops",
             &[("r", 4)],
-            &[("a", 4), ("b", 8), ("s", 3)],
+            &[("a", 4), ("c", 4), ("b", 8), ("s", 3)],
             &[("lt", 1), ("sh", 8)],
             Vec::new(),
             vec![
                 drive("r", n("a")),
-                drive("lt", bin("<s", n("a"), n("b"))),
+                drive("lt", bin("<s", n("a"), n("c"))),
                 drive("sh", bin(">>>", n("b"), n("s"))),
             ],
         )
@@ -433,85 +433,455 @@ fn a_name_lean_keeps_is_quoted() {
 }
 
 #[test]
-fn what_the_model_does_not_cover_is_refused_by_name() {
-    let mut u = counter("x");
-    u.fields.push(("words", Some(Kind::Mem), 8, 16));
-    refuses(u, "a memory `words`");
-    let mut u = counter("x");
-    u.fields.push(("look", Some(Kind::Wire), 4, 0));
-    refuses(u, "a field `look` that is not a register");
-    let mut u = counter("x");
-    u.procs.push(u.procs[0].clone());
-    refuses(u, "not exactly one process");
-    let mut u = counter("x");
-    u.procs[0].falling = true;
-    refuses(u, "a falling edge");
-    let mut u = counter("x");
-    u.async_regs.push("count");
-    refuses(u, "a synchroniser");
-    let mut u = counter("x");
-    u.arrays.push(("count".into(), 2));
-    refuses(u, "an array of registers");
-    let mut u = counter("x");
-    u.aliases.push(("value".into(), "val".into()));
-    refuses(u, "another name");
-    let mut u = counter("x");
-    u.axi_ports.push("value");
-    refuses(u, "another name");
-    let mut u = counter("x");
-    u.unregistered.push("link".into());
-    refuses(u, "children");
-    let mut u = counter("x");
-    u.ports.push(("req".to_string(), Kind::Tx, 8, "clk"));
-    refuses(u, "a channel or pad port `req`");
-    let mut u = counter("x");
-    u.ports.push(("slow".to_string(), Kind::In, 1, "clk2"));
-    refuses(u, "a port `slow` on another clock");
-    let mut u = counter("x");
-    u.procs[0].body.push(Stmt::Guard(n("step")));
-    refuses(u, "a guard");
-    let mut u = counter("x");
-    u.procs[0].body.push(Stmt::If(
-        vec![(n("step"), vec![Stmt::Guard(n("step"))])],
-        Vec::new(),
-    ));
-    refuses(u, "a guard");
-    let mut u = counter("x");
-    u.procs[0].body.push(Stmt::When(
-        n("step"),
-        vec![pair("value", n("count"))],
-        Vec::new(),
-    ));
-    refuses(u, "an output `value` driven under a condition");
-    let mut u = counter("x");
-    u.procs[0].body.push(drive("value", n("step")));
-    refuses(u, "an output `value` driven more than once");
+fn a_bitwise_not() {
+    golden!(
+        "not_bitwise",
+        unit(
+            "not_bitwise",
+            &[("r", 4)],
+            &[("a", 4)],
+            &[("q", 4)],
+            Vec::new(),
+            vec![drive("r", n("a")), drive("q", Expr::Not(Box::new(n("a"))))],
+        )
+    );
 }
 
 #[test]
-fn names_and_numbers_the_model_cannot_take_are_refused() {
-    let mut u = counter("x");
-    // `decide` is no word Verilog or VHDL keeps, so the netlist keeps
-    // it as it is, and only the model refuses it.
-    u.ports[0].0 = "decide".to_string();
-    refuses(u, "a name `decide`");
-    refuses(counter("9lives"), "the namespace");
-    let mut u = counter("x");
-    u.wires.push(("count".into(), n("step")));
-    refuses(u, "the name `count` twice");
-    let mut u = counter("x");
-    u.ports.push(("wide".to_string(), Kind::Out, 36, "clk"));
-    u.procs[0].body.push(drive(
-        "wide",
-        Expr::Cat(Box::new(num(5)), Box::new(n("count"))),
-    ));
-    refuses(u, "an unsized number in a concatenation");
-    let mut u = counter("x");
-    u.procs[0].body.push(drive("count", num(1 << 40)));
-    refuses(u, "a 32-bit decimal");
-    let mut u = counter("x");
+fn a_product_a_quotient_and_a_remainder() {
+    golden!(
+        "mul_div_mod",
+        unit(
+            "mul_div_mod",
+            &[("r", 4)],
+            &[("a", 4), ("b", 4)],
+            &[("p", 4), ("d", 4), ("m", 4)],
+            Vec::new(),
+            vec![
+                drive("r", n("a")),
+                drive("p", bin("*", n("a"), n("b"))),
+                drive("d", bin("/", n("a"), n("b"))),
+                drive("m", bin("%", n("a"), n("b"))),
+            ],
+        )
+    );
+}
+
+#[test]
+fn and_or_and_exclusive_or() {
+    golden!(
+        "bitwise_ops",
+        unit(
+            "bitwise_ops",
+            &[("r", 4)],
+            &[("a", 4), ("b", 4)],
+            &[("x_and", 4), ("x_or", 4), ("x_xor", 4)],
+            Vec::new(),
+            vec![
+                drive("r", n("a")),
+                drive("x_and", bin("&", n("a"), n("b"))),
+                drive("x_or", bin("|", n("a"), n("b"))),
+                drive("x_xor", bin("^", n("a"), n("b"))),
+            ],
+        )
+    );
+}
+
+#[test]
+fn less_than_and_at_least() {
+    golden!(
+        "compares",
+        unit(
+            "compares",
+            &[("r", 4)],
+            &[("a", 4), ("b", 4)],
+            &[("lt", 1), ("ge", 1)],
+            Vec::new(),
+            vec![
+                drive("r", n("a")),
+                drive("lt", bin("<", n("a"), n("b"))),
+                drive("ge", bin(">=", n("a"), n("b"))),
+            ],
+        )
+    );
+}
+
+#[test]
+fn a_shift_in_a_wider_context() {
+    golden!(
+        "shift_wide",
+        unit(
+            "shift_wide",
+            &[("r", 16)],
+            &[("x", 8)],
+            &[("q", 16)],
+            Vec::new(),
+            vec![drive("r", bin("<<", n("x"), num(2))), drive("q", n("r"))],
+        )
+    );
+}
+
+#[test]
+fn wires_given_out_of_order() {
+    golden!(
+        "wires_out_of_order",
+        unit(
+            "wires_out_of_order",
+            &[("r", 4)],
+            &[("a", 2)],
+            &[("q", 4)],
+            vec![
+                ("w2", bin("+", n("w1"), num(1))),
+                ("w1", Expr::Zext(Box::new(n("a")), 4)),
+            ],
+            vec![drive("r", n("w2")), drive("q", n("r"))],
+        )
+    );
+}
+
+#[test]
+fn registers_that_start_at_other_values() {
+    let mut u = counter("reset_values");
+    u.fields.push(("flag", Some(Kind::Reg), 1, 0));
+    u.init_regs = vec![
+        ("count".to_string(), "0101".to_string()),
+        ("flag".to_string(), "1".to_string()),
+    ];
     u.procs[0]
         .body
-        .push(drive("count", bin("<", num(1), num(2))));
-    refuses(u, "two unsized numbers");
+        .push(drive("flag", Expr::Not(Box::new(n("flag")))));
+    golden!("reset_values", u);
 }
+
+#[test]
+fn a_bit_of_a_computed_one_bit_value() {
+    let b = Box::new;
+    golden!(
+        "index_compound",
+        unit(
+            "index_compound",
+            &[("r", 1)],
+            &[("f", 1), ("g", 1)],
+            &[("q", 1)],
+            Vec::new(),
+            vec![
+                drive("r", n("f")),
+                drive("q", Expr::Index(b(bin("&", n("f"), n("g"))), b(num(0)))),
+            ],
+        )
+    );
+}
+
+/// A test that a unit is refused, and for what.
+macro_rules! refused {
+    ($name:ident, $why:literal, $u:expr) => {
+        #[test]
+        fn $name() {
+            refuses($u, $why);
+        }
+    };
+}
+
+/// The counter with `f` applied to it.
+fn with(f: impl FnOnce(&mut Lowered)) -> Lowered {
+    let mut u = counter("x");
+    f(&mut u);
+    u
+}
+
+fn push(u: &mut Lowered, s: Stmt) {
+    u.procs[0].body.push(s);
+}
+
+refused!(
+    a_foreign_module,
+    "a foreign module",
+    with(|u| {
+        u.foreign = Some(super::super::Foreign {
+            module: "ip".into(),
+            params: Vec::new(),
+            clocks: Vec::new(),
+        })
+    })
+);
+refused!(
+    an_instance,
+    "children",
+    with(|u| {
+        u.instances.push(super::super::Instance {
+            name: "c".into(),
+            unit: counter("c"),
+            conns: Vec::new(),
+        })
+    })
+);
+refused!(
+    a_net,
+    "children",
+    with(|u| { u.nets.push(("link".into(), Kind::Out, 1, "clk")) })
+);
+refused!(
+    an_unregistered_channel,
+    "children",
+    with(|u| { u.unregistered.push("link".into()) })
+);
+refused!(
+    a_port_group,
+    "a port group",
+    with(|u| {
+        u.groups.push(super::super::PortGroup {
+            port: "value".into(),
+            fields: Vec::new(),
+            parts: Vec::new(),
+            split: false,
+        })
+    })
+);
+refused!(
+    two_processes,
+    "not exactly one process",
+    with(|u| { u.procs.push(u.procs[0].clone()) })
+);
+refused!(
+    a_falling_edge,
+    "a falling edge",
+    with(|u| u.procs[0].falling = true)
+);
+refused!(
+    a_memory,
+    "a memory `words`",
+    with(|u| { u.fields.push(("words", Some(Kind::Mem), 8, 16)) })
+);
+refused!(
+    a_field_not_a_register,
+    "a field `look`",
+    with(|u| { u.fields.push(("look", Some(Kind::Wire), 4, 0)) })
+);
+refused!(
+    a_synchroniser,
+    "a synchroniser",
+    with(|u| u.async_regs.push("count"))
+);
+refused!(
+    an_array,
+    "an array of registers",
+    with(|u| { u.arrays.push(("count".into(), 2)) })
+);
+refused!(
+    an_alias,
+    "another name",
+    with(|u| { u.aliases.push(("value".into(), "val".into())) })
+);
+refused!(
+    an_axi_port,
+    "another name",
+    with(|u| u.axi_ports.push("value"))
+);
+refused!(
+    a_channel_port,
+    "a channel or pad port `req`",
+    with(|u| { u.ports.push(("req".to_string(), Kind::Tx, 8, "clk")) })
+);
+refused!(
+    a_port_on_another_clock,
+    "on another clock",
+    with(|u| { u.ports.push(("slow".to_string(), Kind::In, 1, "clk2")) })
+);
+refused!(
+    a_guard,
+    "a guard",
+    with(|u| push(u, Stmt::Guard(n("step"))))
+);
+refused!(
+    a_guard_inside_an_if,
+    "a guard",
+    with(|u| {
+        push(
+            u,
+            Stmt::If(
+                vec![(n("step"), vec![Stmt::Guard(n("step"))])],
+                Vec::new(),
+            ),
+        )
+    })
+);
+refused!(
+    an_output_under_a_condition,
+    "driven under a condition",
+    with(|u| {
+        push(
+            u,
+            Stmt::When(n("step"), vec![pair("value", n("count"))], Vec::new()),
+        )
+    })
+);
+refused!(
+    an_output_driven_twice,
+    "driven more than once",
+    with(|u| { push(u, drive("value", n("step"))) })
+);
+refused!(
+    an_output_never_driven,
+    "never driven",
+    with(|u| { u.ports.push(("idle".to_string(), Kind::Out, 1, "clk")) })
+);
+refused!(
+    an_if_with_no_condition,
+    "an if with no condition",
+    with(|u| { push(u, Stmt::If(Vec::new(), vec![drive("count", num(0))])) })
+);
+refused!(
+    a_memory_write,
+    "",
+    with(|u| {
+        push(u, Stmt::Drive(Target::Word("m".into(), num(0)), num(1)))
+    })
+);
+refused!(
+    a_cast,
+    "a cast",
+    with(|u| { push(u, drive("count", Expr::Cast(Box::new(n("count")), 4))) })
+);
+refused!(
+    a_signed_product,
+    "a signed product",
+    with(|u| {
+        u.fields.push(("p", Some(Kind::Reg), 8, 0));
+        let s = Expr::Sext(Box::new(n("count")), 8);
+        push(u, drive("p", bin("*", s.clone(), s)))
+    })
+);
+refused!(
+    a_slice_of_a_computed_value,
+    "a computed value",
+    with(|u| {
+        let sum = bin("+", n("count"), num(1));
+        push(u, drive("count", Expr::Slice(Box::new(sum), 0, 4)))
+    })
+);
+refused!(
+    an_extension_of_a_computed_value,
+    "a computed value",
+    with(|u| {
+        u.fields.push(("w", Some(Kind::Reg), 8, 0));
+        let sum = bin("+", n("count"), num(1));
+        push(u, drive("w", Expr::Sext(Box::new(sum), 8)))
+    })
+);
+refused!(
+    a_wide_bit_of_a_computed_value,
+    "a bit of a computed value",
+    with(|u| {
+        u.fields.push(("b", Some(Kind::Reg), 1, 0));
+        let sum = bin("+", n("count"), num(1));
+        push(u, drive("b", Expr::Index(Box::new(sum), Box::new(num(2)))))
+    })
+);
+refused!(
+    wires_in_a_loop,
+    "a loop",
+    with(|u| {
+        u.wires.push(("w1".into(), bin("+", n("w2"), num(1))));
+        u.wires.push(("w2".into(), bin("+", n("w1"), num(1))));
+    })
+);
+refused!(
+    a_signed_compare_inside_an_or,
+    "a signed operator",
+    with(|u| {
+        u.fields.push(("b", Some(Kind::Reg), 1, 0));
+        let lt = bin("<s", n("count"), n("count"));
+        push(u, drive("b", bin("||", lt, n("step"))))
+    })
+);
+refused!(
+    a_signed_compare_of_two_widths,
+    "between two widths",
+    with(|u| {
+        u.fields.push(("b", Some(Kind::Reg), 1, 0));
+        push(u, drive("b", bin("<s", n("count"), n("step"))))
+    })
+);
+refused!(
+    an_arithmetic_shift_widened,
+    "assigned to another width",
+    with(|u| {
+        u.fields.push(("w", Some(Kind::Reg), 8, 0));
+        push(u, drive("w", bin(">>>", n("count"), n("step"))))
+    })
+);
+refused!(
+    an_arithmetic_shift_by_a_number,
+    "beside a number",
+    with(|u| { push(u, drive("count", bin(">>>", n("count"), num(1)))) })
+);
+refused!(
+    a_number_in_a_join,
+    "an unsized number",
+    with(|u| {
+        u.ports.push(("wide".to_string(), Kind::Out, 36, "clk"));
+        push(
+            u,
+            drive("wide", Expr::Cat(Box::new(num(5)), Box::new(n("count")))),
+        )
+    })
+);
+refused!(
+    a_number_deep_in_a_join,
+    "an unsized number",
+    with(|u| {
+        u.ports.push(("wide".to_string(), Kind::Out, 8, "clk"));
+        let sum = bin("+", n("count"), num(1));
+        push(
+            u,
+            drive("wide", Expr::Cat(Box::new(sum), Box::new(n("count")))),
+        )
+    })
+);
+refused!(
+    a_reset_wider_than_a_bit,
+    "not a one-bit input",
+    with(|u| { u.ports.push(("rst".to_string(), Kind::In, 2, "clk")) })
+);
+refused!(
+    a_reset_as_an_output,
+    "not a one-bit input",
+    with(|u| {
+        u.ports.push(("rst".to_string(), Kind::Out, 1, "clk"));
+        push(u, drive("rst", num(0)))
+    })
+);
+refused!(
+    a_register_named_rst,
+    "named `rst`",
+    with(|u| { u.fields.push(("rst", Some(Kind::Reg), 1, 0)) })
+);
+refused!(
+    a_name_the_model_reads,
+    "a name `decide`",
+    with(|u| {
+        // `decide` is no word Verilog or VHDL keeps, so the netlist keeps it
+        // as it is, and only the model refuses it.
+        u.ports[0].0 = "decide".to_string();
+    })
+);
+refused!(
+    a_namespace_lean_cannot_take,
+    "the namespace",
+    counter("9lives")
+);
+refused!(
+    a_name_bound_twice,
+    "the name `count` twice",
+    with(|u| { u.wires.push(("count".into(), n("step"))) })
+);
+refused!(
+    a_number_beyond_32_bits,
+    "a 32-bit decimal",
+    with(|u| { push(u, drive("count", num(1 << 40))) })
+);
+refused!(
+    an_operator_between_two_numbers,
+    "two unsized numbers",
+    with(|u| { push(u, drive("count", bin("<", num(1), num(2)))) })
+);

@@ -43,8 +43,8 @@ rust_test(
     edition = "2021",
 )
 
-# The Lean models the tests hold the generator to, each checked by hand
-# with Lean until the build has a Lean of its own (issue 2105).
+# The Lean models the tests hold the generator to (issue 2105). None is
+# checked by Lean yet; a Lean the build fetches is a later step.
 filegroup(
     name = "lean_models",
     # do not sort

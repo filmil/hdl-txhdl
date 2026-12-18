@@ -1202,7 +1202,7 @@ rust_binary(
 # lib/lean/ex_formal.lean (issue 2105). After a change to the model, print
 # it again with
 #   bazel run //lib/examples:ex_formal -- --lean > lib/lean/ex_formal.lean
-# and check it with Lean before committing it.
+# It is not checked by Lean yet.
 rust_test(
     name = "ex_formal_lean_test",
     srcs = [

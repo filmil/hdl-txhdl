@@ -9,22 +9,33 @@
 //! about the model is a proof about the Verilog, as far as these rules
 //! go:
 //!
-//! - An operator of `+ - * / % & | ^ ~` and a choice's branches take the
-//!   width of their context, the widest of the operands and what the
-//!   result is assigned to; a comparison, `&&`, `||`, `!`, a
-//!   concatenation, a slice, a bit and a shift's amount are evaluated at
-//!   their own widths. Every value is unsigned but under `<s` and `>>>`,
-//!   which the writer marks `$signed`.
+//! - An operator of `+ - * / % & | ^ ~`, the left operand of `<<` and
+//!   `>>`, and a choice's branches take the width of their context, the
+//!   widest of the operands and what the result is assigned to; a
+//!   comparison, `&&`, `||`, `!`, a concatenation, a slice, a bit and a
+//!   shift's amount are evaluated at their own widths. Every value is
+//!   unsigned.
+//! - `<s` and `>>>`, which the writer marks `$signed`, are covered only
+//!   as the whole of what is assigned, with no number beside them: `<s`
+//!   between two values of one width, assigned to one bit, and `>>>` of
+//!   a value assigned at its own width.
 //! - A number beside a value of known width is written at that width,
 //!   or wider when it needs more bits, as the writer's `vnum` does; any
-//!   other number is Verilog's unsized decimal, 32 bits wide.
+//!   other number is Verilog's unsized decimal, 32 bits wide. A number
+//!   inside a concatenation or in the value a bit is selected from is
+//!   refused.
 //! - A condition, of an `if`, a choice, `&&`, `||` or a check, holds when
 //!   it is not nought.
 //! - An assignment cuts its value to the width of what it drives.
 //!
 //! Where the two still differ, the model is total and the Verilog is
-//! not: a division or remainder by nought, and a bit index past the
-//! top, are `x` in Verilog and a number in `BitVec`.
+//! not: a division or remainder by nought, a bit index past the top and
+//! a slice past the top are `x` in Verilog and a number in `BitVec`.
+//!
+//! Nothing here is checked by Lean yet, but the model of `ex_formal`'s
+//! digit as first printed, which was checked once by hand. The tests hold
+//! the generator to its own earlier output; a Lean the build fetches is
+//! a later step of issue 2105.
 //!
 //! The reset follows the netlist. Where the netlist adds the reset port,
 //! `Inputs.rst` is a `Bool`, and a reset puts every register back to the
@@ -35,10 +46,12 @@
 //!
 //! Covered: one process on one rising clock edge, registers, `In` and
 //! `Out` ports on that clock, wires, and the statements `Drive`, `When`,
-//! `Case`, `If` and `Check`. Everything else is refused with a message
-//! that names it, so that a unit the model does not cover fails rather
-//! than getting a model that means something else.
-use super::{is_signed_mul, Checked, Expr, Lowered, Process, Stmt, Target};
+//! `Case`, `If` and `Check`, each as a test under `lib/lean/` shows it.
+//! Everything else is refused with a message that names it, so that a
+//! unit the model does not cover fails rather than getting a model that
+//! means something else. A unit's every name is written between Lean's
+//! guillemets; the model's own names end in a prime.
+use super::{Checked, Expr, Lowered, Process, Stmt, Target};
 use crate::comp::trace::Kind;
 use std::fmt::Write;
 
@@ -46,18 +59,137 @@ use std::fmt::Write;
 ///
 /// Panics, naming the construct, on a unit the model does not cover.
 pub fn lean(unit: &Lowered) -> String {
+    // What must be refused before the netlist's own passes see the unit:
+    // a loop of wires sends their widths round for ever.
+    if let Some(w) = unsupported_raw(unit) {
+        panic!(
+            "lean: unit `{}` has {w}, which the Lean model does not cover",
+            unit.name
+        );
+    }
     let l = unit.escaped();
     let (procs, wires, temps) = l.hoisted();
-    // Every computed value with the width it is declared at: the wires
-    // at their expressions' widths, the hoisted temporaries at theirs.
-    let mut comb: Vec<(String, usize, Expr)> = wires
+    // A temporary the netlist hoists, a slice or a bit of a computed
+    // value or a signed product, has no test here: refused.
+    if let Some((t, _, _)) = temps.first() {
+        panic!(
+            "lean: unit `{}` has a value the netlist hoists into a \
+             temporary, `{t}`, which the Lean model does not cover",
+            l.name
+        );
+    }
+    // Every computed value with the width it is declared at.
+    let comb: Vec<(String, usize, Expr)> = wires
         .iter()
         .map(|(n, e)| (n.clone(), l.ewidth(e), e.clone()))
         .collect();
-    comb.extend(temps.iter().cloned());
     refuse_unsupported(&l, &procs, &comb);
     let m = Model { l: &l };
     m.print(&procs[0], &comb)
+}
+
+/// What the unit as `#[lower]` gave it has that the model does not
+/// cover, found before the netlist's passes run, or `None`.
+fn unsupported_raw(l: &Lowered) -> Option<String> {
+    if l.foreign.is_some() {
+        return Some("a foreign module".to_string());
+    }
+    if !l.instances.is_empty()
+        || !l.nets.is_empty()
+        || !l.unregistered.is_empty()
+    {
+        return Some("children".to_string());
+    }
+    if !l.groups.is_empty() {
+        return Some("a port group".to_string());
+    }
+    if l.procs.len() != 1 {
+        return Some("not exactly one process".to_string());
+    }
+    // Before the netlist's passes, which make an if with no condition
+    // its else.
+    if l.procs[0].body.iter().any(empty_if) {
+        return Some("an if with no condition".to_string());
+    }
+    let ns = camel(&l.name);
+    if !plain(&ns) || SHADOWED.contains(&ns.as_str()) {
+        return Some(format!("a name that gives the namespace `{ns}`"));
+    }
+    let wires: Vec<(String, usize, Expr)> = l
+        .wires
+        .iter()
+        .map(|(n, e)| (n.clone(), 0, e.clone()))
+        .collect();
+    if let Some(why) = bad_reset(l, &wires) {
+        return Some(why);
+    }
+    // A loop of wires, by name.
+    let mut done: Vec<&str> = Vec::new();
+    while done.len() < l.wires.len() {
+        let before = done.len();
+        for (n, e) in &l.wires {
+            if done.contains(&n.as_str()) {
+                continue;
+            }
+            let mut names = Vec::new();
+            e.names_into(&mut names);
+            if names.iter().all(|m| {
+                !l.wires.iter().any(|(w, _)| w == m)
+                    || done.contains(&m.as_str())
+            }) {
+                done.push(n);
+            }
+        }
+        if done.len() == before {
+            return Some("wires that form a loop".to_string());
+        }
+    }
+    let all: Vec<&Expr> = l
+        .wires
+        .iter()
+        .map(|(_, e)| e)
+        .chain(exprs(&l.procs[0].body))
+        .collect();
+    all.iter().find_map(|e| shape(l, e))
+}
+
+/// What `e` holds that has no test: a cast, a signed product, or a
+/// slice, a bit or an extension of a computed value.
+fn shape(l: &Lowered, e: &Expr) -> Option<String> {
+    let named = |x: &Expr| matches!(x, Expr::Name(_));
+    match e {
+        Expr::Cast(..) => Some("a cast".to_string()),
+        Expr::Bin("*", a, b)
+            if matches!(**a, Expr::Sext(..))
+                || matches!(**b, Expr::Sext(..)) =>
+        {
+            Some("a signed product".to_string())
+        }
+        Expr::Slice(a, ..) | Expr::Sext(a, _) | Expr::Zext(a, _)
+            if !named(a) =>
+        {
+            Some("a slice or an extension of a computed value".to_string())
+        }
+        // A computed value's bit only as the writer's bit of a one-bit
+        // value at a number.
+        Expr::Index(a, i)
+            if !named(a)
+                && (!matches!(**i, Expr::Num(_)) || l.ewidth(a) != 1) =>
+        {
+            Some("a bit of a computed value".to_string())
+        }
+        Expr::Name(_) | Expr::Num(_) | Expr::Bits(..) => None,
+        Expr::Bin(_, a, b) | Expr::Cat(a, b) | Expr::Index(a, b) => {
+            shape(l, a).or_else(|| shape(l, b))
+        }
+        Expr::Cond(c, a, b) => {
+            shape(l, c).or_else(|| shape(l, a)).or_else(|| shape(l, b))
+        }
+        Expr::Not(a)
+        | Expr::Slice(a, ..)
+        | Expr::Sext(a, _)
+        | Expr::Zext(a, _) => shape(l, a),
+    }
 }
 
 /// What a unit the model does not cover has, or `None`.
@@ -112,10 +244,19 @@ fn unsupported(
         )
     } else if let Some(n) = twice_out(l, &procs[0].body) {
         format!("an output `{n}` driven more than once")
-    } else if let Some((t, _, _)) =
-        comb.iter().find(|(t, _, _)| is_signed_mul(t))
+    } else if let Some(n) = undriven_out(l, &procs[0].body) {
+        format!("an output `{n}` that is never driven")
+    } else if procs[0].body.iter().any(empty_if) {
+        "an if with no condition".to_string()
+    } else if let Some(why) = bad_reset(l, comb) {
+        why
+    } else if comb
+        .iter()
+        .map(|(_, _, e)| e)
+        .chain(exprs(&procs[0].body))
+        .any(|e| num_in(e, false))
     {
-        format!("a signed product `{t}`")
+        "an unsized number in a concatenation or a bit select".to_string()
     } else {
         return None;
     };
@@ -134,10 +275,7 @@ fn refuse_unsupported(
         );
     }
     let ns = camel(&l.name);
-    if !plain(&ns)
-        || LEAN_WORDS.contains(&ns.as_str())
-        || SHADOWED.contains(&ns.as_str())
-    {
+    if !plain(&ns) || SHADOWED.contains(&ns.as_str()) {
         panic!(
             "lean: unit `{}` gives the namespace `{ns}`, which Lean cannot \
              take",
@@ -173,6 +311,89 @@ fn plain(s: &str) -> bool {
     !s.is_empty()
         && !s.starts_with(|c: char| c.is_ascii_digit())
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Why the unit's `rst` is not the one-bit input or the added reset
+/// the model knows, or `None`.
+fn bad_reset(l: &Lowered, comb: &[(String, usize, Expr)]) -> Option<String> {
+    let r = crate::comp::RESET_NAME;
+    if l.ports
+        .iter()
+        .any(|(n, k, w, _)| n == r && (*k != Kind::In || *w != 1))
+    {
+        return Some(format!("a port `{r}` that is not a one-bit input"));
+    }
+    if l.fields.iter().any(|(n, _, _, _)| *n == r)
+        || comb.iter().any(|(n, _, _)| n == r)
+    {
+        return Some(format!("a register or wire named `{r}`"));
+    }
+    None
+}
+
+/// Whether `s` holds an `if` with no condition, at any depth.
+fn empty_if(s: &Stmt) -> bool {
+    match s {
+        Stmt::If(arms, els) => {
+            arms.is_empty()
+                || arms.iter().any(|(_, ss)| ss.iter().any(empty_if))
+                || els.iter().any(empty_if)
+        }
+        _ => false,
+    }
+}
+
+/// Every expression a body reads: conditions, driven values and checks.
+fn exprs(body: &[Stmt]) -> Vec<&Expr> {
+    let mut out = Vec::new();
+    fn walk<'a>(s: &'a Stmt, out: &mut Vec<&'a Expr>) {
+        match s {
+            Stmt::Drive(_, e) | Stmt::Guard(e) | Stmt::Check(_, e, _) => {
+                out.push(e)
+            }
+            Stmt::When(c, a, b) => {
+                out.push(c);
+                out.extend(a.iter().chain(b).map(|(_, e)| e));
+            }
+            Stmt::Case(arms) => {
+                for (c, ds) in arms {
+                    out.push(c);
+                    out.extend(ds.iter().map(|(_, e)| e));
+                }
+            }
+            Stmt::If(arms, els) => {
+                for (c, ss) in arms {
+                    out.push(c);
+                    ss.iter().for_each(|s| walk(s, out));
+                }
+                els.iter().for_each(|s| walk(s, out));
+            }
+        }
+    }
+    body.iter().for_each(|s| walk(s, &mut out));
+    out
+}
+
+/// Whether `e` has a number inside a concatenation or the value a bit
+/// is selected from, at any depth (`inside`: below one already).
+fn num_in(e: &Expr, inside: bool) -> bool {
+    match e {
+        Expr::Num(_) => inside,
+        Expr::Name(_) | Expr::Bits(..) => false,
+        Expr::Cat(a, b) => num_in(a, true) || num_in(b, true),
+        Expr::Index(a, i) => {
+            num_in(a, true) || (!matches!(**i, Expr::Num(_)) && num_in(i, true))
+        }
+        Expr::Bin(_, a, b) => num_in(a, inside) || num_in(b, inside),
+        Expr::Cond(c, a, b) => {
+            num_in(c, inside) || num_in(a, inside) || num_in(b, inside)
+        }
+        Expr::Not(a)
+        | Expr::Slice(a, _, _)
+        | Expr::Sext(a, _)
+        | Expr::Zext(a, _)
+        | Expr::Cast(a, _) => num_in(a, inside),
+    }
 }
 
 fn has_guard(s: &Stmt) -> bool {
@@ -224,6 +445,15 @@ fn all_outs<'a>(l: &Lowered, body: &'a [Stmt]) -> Vec<(&'a str, bool)> {
         outs_driven(l, s, false, &mut out);
     }
     out
+}
+
+fn undriven_out<'a>(l: &'a Lowered, body: &[Stmt]) -> Option<&'a str> {
+    let outs = all_outs(l, body);
+    l.ports
+        .iter()
+        .filter(|(_, k, _, _)| *k == Kind::Out)
+        .map(|(n, _, _, _)| n.as_str())
+        .find(|n| !outs.iter().any(|(m, _)| m == n))
 }
 
 fn cond_out<'a>(l: &Lowered, body: &'a [Stmt]) -> Option<&'a str> {
@@ -407,24 +637,10 @@ impl Model<'_> {
                 format!("{k}#{w}")
             }
             Expr::Bits(bw, b) => ext(bits_lit(b, *bw), *bw, w),
-            Expr::Bin("<s", a, b) => {
-                let m = self.sw(a).max(self.sw(b));
-                let v = format!(
-                    "(BitVec.slt ({}.signExtend {m}) ({}.signExtend {m}))",
-                    atom(self.own(a)),
-                    atom(self.own(b))
-                );
-                ext(bit(v), 1, w)
-            }
-            Expr::Bin(">>>", a, b) => {
-                let s = self.sw(a);
-                let v = format!(
-                    "({}.sshiftRight {}.toNat)",
-                    atom(self.own(a)),
-                    atom(self.own(b))
-                );
-                ext(v, s, w)
-            }
+            // Only where `assign` takes them whole.
+            Expr::Bin("<s" | ">>>", ..) => self.refuse(
+                "a signed operator inside another expression or widened",
+            ),
             Expr::Bin(op, a, b) => {
                 let ws = l.ewidth(a).max(l.ewidth(b));
                 if ws == 0 {
@@ -497,6 +713,11 @@ impl Model<'_> {
             Expr::Index(a, i)
                 if l.ewidth(a) == 1 && matches!(**i, Expr::Num(_)) =>
             {
+                if self.sw(a) != 1 {
+                    self.refuse(
+                        "a bit of a value the netlist and Verilog size apart",
+                    );
+                }
                 if matches!(**i, Expr::Num(0)) {
                     ext(self.own(a), 1, w)
                 } else {
@@ -550,6 +771,30 @@ impl Model<'_> {
     /// `e` assigned to something `w` bits wide: evaluated at the wider of
     /// the two, then cut to `w`.
     fn assign(&self, e: &Expr, w: usize) -> String {
+        // `<s` and `>>>` only as the whole of what is assigned, at their
+        // operands' own width, none of them a number: the one form the
+        // tests cover.
+        if let Expr::Bin(op @ ("<s" | ">>>"), a, b) = e {
+            let (wa, wb) = (self.sw(a), self.sw(b));
+            let num = |x: &Expr| matches!(x, Expr::Num(_));
+            let fits = if *op == "<s" {
+                w == 1 && wa == wb && self.l.ewidth(a) == wa
+            } else {
+                w == wa && self.l.ewidth(a) == wa
+            };
+            if !fits || num(a) || num(b) {
+                self.refuse(&format!(
+                    "`{op}` beside a number, between two widths or \
+                         assigned to another width"
+                ));
+            }
+            let (x, y) = (atom(self.own(a)), atom(self.own(b)));
+            return if *op == "<s" {
+                bit(format!("(BitVec.slt {x} {y})"))
+            } else {
+                format!("({x}.sshiftRight {y}.toNat)")
+            };
+        }
         let cw = w.max(self.sw(e));
         let v = self.at(e, cw);
         if cw > w {
@@ -583,7 +828,7 @@ impl Model<'_> {
             "-- Generated by txhdl::netlist::lean from unit `{}`.",
             l.name
         );
-        let _ = writeln!(o, "namespace {ns}\n");
+        let _ = writeln!(o, "namespace {}\n", id(&ns));
         let added_rst: &[(&str, &str)] =
             if declared { &[] } else { &[(reset, "Bool")] };
         structure(&mut o, "State", &regs, &[]);
@@ -657,7 +902,7 @@ impl Model<'_> {
         }
         let _ = writeln!(o, "  if {in_reset} then");
         if !declared {
-            let _ = writeln!(o, "    n' := {ns}.init");
+            let _ = writeln!(o, "    n' := {}.init", id(&ns));
         }
         let _ = writeln!(
             o,
@@ -676,7 +921,7 @@ impl Model<'_> {
              | s, i :: is => (step s i).out :: run (step s i).state \
              is\n"
         );
-        let _ = writeln!(o, "end {ns}");
+        let _ = writeln!(o, "end {}", id(&ns));
         o
     }
 
@@ -826,89 +1071,6 @@ fn lean_str(s: &str) -> String {
     out
 }
 
-/// The words Lean keeps for itself, which a unit's name, raw
-/// identifiers included, can be: quoted where they are written.
-const LEAN_WORDS: &[&str] = &[
-    "abbrev",
-    "at",
-    "attribute",
-    "axiom",
-    "break",
-    "builtin_initialize",
-    "by",
-    "calc",
-    "catch",
-    "class",
-    "continue",
-    "decreasing_by",
-    "def",
-    "deriving",
-    "do",
-    "elab",
-    "else",
-    "end",
-    "example",
-    "export",
-    "extends",
-    "finally",
-    "for",
-    "from",
-    "fun",
-    "have",
-    "if",
-    "import",
-    "in",
-    "include",
-    "inductive",
-    "infix",
-    "infixl",
-    "infixr",
-    "initialize",
-    "instance",
-    "let",
-    "local",
-    "macro",
-    "macro_rules",
-    "match",
-    "mut",
-    "mutual",
-    "namespace",
-    "nofun",
-    "nomatch",
-    "noncomputable",
-    "notation",
-    "omit",
-    "opaque",
-    "open",
-    "partial",
-    "postfix",
-    "prefix",
-    "private",
-    "protected",
-    "rec",
-    "return",
-    "section",
-    "set_option",
-    "show",
-    "sorry",
-    "structure",
-    "suffices",
-    "syntax",
-    "termination_by",
-    "then",
-    "theorem",
-    "try",
-    "unless",
-    "universe",
-    "unsafe",
-    "variable",
-    "where",
-    "with",
-    "Prop",
-    "Sort",
-    "Type",
-];
-
 /// The names the model itself reads inside `step`, which a unit's name
 /// would hide: refused rather than quoted.
 const SHADOWED: &[&str] = &[
@@ -916,14 +1078,12 @@ const SHADOWED: &[&str] = &[
     "String", "decide", "false", "pure", "true",
 ];
 
-/// A name of the unit as a Lean identifier: as it is, or between Lean's
-/// guillemets where Lean keeps the word.
+/// A name of the unit as a Lean identifier: always between Lean's
+/// guillemets, so that no word Lean keeps for itself can be one. A name
+/// is only ever ASCII letters, digits and `_` (`plain`), which the
+/// guillemets hold.
 fn id(n: &str) -> String {
-    if LEAN_WORDS.contains(&n) {
-        format!("\u{ab}{n}\u{bb}")
-    } else {
-        n.to_string()
-    }
+    format!("\u{ab}{n}\u{bb}")
 }
 
 fn camel(s: &str) -> String {
