@@ -37,8 +37,18 @@ rust_test(
 # and `regmap.rs`'s tests of a register map.
 rust_test(
     name = "netlist_test",
+    # The Lean models the tests of netlist::lean are held to (issue 2105).
+    compile_data = [":lean_models"],
     crate = ":txhdl",
     edition = "2021",
+)
+
+# The Lean models the tests hold the generator to, each checked by hand
+# with Lean until the build has a Lean of its own (issue 2105).
+filegroup(
+    name = "lean_models",
+    # do not sort
+    srcs = glob(["lean/*.lean"]),
 )
 
 rust_library(
@@ -52,6 +62,7 @@ rust_library(
         "src/map.rs",
         "src/netlist.rs",
         "src/netlist/lean.rs",
+        "src/netlist/lean/tests.rs",
         "src/reserved.rs",
         "src/pipeline.rs",
         "src/regmap.rs",
