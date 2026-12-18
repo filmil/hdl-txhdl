@@ -65,6 +65,12 @@ impl Unit for Digit {
 // end{unit}
 
 fn main() {
+    // With --lean, the digit as a Lean 4 model instead (issue 2105).
+    if std::env::args().any(|a| a == "--lean") {
+        let net = Digit::lowered("digit");
+        print!("{}", txhdl::netlist::lean::lean(&net));
+        return;
+    }
     let (step_out, step) = signal::<U<2>, DefaultClock>();
     let (value_out, value) = signal::<U<4>, DefaultClock>();
     let (wrap_out, wrap) = signal::<Bit, DefaultClock>();
