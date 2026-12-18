@@ -1,0 +1,1309 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A Lean 4 model of a lowered unit (issue 2105).
+//!
+//! The model is a Mealy machine over `BitVec`: `State` holds the
+//! registers, `Inputs` the input ports and the reset, `Outputs` the
+//! output ports, and `step` is one rising edge. It is printed from what
+//! the Verilog writer prints: the same escaped and hoisted [`Lowered`],
+//! and every expression with the value Verilog gives it. So a proof
+//! about the model is a proof about the Verilog, as far as these rules
+//! go:
+//!
+//! - An operator of `+ - * / % & | ^ ~`, the left operand of `<<` and
+//!   `>>`, and a choice's branches take the width of their context, the
+//!   widest of the operands and what the result is assigned to; a
+//!   comparison, `&&`, `||`, `!`, a concatenation, a slice, a bit and a
+//!   shift's amount are evaluated at their own widths. Every value is
+//!   unsigned.
+//! - `<s` and `>>>`, which the writer marks `$signed`, are admitted only
+//!   in the forms the gate's table lists.
+//! - A number is below 2^31: beside a value of known width it is written
+//!   at that width, or wider when it needs more bits, as the writer's
+//!   `vnum` does; elsewhere it is Verilog's unsized decimal, 32 bits wide
+//!   and signed, so a number of 2^31 or more is refused.
+//! - A condition, of an `if`, a choice, `&&`, `||` or a check, holds when
+//!   it is not nought.
+//! - An assignment cuts its value to the width of what it drives.
+//!
+//! Where the two still differ, the model is total and the Verilog is
+//! not: a division or remainder by nought is `x` in Verilog and a number
+//! in `BitVec`.
+//!
+//! Nothing here is checked by Lean yet, but the model of `ex_formal`'s
+//! digit as first printed, which was checked once by hand. The tests hold
+//! the generator to its own earlier output; a Lean the build fetches is
+//! a later step of issue 2105.
+//!
+//! The reset follows the netlist. Where the netlist adds the reset port,
+//! `Inputs.rst` is a `Bool`, and a reset puts every register back to the
+//! value it started at. Where the unit declares `rst` itself, it is an
+//! input like any other and the unit's own body answers it. Either way
+//! a check, an assumption or a cover point counts only out of reset, as
+//! the Verilog's `if (!rst)` gate has it.
+//!
+//! What the model admits is the closed table of one function, `gate`,
+//! which runs on the unit as the printer sees it and refuses, naming its
+//! kind, the first node in no row. Every row has a model under
+//! `lib/lean/`. A unit's every name is written between Lean's
+//! guillemets; the model's own names end in a prime.
+use super::{Checked, Expr, Lowered, Process, Stmt, Target};
+use crate::comp::trace::Kind;
+use std::fmt::Write;
+
+/// The Lean text of `l`, in a namespace named after the unit.
+///
+/// Panics, naming what it found, on a unit the gate does not admit.
+pub fn lean(unit: &Lowered) -> String {
+    let (l, procs, wires) = match admitted(unit) {
+        Ok((l, procs, wires, _)) => (l, procs, wires),
+        Err(why) => panic!(
+            "lean: unit `{}` has {why}, which the Lean model does not cover",
+            unit.name
+        ),
+    };
+    let comb: Vec<(String, usize, Expr)> = wires
+        .iter()
+        .map(|(n, e)| (n.clone(), l.ewidth(e), e.clone()))
+        .collect();
+    let m = Model { l: &l };
+    m.print(&procs[0], &comb)
+}
+
+/// The unit as the printer sees it, escaped and through the netlist's
+/// passes, with the rows of the gate it uses; or why the gate refuses
+/// it.
+#[allow(clippy::type_complexity)]
+pub(super) fn admitted(
+    unit: &Lowered,
+) -> Result<
+    (
+        Lowered,
+        Vec<Process>,
+        Vec<(String, Expr)>,
+        Vec<&'static str>,
+    ),
+    String,
+> {
+    // A loop of wires sends the netlist's own width of a wire round for
+    // ever, so it is found by name before the passes run.
+    if wire_loop(&unit.wires) {
+        return Err("wires that form a loop".to_string());
+    }
+    if unit.foreign.is_some() {
+        return Err("a foreign module".to_string());
+    }
+    // Before the netlist's passes too, which rename some names and keep
+    // `rst` to themselves.
+    if !plain(&unit.name) {
+        return Err(format!("a unit or clock name `{}`", unit.name));
+    }
+    let r = crate::comp::RESET_NAME;
+    if unit
+        .ports
+        .iter()
+        .any(|(n, k, w, _)| n == r && (*k != Kind::In || *w != 1))
+    {
+        return Err(format!("a port `{r}` that is not a one-bit input"));
+    }
+    // A name of underscores alone, before escaping can rename it: no
+    // test shows that Lean takes one, even between guillemets.
+    let names = unit.ports.iter().map(|(n, ..)| n.as_str());
+    let names = names.chain(unit.fields.iter().map(|(n, ..)| *n));
+    if let Some(n) = names
+        .chain(unit.wires.iter().map(|(n, _)| n.as_str()))
+        .find(|n| !n.is_empty() && n.chars().all(|c| c == '_'))
+    {
+        return Err(format!("a name `{n}` the Lean model cannot bind"));
+    }
+    let l = unit.escaped();
+    // And again after it, since escaping renames, before the hoisting
+    // pass works out widths.
+    if wire_loop(&l.wires) {
+        return Err("wires that form a loop".to_string());
+    }
+    let (procs, wires, temps) = l.hoisted();
+    let rows = gate(&l, &procs, &wires, temps.len())?;
+    Ok((l, procs, wires, rows))
+}
+
+/// Whether the wires, by name, form a loop.
+fn wire_loop(wires: &[(String, Expr)]) -> bool {
+    let mut done: Vec<&str> = Vec::new();
+    while done.len() < wires.len() {
+        let before = done.len();
+        for (n, e) in wires {
+            if done.contains(&n.as_str()) {
+                continue;
+            }
+            let mut names = Vec::new();
+            e.names_into(&mut names);
+            if names.iter().all(|m| {
+                !wires.iter().any(|(w, _)| w == m) || done.contains(&m.as_str())
+            }) {
+                done.push(n);
+            }
+        }
+        if done.len() == before {
+            return true;
+        }
+    }
+    false
+}
+
+/// The one gate: what the model admits, as a closed table, on the unit
+/// exactly as the printer sees it. It returns the rows a unit uses, and
+/// refuses with the kind of the first node that is in no row.
+///
+/// The unit: one process on one rising edge, no children, no foreign
+/// module, no port group, no temporary of the netlist's passes, fields
+/// that are registers only, ports `In` and `Out` on the process's clock,
+/// every name `plain`, no name bound twice or hiding one the model
+/// reads, every width at least one, at least one register or output,
+/// and `rst`, if declared, a one-bit input.
+///
+/// The statements, at the top of the body:
+/// - `drive`: a register or an output takes a value; an output exactly
+///   once, at the top, and every output so.
+/// - `when`: a condition, then at least one register drive, else any.
+/// - `case`: at least one arm, each a condition and at least one
+///   register drive.
+/// - `if`: exactly one arm, whose condition and body, and an else, may
+///   hold register drives, checks and `if`s.
+/// - `check`: an assertion, an assumption or a cover point on a
+///   condition.
+///
+/// A condition is a name, a comparison, `&&` or `||` of names, or `!` of
+/// a comparison. A value, what is driven or what a wire is, is one of:
+/// - `name` of a register, an input or a wire; `bits`, a sized literal
+///   of 0s and 1s at its width; `num`, a number below 2^31;
+/// - `arith` (`+ - * / %`) and `bitwise` (`& | ^`) of two operands, each
+///   a name, a number or an extension of a name, not both numbers;
+/// - `compare` of a name and a name or a number;
+/// - `logic`, `&&` or `||` of two names;
+/// - `not_bool`, `!` of a comparison; `not_bits`, `~` of a name;
+/// - `shift`, `<<` or `>>` of a name by a name or a number;
+/// - `slt` and `sshr`, `<s` of two names of one width driven into one
+///   bit, and `>>>` of a name by a name driven at the name's width,
+///   each only as the whole of what is driven;
+/// - `cond`, a choice on a name or a comparison between two of: a name,
+///   a number, an `arith`;
+/// - `index_const`, a bit of a name below its width at a number;
+///   `index_var`, at a name; `index_bit0`, bit nought of `&`, `|` or `^`
+///   of two one-bit names;
+/// - `slice` of a name, inside its width;
+/// - `cat` of two names;
+/// - `sext` and `zext` of a name to a wider width.
+#[allow(clippy::too_many_lines)]
+fn gate(
+    l: &Lowered,
+    procs: &[Process],
+    wires: &[(String, Expr)],
+    temps: usize,
+) -> Result<Vec<&'static str>, String> {
+    let fail =
+        |s: &str| -> Result<Vec<&'static str>, String> { Err(s.to_string()) };
+    if !l.instances.is_empty()
+        || !l.nets.is_empty()
+        || !l.unregistered.is_empty()
+    {
+        return fail("children");
+    }
+    if !l.groups.is_empty() {
+        return fail("a port group");
+    }
+    if procs.len() != 1 {
+        return fail("not exactly one process");
+    }
+    if procs[0].falling {
+        return fail("a falling edge");
+    }
+    if temps > 0 {
+        return fail("a value the netlist hoists into a temporary");
+    }
+    if !l.async_regs.is_empty() || !l.arrays.is_empty() {
+        return fail("a synchroniser's registers or an array of registers");
+    }
+    if !l.aliases.is_empty() || !l.axi_ports.is_empty() {
+        return fail("a port traced or written under another name");
+    }
+    let clock = procs[0].clock;
+    if !plain(clock) || !plain(&l.name) {
+        return Err(format!("a unit or clock name `{}`/`{clock}`", l.name));
+    }
+    let ns = camel(&l.name);
+    if !plain(&ns) || SHADOWED.contains(&ns.as_str()) {
+        return Err(format!("a name that gives the namespace `{ns}`"));
+    }
+    let mut g = Gate {
+        l,
+        rows: Vec::new(),
+        outs_driven: Vec::new(),
+    };
+    let r = crate::comp::RESET_NAME;
+    let mut names: Vec<&str> = Vec::new();
+    for (n, k, w, _) in &l.fields {
+        if *k != Some(Kind::Reg) {
+            return Err(format!("a field `{n}` that is not a register"));
+        }
+        if *w == 0 || *n == r {
+            return Err(format!("a register `{n}` of no width or named `{r}`"));
+        }
+        // The start is printed as a literal of its bits, so it must be
+        // bits, and no more of them than the register holds.
+        let s = l.reg_init(n);
+        if s.len() > *w || s.chars().any(|c| c != '0' && c != '1') {
+            return Err(format!("a register `{n}` that starts at `{s}`"));
+        }
+        names.push(n);
+    }
+    for (n, k, w, c) in &l.ports {
+        if !matches!(k, Kind::In | Kind::Out) {
+            return Err(format!("a channel or pad port `{n}`"));
+        }
+        if *c != clock {
+            return Err(format!("a port `{n}` on another clock, `{c}`"));
+        }
+        if *w == 0 || (n == r && (*k != Kind::In || *w != 1)) {
+            return Err(format!(
+                "a port `{n}` of no width, or a `{r}` that is not a one-bit \
+                 input"
+            ));
+        }
+        names.push(n);
+    }
+    for (n, _) in wires {
+        if n == r {
+            return Err(format!("a wire named `{r}`"));
+        }
+        names.push(n);
+    }
+    for (k, n) in names.iter().enumerate() {
+        if !plain(n) || SHADOWED.contains(n) || **n == *ns {
+            return Err(format!("a name `{n}` the Lean model cannot bind"));
+        }
+        if names[..k].contains(n) {
+            return Err(format!("the name `{n}` twice"));
+        }
+    }
+    let outs: Vec<&str> = l
+        .ports
+        .iter()
+        .filter(|(_, k, _, _)| *k == Kind::Out)
+        .map(|(n, _, _, _)| n.as_str())
+        .collect();
+    if l.fields.is_empty() && outs.is_empty() {
+        return fail("no register and no output");
+    }
+    if wire_loop(wires) {
+        return fail("wires that form a loop");
+    }
+    for (n, e) in wires {
+        // A wire takes its width from its value, so a value with no width
+        // of its own, a bare number or a choice of two, leaves it none.
+        if l.ewidth(e) == 0 {
+            return Err(format!("a wire `{n}` of no width"));
+        }
+        g.value(e, l.ewidth(e), false)
+            .map_err(|w| format!("{w}, in the wire `{n}`"))?;
+    }
+    for s in &procs[0].body {
+        g.stmt(s, true)?;
+    }
+    if let Some(o) = outs.iter().find(|o| !g.outs_driven.contains(o)) {
+        return Err(format!("an output `{o}` that is never driven"));
+    }
+    let mut rows = g.rows;
+    rows.sort_unstable();
+    rows.dedup();
+    Ok(rows)
+}
+
+/// The gate's walk of a unit's statements and values.
+struct Gate<'a> {
+    l: &'a Lowered,
+    rows: Vec<&'static str>,
+    outs_driven: Vec<&'a str>,
+}
+
+impl<'a> Gate<'a> {
+    fn row(&mut self, r: &'static str) -> Result<(), String> {
+        self.rows.push(r);
+        Ok(())
+    }
+
+    fn is_reg(&self, n: &str) -> bool {
+        self.l.fields.iter().any(|(f, _, _, _)| *f == n)
+    }
+
+    fn is_out(&self, n: &str) -> bool {
+        self.l
+            .ports
+            .iter()
+            .any(|(p, k, _, _)| p == n && *k == Kind::Out)
+    }
+
+    /// A name the model binds: a register, an input or a wire.
+    fn bound(&self, n: &str) -> bool {
+        self.is_reg(n)
+            || self.l.wires.iter().any(|(w, _)| w == n)
+            || self
+                .l
+                .ports
+                .iter()
+                .any(|(p, k, _, _)| p == n && *k == Kind::In)
+    }
+
+    fn width(&self, n: &str) -> usize {
+        self.l.width(n)
+    }
+
+    fn stmt(&mut self, s: &'a Stmt, top: bool) -> Result<(), String> {
+        match s {
+            Stmt::Drive(Target::Name(t), e) if self.is_reg(t) => {
+                self.value(e, self.width(t), true)?;
+                self.row("drive")
+            }
+            Stmt::Drive(Target::Name(t), e) if top && self.is_out(t) => {
+                if self.outs_driven.contains(&t.as_str()) {
+                    return Err(format!(
+                        "an output `{t}` driven more than once"
+                    ));
+                }
+                self.outs_driven.push(t);
+                self.value(e, self.width(t), true)?;
+                self.row("drive")
+            }
+            Stmt::When(c, a, b) if top && !a.is_empty() => {
+                self.cond(c)?;
+                for (t, e) in a.iter().chain(b) {
+                    self.reg_drive(t, e)?;
+                }
+                self.row("when")
+            }
+            Stmt::Case(arms) if top && !arms.is_empty() => {
+                for (c, ds) in arms {
+                    if ds.is_empty() {
+                        return Err("a case arm that drives nothing".into());
+                    }
+                    self.cond(c)?;
+                    for (t, e) in ds {
+                        self.reg_drive(t, e)?;
+                    }
+                }
+                self.row("case")
+            }
+            Stmt::If(arms, els) if arms.len() == 1 => {
+                self.cond(&arms[0].0)?;
+                for s in arms[0].1.iter().chain(els) {
+                    self.stmt(s, false)?;
+                }
+                self.row("if")
+            }
+            Stmt::Check(_, c, _) => {
+                self.cond(c)?;
+                self.row("check")
+            }
+            Stmt::Drive(..) => Err(
+                "a drive of a memory, of an output under a condition, or of \
+                 a name that is neither a register nor an output"
+                    .into(),
+            ),
+            Stmt::When(..) => Err("a when! under a condition or empty".into()),
+            Stmt::Case(..) => Err("a case! under a condition or empty".into()),
+            Stmt::If(..) => {
+                Err("an if with no condition, or with an else if".into())
+            }
+            Stmt::Guard(_) => Err("a guard (several waits)".into()),
+        }
+    }
+
+    fn reg_drive(&mut self, t: &Target, e: &Expr) -> Result<(), String> {
+        match t {
+            Target::Name(n) if self.is_reg(n) => {
+                self.value(e, self.width(n), true)
+            }
+            _ => {
+                Err("a drive under a condition of what is not a register"
+                    .into())
+            }
+        }
+    }
+
+    fn name(&mut self, n: &str) -> Result<(), String> {
+        if self.bound(n) {
+            self.row("name")
+        } else {
+            Err(format!(
+                "a read of `{n}`, which is no register, input or wire"
+            ))
+        }
+    }
+
+    fn named(&mut self, e: &Expr) -> Result<(), String> {
+        match e {
+            Expr::Name(n) => self.name(n),
+            _ => Err(format!("{} where a name is required", kind(e))),
+        }
+    }
+
+    fn compare_op(op: &str) -> bool {
+        matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=")
+    }
+
+    /// A comparison of a name and a name or a number.
+    fn compare(&mut self, a: &Expr, b: &Expr) -> Result<(), String> {
+        self.named(a)?;
+        match b {
+            Expr::Num(k) => self.num(*k),
+            b => self.named(b),
+        }?;
+        self.row("compare")
+    }
+
+    fn num(&mut self, k: u128) -> Result<(), String> {
+        if k < 1 << 31 {
+            self.row("num")
+        } else {
+            Err(format!("the number {k}, beyond 31 bits"))
+        }
+    }
+
+    /// A condition: a name, a comparison, `&&` or `||` of names, or `!`
+    /// of a comparison.
+    fn cond(&mut self, c: &Expr) -> Result<(), String> {
+        match c {
+            Expr::Name(n) => self.name(n),
+            Expr::Bin(op, a, b) if Self::compare_op(op) => self.compare(a, b),
+            Expr::Bin("&&" | "||", a, b) => {
+                self.named(a)?;
+                self.named(b)?;
+                self.row("logic")
+            }
+            Expr::Not(a) => match &**a {
+                Expr::Bin(op, x, y) if Self::compare_op(op) => {
+                    self.compare(x, y)?;
+                    self.row("not_bool")
+                }
+                _ => Err(format!("`!` of {}", kind(a))),
+            },
+            c => Err(format!("{} as a condition", kind(c))),
+        }
+    }
+
+    /// An operand of `arith` or `bitwise`: a name, a number, or an
+    /// extension of a name.
+    fn operand(&mut self, x: &Expr) -> Result<(), String> {
+        match x {
+            Expr::Name(n) => self.name(n),
+            Expr::Num(k) => self.num(*k),
+            Expr::Sext(..) | Expr::Zext(..) => self.value(x, 0, false),
+            x => Err(format!("{} as an operand of arithmetic", kind(x))),
+        }
+    }
+
+    /// A value: what a register or an output is driven with (`whole`),
+    /// or what a wire is. `w` is what it is assigned to.
+    fn value(&mut self, e: &Expr, w: usize, whole: bool) -> Result<(), String> {
+        let num = |x: &Expr| matches!(x, Expr::Num(_));
+        match e {
+            Expr::Name(n) => self.name(n),
+            Expr::Bits(bw, b) => {
+                if *bw == 0
+                    || b.len() != *bw
+                    || !b.chars().all(|c| c == '0' || c == '1')
+                {
+                    return Err(format!("a literal `{b}` of {bw} bits"));
+                }
+                self.row("bits")
+            }
+            Expr::Num(k) => self.num(*k),
+            Expr::Bin(
+                op @ ("+" | "-" | "*" | "/" | "%" | "&" | "|" | "^"),
+                a,
+                b,
+            ) if !(num(a) && num(b)) => {
+                self.operand(a)?;
+                self.operand(b)?;
+                self.row(if matches!(*op, "&" | "|" | "^") {
+                    "bitwise"
+                } else {
+                    "arith"
+                })
+            }
+            Expr::Bin(op, a, b) if Self::compare_op(op) => self.compare(a, b),
+            Expr::Bin("&&" | "||", a, b) => {
+                self.named(a)?;
+                self.named(b)?;
+                self.row("logic")
+            }
+            Expr::Bin("<<" | ">>", a, b) => {
+                self.named(a)?;
+                match &**b {
+                    Expr::Num(k) => self.num(*k),
+                    b => self.named(b),
+                }?;
+                self.row("shift")
+            }
+            Expr::Bin("<s", a, b)
+                if whole
+                    && w == 1
+                    && matches!((&**a, &**b), (Expr::Name(x), Expr::Name(y))
+                        if self.width(x) == self.width(y)) =>
+            {
+                self.named(a)?;
+                self.named(b)?;
+                self.row("slt")
+            }
+            Expr::Bin(">>>", a, b)
+                if whole
+                    && matches!(&**a, Expr::Name(x) if self.width(x) == w)
+                    && matches!(&**b, Expr::Name(_)) =>
+            {
+                self.named(a)?;
+                self.named(b)?;
+                self.row("sshr")
+            }
+            Expr::Not(a) => match &**a {
+                Expr::Bin(op, x, y) if Self::compare_op(op) => {
+                    self.compare(x, y)?;
+                    self.row("not_bool")
+                }
+                Expr::Name(n) => {
+                    self.name(n)?;
+                    self.row("not_bits")
+                }
+                a => Err(format!("`!` or `~` of {}", kind(a))),
+            },
+            Expr::Cond(c, a, b) => {
+                match &**c {
+                    Expr::Name(n) => self.name(n),
+                    Expr::Bin(op, x, y) if Self::compare_op(op) => {
+                        self.compare(x, y)
+                    }
+                    c => Err(format!("{} as a choice's condition", kind(c))),
+                }?;
+                for x in [a, b] {
+                    match &**x {
+                        Expr::Name(n) => self.name(n),
+                        Expr::Num(k) => self.num(*k),
+                        Expr::Bin("+" | "-" | "*" | "/" | "%", ..) => {
+                            self.value(x, w, false)
+                        }
+                        x => Err(format!("{} as a choice's branch", kind(x))),
+                    }?;
+                }
+                self.row("cond")
+            }
+            Expr::Index(a, i) => match (&**a, &**i) {
+                (Expr::Name(n), Expr::Num(k)) if *k < self.width(n) as u128 => {
+                    self.name(n)?;
+                    self.row("index_const")
+                }
+                (Expr::Name(n), Expr::Name(_)) => {
+                    self.name(n)?;
+                    self.named(i)?;
+                    self.row("index_var")
+                }
+                (Expr::Bin("&" | "|" | "^", x, y), Expr::Num(0))
+                    if matches!((&**x, &**y), (Expr::Name(p), Expr::Name(q))
+                        if self.width(p) == 1 && self.width(q) == 1) =>
+                {
+                    self.named(x)?;
+                    self.named(y)?;
+                    self.row("index_bit0")
+                }
+                _ => Err(format!(
+                    "a bit of {} at {}, or past the top",
+                    kind(a),
+                    kind(i)
+                )),
+            },
+            Expr::Slice(a, lo, len) => match &**a {
+                Expr::Name(n) if *len >= 1 && lo + len <= self.width(n) => {
+                    self.name(n)?;
+                    self.row("slice")
+                }
+                a => Err(format!("a slice of {}, or past the top", kind(a))),
+            },
+            Expr::Cat(a, b) => {
+                self.named(a)?;
+                self.named(b)?;
+                self.row("cat")
+            }
+            Expr::Sext(a, m) | Expr::Zext(a, m) => match &**a {
+                Expr::Name(n) if *m > self.width(n) => {
+                    self.name(n)?;
+                    self.row(if matches!(e, Expr::Sext(..)) {
+                        "sext"
+                    } else {
+                        "zext"
+                    })
+                }
+                a => Err(format!(
+                    "an extension of {} that does not widen it",
+                    kind(a)
+                )),
+            },
+            e => Err(format!("{} in a value", kind(e))),
+        }
+    }
+}
+
+/// What kind of node `e` is, for a message.
+fn kind(e: &Expr) -> String {
+    match e {
+        Expr::Name(n) => format!("the name `{n}`"),
+        Expr::Num(k) => format!("the number {k}"),
+        Expr::Bits(w, _) => format!("a literal of {w} bits"),
+        Expr::Bin(op, ..) => format!("`{op}`"),
+        Expr::Not(_) => "`!` or `~`".to_string(),
+        Expr::Cond(..) => "a choice".to_string(),
+        Expr::Index(..) => "a bit".to_string(),
+        Expr::Slice(..) => "a slice".to_string(),
+        Expr::Cat(..) => "a concatenation".to_string(),
+        Expr::Sext(..) => "a sign extension".to_string(),
+        Expr::Zext(..) => "a zero extension".to_string(),
+        Expr::Cast(..) => "a cast".to_string(),
+    }
+}
+
+/// Whether `s` is a name made of ASCII letters, digits and `_`, not
+/// starting with a digit.
+fn plain(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with(|c: char| c.is_ascii_digit())
+        && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && s.chars().any(|c| c.is_ascii_alphanumeric())
+}
+
+/// The width the writer's `vnum` gives `k` beside a value `w` wide.
+fn vnum_width(k: u128, w: usize) -> usize {
+    w.max(128 - k.leading_zeros() as usize).max(1)
+}
+
+/// `s`, `from` bits wide, zero-extended to `to`.
+fn ext(s: String, from: usize, to: usize) -> String {
+    assert!(
+        from <= to,
+        "lean: a value of {from} bits in a context of {to}"
+    );
+    if from == to {
+        s
+    } else {
+        format!("({}.setWidth {to})", atom(s))
+    }
+}
+
+/// `s` as the receiver of a method call: as it is when it is a name
+/// or a whole expression in parentheses, else in parentheses, so that a
+/// literal such as `2#8` is never read as `2#(8.toNat)`.
+fn atom(s: String) -> String {
+    let whole = s.starts_with('(') && s.ends_with(')') && {
+        let mut depth = 0i32;
+        let mut closed_early = false;
+        for (k, c) in s.char_indices() {
+            match c {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 && k + 1 < s.len() {
+                        closed_early = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        !closed_early
+    };
+    let name = s
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '\'')
+        || (s.starts_with('\u{ab}') && s.ends_with('\u{bb}'));
+    if whole || name {
+        s
+    } else {
+        format!("({s})")
+    }
+}
+
+/// A truth value as one bit.
+fn bit(b: String) -> String {
+    format!("(BitVec.ofBool {b})")
+}
+
+/// A Lean `BitVec` literal from bits, most significant first.
+fn bits_lit(bits: &str, w: usize) -> String {
+    if !bits.contains('1') {
+        format!("0#{w}")
+    } else {
+        format!("0b{bits}#{w}")
+    }
+}
+
+struct Model<'a> {
+    l: &'a Lowered,
+}
+
+impl Model<'_> {
+    fn name(&self) -> String {
+        self.l.name.clone()
+    }
+
+    /// A number the writer prints unsized: a 32-bit decimal.
+    fn unsized_num(&self, k: u128) {
+        assert!(
+            k < 1 << 31,
+            "lean: unit `{}` has the number {k} where the netlist writes it \
+             unsized, beyond what a 32-bit decimal holds",
+            self.name()
+        );
+    }
+
+    /// The width of an operand of a binary operator or a choice whose
+    /// other operand has `other`: a number takes the writer's width.
+    fn side_w(&self, x: &Expr, w: usize) -> usize {
+        match x {
+            Expr::Num(k) if w > 0 => vnum_width(*k, w),
+            x => self.sw(x),
+        }
+    }
+
+    /// The operand `x` of an operator whose operands' widths are `w`, at
+    /// the width `cw` of its context.
+    fn side(&self, x: &Expr, w: usize, cw: usize) -> String {
+        match x {
+            Expr::Num(k) if w > 0 => format!("{k}#{cw}"),
+            x => self.at(x, cw),
+        }
+    }
+
+    /// The width Verilog gives `e` as the writer prints it, by itself.
+    fn sw(&self, e: &Expr) -> usize {
+        let l = self.l;
+        match e {
+            Expr::Name(n) => l.width(n),
+            Expr::Num(_) => 32,
+            Expr::Bits(w, _) => *w,
+            Expr::Bin("<s", ..) => 1,
+            Expr::Bin(">>>", a, _) => self.sw(a),
+            Expr::Bin(
+                "==" | "!=" | "<" | ">" | "<=" | ">=" | "&&" | "||",
+                ..,
+            ) => 1,
+            Expr::Bin(op, a, b) => {
+                let w = l.ewidth(a).max(l.ewidth(b));
+                match *op {
+                    "<<" | ">>" => self.side_w(a, w),
+                    _ => self.side_w(a, w).max(self.side_w(b, w)),
+                }
+            }
+            Expr::Not(a) if a.is_bool() => 1,
+            Expr::Not(a) => self.sw(a),
+            Expr::Cond(_, a, b) => {
+                let w = l.ewidth(a).max(l.ewidth(b));
+                self.side_w(a, w).max(self.side_w(b, w))
+            }
+            Expr::Index(..) => 1,
+            Expr::Slice(_, _, len) => *len,
+            Expr::Cat(a, b) => self.sw(a) + self.sw(b),
+            Expr::Sext(a, m) | Expr::Zext(a, m) => match l.ewidth(a) {
+                n if n >= *m || n == 0 => self.sw(a),
+                _ => *m,
+            },
+            Expr::Cast(..) => self.refuse("a cast the netlist did not resolve"),
+        }
+    }
+
+    /// What the gate excludes: no unit it admits reaches here.
+    fn refuse(&self, what: &str) -> ! {
+        unreachable!("lean: the gate admits no {what} (unit `{}`)", self.name())
+    }
+
+    /// `e` evaluated by itself, at its own width.
+    fn own(&self, e: &Expr) -> String {
+        self.at(e, self.sw(e))
+    }
+
+    /// Whether `e`, by itself, is not nought: a Lean `Bool`.
+    fn truth(&self, e: &Expr) -> String {
+        format!("({} != 0#{})", self.own(e), self.sw(e))
+    }
+
+    /// The value Verilog gives `e` in a context `w` bits wide, which is
+    /// at least `sw(e)`.
+    fn at(&self, e: &Expr, w: usize) -> String {
+        let l = self.l;
+        match e {
+            Expr::Name(n) => ext(id(n), l.width(n), w),
+            Expr::Num(k) => {
+                self.unsized_num(*k);
+                format!("{k}#{w}")
+            }
+            Expr::Bits(bw, b) => ext(bits_lit(b, *bw), *bw, w),
+            // Only where `assign` takes them whole.
+            Expr::Bin("<s" | ">>>", ..) => self.refuse(
+                "a signed operator inside another expression or widened",
+            ),
+            Expr::Bin(op, a, b) => {
+                let ws = l.ewidth(a).max(l.ewidth(b));
+                if ws == 0 {
+                    self.refuse("an operator between two unsized numbers");
+                }
+                match *op {
+                    "==" | "!=" | "<" | ">" | "<=" | ">=" => {
+                        let m = self.side_w(a, ws).max(self.side_w(b, ws));
+                        let (x, y) = (self.side(a, ws, m), self.side(b, ws, m));
+                        let c = match *op {
+                            "==" => format!("({x} == {y})"),
+                            "!=" => format!("({x} != {y})"),
+                            "<" => format!("(BitVec.ult {x} {y})"),
+                            ">" => format!("(BitVec.ult {y} {x})"),
+                            "<=" => format!("(BitVec.ule {x} {y})"),
+                            _ => format!("(BitVec.ule {y} {x})"),
+                        };
+                        ext(bit(c), 1, w)
+                    }
+                    "&&" | "||" => {
+                        let t = |x: &Expr| {
+                            let xw = self.side_w(x, ws);
+                            format!("({} != 0#{xw})", self.side(x, ws, xw))
+                        };
+                        let c = if *op == "&&" { "&&" } else { "||" };
+                        ext(bit(format!("({} {c} {})", t(a), t(b))), 1, w)
+                    }
+                    "<<" | ">>" => {
+                        let bw = self.side_w(b, ws);
+                        let amount = self.side(b, ws, bw);
+                        let o = if *op == "<<" { "<<<" } else { ">>>" };
+                        let amount = atom(amount);
+                        format!("({} {o} {amount}.toNat)", self.side(a, ws, w))
+                    }
+                    "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" => {
+                        let (x, y) = (self.side(a, ws, w), self.side(b, ws, w));
+                        let o = match *op {
+                            "&" => "&&&",
+                            "|" => "|||",
+                            "^" => "^^^",
+                            o => o,
+                        };
+                        format!("({x} {o} {y})")
+                    }
+                    o => self.refuse(&format!("the operator `{o}`")),
+                }
+            }
+            Expr::Not(a) if a.is_bool() => {
+                ext(bit(format!("({} == 0#{})", self.own(a), self.sw(a))), 1, w)
+            }
+            Expr::Not(a) => format!("(~~~{})", self.at(a, w)),
+            Expr::Cond(c, a, b) => {
+                let ws = l.ewidth(a).max(l.ewidth(b));
+                let side = |x: &Expr| match x {
+                    Expr::Num(k) if ws == 0 => {
+                        self.unsized_num(*k);
+                        format!("{k}#{w}")
+                    }
+                    x => self.side(x, ws, w),
+                };
+                format!(
+                    "(if {} then {} else {})",
+                    self.truth(c),
+                    side(a),
+                    side(b)
+                )
+            }
+            // The writer's bit of a one-bit value is the value itself,
+            // or nought past it.
+            Expr::Index(a, i)
+                if l.ewidth(a) == 1 && matches!(**i, Expr::Num(_)) =>
+            {
+                if self.sw(a) != 1 {
+                    self.refuse(
+                        "a bit of a value the netlist and Verilog size apart",
+                    );
+                }
+                if matches!(**i, Expr::Num(0)) {
+                    ext(self.own(a), 1, w)
+                } else {
+                    format!("0#{w}")
+                }
+            }
+            Expr::Index(a, i) => {
+                let at = match &**i {
+                    Expr::Num(k) => k.to_string(),
+                    i => format!("{}.toNat", atom(self.own(i))),
+                };
+                let x = atom(self.own(a));
+                ext(bit(format!("({x}.getLsbD {at})")), 1, w)
+            }
+            Expr::Slice(a, lo, len) => ext(
+                format!("({}.extractLsb' {lo} {len})", atom(self.own(a))),
+                *len,
+                w,
+            ),
+            Expr::Cat(a, b) => {
+                if matches!(**a, Expr::Num(_)) || matches!(**b, Expr::Num(_)) {
+                    self.refuse("an unsized number in a concatenation");
+                }
+                ext(
+                    format!("({} ++ {})", self.own(a), self.own(b)),
+                    self.sw(e),
+                    w,
+                )
+            }
+            Expr::Sext(a, m) | Expr::Zext(a, m) => match l.ewidth(a) {
+                n if n >= *m || n == 0 => self.at(a, w),
+                n => {
+                    if self.sw(a) != n {
+                        self.refuse(
+                            "an extension of a value whose width the \
+                             netlist and Verilog see apart",
+                        );
+                    }
+                    let f = if matches!(e, Expr::Sext(..)) {
+                        "signExtend"
+                    } else {
+                        "setWidth"
+                    };
+                    ext(format!("({}.{f} {m})", atom(self.own(a))), *m, w)
+                }
+            },
+            Expr::Cast(..) => self.refuse("a cast the netlist did not resolve"),
+        }
+    }
+
+    /// `e` assigned to something `w` bits wide: evaluated at the wider of
+    /// the two, then cut to `w`.
+    fn assign(&self, e: &Expr, w: usize) -> String {
+        // `<s` and `>>>` only as the whole of what is assigned, at their
+        // operands' own width, none of them a number: the one form the
+        // tests cover.
+        if let Expr::Bin(op @ ("<s" | ">>>"), a, b) = e {
+            let (wa, wb) = (self.sw(a), self.sw(b));
+            let num = |x: &Expr| matches!(x, Expr::Num(_));
+            let fits = if *op == "<s" {
+                w == 1 && wa == wb && self.l.ewidth(a) == wa
+            } else {
+                w == wa && self.l.ewidth(a) == wa
+            };
+            if !fits || num(a) || num(b) {
+                self.refuse(&format!(
+                    "`{op}` beside a number, between two widths or \
+                         assigned to another width"
+                ));
+            }
+            let (x, y) = (atom(self.own(a)), atom(self.own(b)));
+            return if *op == "<s" {
+                bit(format!("(BitVec.slt {x} {y})"))
+            } else {
+                format!("({x}.sshiftRight {y}.toNat)")
+            };
+        }
+        let cw = w.max(self.sw(e));
+        let v = self.at(e, cw);
+        if cw > w {
+            format!("({}.setWidth {w})", atom(v))
+        } else {
+            v
+        }
+    }
+
+    fn print(&self, p: &Process, comb: &[(String, usize, Expr)]) -> String {
+        let l = self.l;
+        let mut o = String::new();
+        let ns = camel(&l.name);
+        let reset = crate::comp::RESET_NAME;
+        let declared = l
+            .ports
+            .iter()
+            .any(|(n, k, _, _)| n == reset && *k == Kind::In);
+        let regs: Vec<(&str, usize)> =
+            l.fields.iter().map(|(n, _, w, _)| (*n, *w)).collect();
+        let mut ins: Vec<(&str, usize)> = Vec::new();
+        let mut outs: Vec<(&str, usize)> = Vec::new();
+        for (n, k, w, _) in &l.ports {
+            match k {
+                Kind::In => ins.push((n.as_str(), *w)),
+                _ => outs.push((n.as_str(), *w)),
+            }
+        }
+        let _ = writeln!(
+            o,
+            "-- Generated by txhdl::netlist::lean from unit `{}`.",
+            l.name
+        );
+        let _ = writeln!(o, "namespace {}\n", id(&ns));
+        let added_rst: &[(&str, &str)] =
+            if declared { &[] } else { &[(reset, "Bool")] };
+        structure(&mut o, "State", &regs, &[]);
+        structure(&mut o, "Inputs", &ins, added_rst);
+        structure(&mut o, "Outputs", &outs, &[]);
+        let _ = writeln!(o, "/-- The registers before the first edge. -/");
+        let inits: Vec<String> = regs
+            .iter()
+            .map(|(n, w)| {
+                format!("{} := {}", id(n), bits_lit(l.reg_init(n), *w))
+            })
+            .collect();
+        let _ = writeln!(o, "def init : State := {{ {} }}\n", inits.join(", "));
+        let _ = writeln!(
+            o,
+            "/-- One edge: the state after it, the outputs before it, \
+             and\n    whether every check and every assumption held, and \
+             which cover\n    points were reached, out of reset. -/"
+        );
+        let _ = writeln!(
+            o,
+            "structure Result where\n  state : State\n  out : Outputs\n  \
+             asserts : Bool\n  assumes : Bool\n  covers : List String\n"
+        );
+        let _ = writeln!(o, "/-- One rising edge of `{}`. -/", p.clock);
+        let _ = writeln!(
+            o,
+            "def step (s' : State) (i' : Inputs) : Result := Id.run do"
+        );
+        for (n, _) in &regs {
+            let _ = writeln!(o, "  let {} := s'.{}", id(n), id(n));
+        }
+        for (n, _) in &ins {
+            let _ = writeln!(o, "  let {} := i'.{}", id(n), id(n));
+        }
+        let in_reset = if declared {
+            format!("{} != 0#1", id(reset))
+        } else {
+            format!("i'.{}", id(reset))
+        };
+        for (n, w, e) in ordered(l, comb) {
+            assert!(
+                *w > 0,
+                "lean: unit `{}` has a wire `{n}` of no width",
+                l.name
+            );
+            let _ = writeln!(
+                o,
+                "  let {} : BitVec {w} := {}",
+                id(n),
+                self.assign(e, *w)
+            );
+        }
+        let _ = writeln!(o, "  let mut n' := s'");
+        let defaults: Vec<String> = outs
+            .iter()
+            .map(|(n, w)| format!("{} := 0#{w}", id(n)))
+            .collect();
+        let _ = writeln!(
+            o,
+            "  let mut o' : Outputs := {{ {} }}",
+            defaults.join(", ")
+        );
+        let _ = writeln!(
+            o,
+            "  let mut asserts' := true\n  let mut assumes' := true"
+        );
+        let _ = writeln!(o, "  let mut covers' : List String := []");
+        for st in &p.body {
+            self.stmt(&mut o, st, "  ");
+        }
+        let _ = writeln!(o, "  if {in_reset} then");
+        if !declared {
+            let _ = writeln!(o, "    n' := {}.init", id(&ns));
+        }
+        let _ = writeln!(
+            o,
+            "    asserts' := true\n    assumes' := true\n    covers' := []"
+        );
+        let _ = writeln!(
+            o,
+            "  return {{ state := n', out := o', asserts := asserts', \
+             assumes := assumes', covers := covers' }}\n"
+        );
+        let _ = writeln!(o, "/-- The outputs of a run, edge by edge. -/");
+        let _ = writeln!(
+            o,
+            "def run : State -> List Inputs -> List Outputs\n  \
+             | _, [] => []\n  \
+             | s, i :: is => (step s i).out :: run (step s i).state \
+             is\n"
+        );
+        let _ = writeln!(o, "end {}", id(&ns));
+        o
+    }
+
+    fn drive(&self, o: &mut String, t: &Target, e: &Expr, ind: &str) {
+        match t {
+            Target::Name(n) => {
+                let v = self.assign(e, self.l.width(n));
+                let to = if self.l.is_reg(n) { "n'" } else { "o'" };
+                let name = id(n);
+                let _ =
+                    writeln!(o, "{ind}{to} := {{ {to} with {name} := {v} }}");
+            }
+            Target::Word(..) => self.refuse("a memory write"),
+        }
+    }
+
+    fn drives(&self, o: &mut String, ds: &[(Target, Expr)], ind: &str) {
+        for (t, e) in ds {
+            self.drive(o, t, e, ind);
+        }
+        if ds.is_empty() {
+            let _ = writeln!(o, "{ind}pure ()");
+        }
+    }
+
+    fn stmt(&self, o: &mut String, st: &Stmt, ind: &str) {
+        let inner = format!("{ind}  ");
+        match st {
+            Stmt::Drive(t, e) => self.drive(o, t, e, ind),
+            Stmt::When(c, a, b) => {
+                let _ = writeln!(o, "{ind}if {} then", self.truth(c));
+                self.drives(o, a, &inner);
+                if !b.is_empty() {
+                    let _ = writeln!(o, "{ind}else");
+                    self.drives(o, b, &inner);
+                }
+            }
+            Stmt::Case(arms) => {
+                for (k, (c, ds)) in arms.iter().enumerate() {
+                    let kw = if k == 0 { "if" } else { "else if" };
+                    let _ = writeln!(o, "{ind}{kw} {} then", self.truth(c));
+                    self.drives(o, ds, &inner);
+                }
+            }
+            Stmt::If(arms, els) => {
+                for (k, (c, ss)) in arms.iter().enumerate() {
+                    let kw = if k == 0 { "if" } else { "else if" };
+                    let _ = writeln!(o, "{ind}{kw} {} then", self.truth(c));
+                    for s in ss {
+                        self.stmt(o, s, &inner);
+                    }
+                    let _ = writeln!(o, "{inner}pure ()");
+                }
+                if !els.is_empty() {
+                    let _ = writeln!(o, "{ind}else");
+                    for s in els {
+                        self.stmt(o, s, &inner);
+                    }
+                    let _ = writeln!(o, "{inner}pure ()");
+                }
+            }
+            Stmt::Check(k, c, m) => {
+                let v = self.truth(c);
+                let m = m.replace('\n', " ");
+                let _ = match k {
+                    Checked::Assert => {
+                        writeln!(o, "{ind}asserts' := asserts' && {v} -- {m}")
+                    }
+                    Checked::Assume => {
+                        writeln!(o, "{ind}assumes' := assumes' && {v} -- {m}")
+                    }
+                    Checked::Cover => {
+                        writeln!(
+                            o,
+                            "{ind}if {v} then covers' := {} :: covers'",
+                            lean_str(&m)
+                        )
+                    }
+                };
+            }
+            Stmt::Guard(_) => self.refuse("a guard (several waits)"),
+        }
+    }
+}
+
+fn structure(
+    o: &mut String,
+    name: &str,
+    fs: &[(&str, usize)],
+    extra: &[(&str, &str)],
+) {
+    let _ = writeln!(o, "structure {name} where");
+    for (n, w) in fs {
+        let _ = writeln!(o, "  {} : BitVec {w}", id(n));
+    }
+    for (n, t) in extra {
+        let _ = writeln!(o, "  {} : {t}", id(n));
+    }
+    let _ = writeln!(o, "deriving Repr, DecidableEq\n");
+}
+
+/// The computed values in an order where each comes after those it
+/// reads.
+fn ordered<'a>(
+    l: &Lowered,
+    comb: &'a [(String, usize, Expr)],
+) -> Vec<&'a (String, usize, Expr)> {
+    let mut done: Vec<&String> = Vec::new();
+    let mut out = Vec::new();
+    while out.len() < comb.len() {
+        let before = out.len();
+        for c in comb {
+            let (n, _, e) = c;
+            if done.contains(&n) {
+                continue;
+            }
+            let mut names = Vec::new();
+            e.names_into(&mut names);
+            let ready = names.iter().all(|m| {
+                !comb.iter().any(|(w, _, _)| w == m) || done.contains(&m)
+            });
+            if ready {
+                done.push(n);
+                out.push(c);
+            }
+        }
+        assert!(
+            out.len() > before,
+            "lean: the wires of `{}` form a loop",
+            l.name
+        );
+    }
+    out
+}
+
+/// A Lean string literal.
+fn lean_str(s: &str) -> String {
+    let mut out = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// The names the model itself reads inside `step`, which a unit's name
+/// would hide: refused rather than quoted.
+const SHADOWED: &[&str] = &[
+    "BitVec", "Bool", "Id", "List", "Outputs", "Inputs", "State", "Result",
+    "String", "decide", "false", "pure", "true",
+];
+
+/// A name of the unit as a Lean identifier: always between Lean's
+/// guillemets, so that no word Lean keeps for itself can be one. A name
+/// is only ever ASCII letters, digits and `_` (`plain`), which the
+/// guillemets hold.
+fn id(n: &str) -> String {
+    format!("\u{ab}{n}\u{bb}")
+}
+
+fn camel(s: &str) -> String {
+    let mut out = String::new();
+    let mut up = true;
+    for c in s.chars() {
+        if c == '_' {
+            up = true;
+        } else if up {
+            out.extend(c.to_uppercase());
+            up = false;
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,94 @@
+% SPDX-License-Identifier: Apache-2.0
+\section{\code{txhdl::netlist::lean}}
+\label{sec:r-lean}
+
+A Lean~4 model of a lowered unit, so that a property of a design can
+be proved rather than tested (issue 2105). This module is experimental:
+it covers a small set of units, and nothing yet checks the model it
+prints against a run.
+
+\code{lean} prints a Mealy machine over \code{BitVec} from what the
+Verilog writer prints: the same escaped and hoisted \code{Lowered}.
+\code{State} holds the registers, \code{Inputs} the input ports and
+the reset, and \code{Outputs} the output ports. \code{init} is the
+registers before the first edge, and \code{step} is one rising edge:
+the state after it, the outputs before it, and whether every check and
+every assumption held and which cover points were reached. \code{run}
+gives the outputs of a list of inputs, edge by edge. The reset follows
+the netlist. Where the netlist adds the reset port, a reset puts every
+register back to its first value; where the unit declares \code{rst}
+itself, it is an input like any other. Either way a check counts only
+out of reset, as the Verilog's \code{if (!rst)} has it.
+
+Every expression has the value Verilog gives the text the writer
+prints, with Verilog's widths: an operator of
+\code{+ - * / \% \& | \^{} \~{}}, the left operand of a shift and a
+choice's branches take the width of their context, the widest of the
+operands and of what the result is assigned to; a comparison,
+\code{\&\&}, \code{||}, \code{!}, a concatenation, a slice, a bit and a
+shift's amount take their own. Every value is unsigned, but under the
+two operators the writer marks \code{\$signed}. A number is below
+$2^{31}$: beside a sized value it is written at that value's width, or
+wider when it needs more bits; elsewhere it is Verilog's unsized
+decimal, which is 32 bits wide and signed, so a number of $2^{31}$ or
+more is refused. A condition holds when it is not nought, and an
+assignment cuts its value to the width of what it drives. Where the
+two still differ, the model is total and the Verilog is not: a
+division or a remainder by nought is \code{x} in Verilog and a number
+in \code{BitVec}, and a bit selected by a name past the top is
+\code{x} in Verilog and nought in the model.
+
+What the model admits is one closed table, in one function, the gate,
+which runs on the unit as the printer sees it: escaped and through the
+netlist's passes. Anything not in the table is refused with the kind
+of the first node that is in no row. The unit has one process on one
+rising edge and no children, foreign module, port group or temporary
+of the passes; its fields are registers, its ports \code{In} and
+\code{Out} on the process's clock; every name is letters, digits and
+\code{\_}, with at least one letter or digit, bound once, and none hides a name the model reads; every
+width is at least one; it has a register or an output; and an
+\code{rst} it declares is a one-bit input. Its statements are a drive
+of a register, or of an output exactly once at the top; a
+\code{when!} and a \code{case!} at the top, of register drives; an
+\code{if} of exactly one arm, holding register drives, checks and
+\code{if}s; and a check. A condition is a name, a comparison,
+\code{\&\&} or \code{||} of names, or \code{!} of a comparison. A value
+is a name of a register, an input or a wire; a literal of 0s and 1s at
+its width; a number; arithmetic or a bitwise operator of names,
+numbers and extensions of names; a comparison of a name and a name or
+a number; \code{\&\&} or \code{||} of names; \code{!} of a comparison;
+\code{\~{}} of a name; a shift of a name by a name or a number;
+\code{<s} of two names of one width driven into one bit, and
+\code{>>>} of a name by a name driven at the name's width, each only as
+the whole of a drive; a choice on a name or a comparison between
+names, numbers and arithmetic; a bit of a name at a number below its
+width or at a name, and bit nought of a bitwise operator of two one-bit
+names; a slice of a name inside its width; a concatenation of two
+names; and an extension of a name to a wider width. Every name of the
+unit is written between Lean's guillemets, and the model's own names
+end in a prime.
+
+\code{ex\_formal} prints the model of its digit with \code{--lean}.
+\code{//lib/examples:ex\_formal\_lean\_test} holds it to
+\code{lib/lean/ex\_formal.lean}, and the tests of the module hold a
+small unit per construct to a model of its own in the same directory.
+Nothing there is checked by Lean yet, but the digit's model as first
+printed, which was checked once by hand: the tests hold the generator
+to its own earlier output, and a Lean the build fetches is a later
+step of issue 2105.
+
+What the table establishes is a shape: a unit it admits is built only
+of forms a golden shows. It does not establish that the printed model
+means what the Verilog means. Inside a row, for every combination of
+widths, that rests on the goldens, each of which is one combination,
+and on the exhaustive test, which shows only that every unit it
+admits prints. No model is checked by Lean in the build. The check of
+meaning is the replay of a unit's trace in Lean, a later step of
+issue 2105.
+
+The model is printed from \code{Lowered}, so a proof about it says
+nothing of the \code{\#[lower]} macro before it or of synthesis after
+the Verilog; what is trusted, and what each proof relies on, is for a
+later section.
+
+\lstinputlisting[caption={\code{lib/src/netlist/lean.rs}.},label={lst:r-lean}]{lib/src/netlist/lean.rs}

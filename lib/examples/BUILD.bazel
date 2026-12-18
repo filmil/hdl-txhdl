@@ -1198,6 +1198,24 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# The digit of ex_formal as a Lean 4 model is the text checked in as
+# lib/lean/ex_formal.lean (issue 2105). After a change to the model, print
+# it again with
+#   bazel run //lib/examples:ex_formal -- --lean > lib/lean/ex_formal.lean
+# It is not checked by Lean yet.
+rust_test(
+    name = "ex_formal_lean_test",
+    srcs = [
+        "ex_formal.rs",
+        "ex_formal_lean_test.rs",
+    ],
+    compile_data = ["//lib:lean_models"],
+    crate_root = "ex_formal_lean_test.rs",
+    edition = "2021",
+    deps = ["//lib:txhdl"],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # A for of a constant count that waits, a counted loop:
 #   bazel run //lib/examples:ex_serial
 rust_binary(
