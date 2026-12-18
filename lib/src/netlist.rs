@@ -19,6 +19,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::marker::PhantomData;
 
+pub mod lean;
+
 /// The Verilog skeleton of `top`.
 pub fn verilog(name: &str, top: &impl Traceable) -> String {
     let probes = collect(name, top);

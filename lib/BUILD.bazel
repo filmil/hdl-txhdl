@@ -51,6 +51,7 @@ rust_library(
         "src/funcs.rs",
         "src/map.rs",
         "src/netlist.rs",
+        "src/netlist/lean.rs",
         "src/reserved.rs",
         "src/pipeline.rs",
         "src/regmap.rs",
@@ -81,6 +82,7 @@ filegroup(
         "src/regmap.rs",
         "src/types.rs",
         "src/netlist.rs",
+        "src/netlist/lean.rs",
         "src/reserved.rs",
     ],
 )
