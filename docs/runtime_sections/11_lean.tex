@@ -21,41 +21,53 @@ itself, it is an input like any other. Either way a check counts only
 out of reset, as the Verilog's \code{if (!rst)} has it.
 
 Every expression has the value Verilog gives the text the writer
-prints. An operator of \code{+ - * / \% \& | \^{} \~{}} and a choice's
-branches take the width of their context: the widest of the operands
-and of what the result is assigned to. A comparison, \code{\&\&},
-\code{||}, \code{!}, a concatenation, a slice, a bit and a shift's
-amount are evaluated at their own widths. Every value is unsigned but
-under \code{<s} and \code{>>>}, which the writer marks
-\code{\$signed}. A number beside a value of known width is written at
+prints. An operator of \code{+ - * / \% \& | \^{} \~{}}, the left
+operand of \code{<<} and \code{>>}, and a choice's branches take the
+width of their context: the widest of the operands and of what the
+result is assigned to. A comparison, \code{\&\&}, \code{||}, \code{!},
+a concatenation, a slice, a bit and a shift's amount are evaluated at
+their own widths. Every value is unsigned. The two operators the writer
+marks \code{\$signed} are covered only as the whole of what is
+assigned, with no number beside them: \code{<s} between two values of
+one width, assigned to one bit, and \code{>>>} of a value assigned at
+its own width. A number beside a value of known width is written at
 that width, or wider when it needs more bits; any other number is
 Verilog's unsized decimal, 32 bits wide. A condition holds when it is
 not nought, and an assignment cuts its value to the width of what it
 drives. Where the two still differ, the model is total and the
-Verilog is not: a division or a remainder by nought, and a bit index
-past the top, are \code{x} in Verilog and a number in \code{BitVec}.
+Verilog is not: a division or a remainder by nought, a bit index past
+the top and a slice past the top are \code{x} in Verilog and a number
+in \code{BitVec}.
 
 The model covers one process on one rising edge, registers,
 \code{In} and \code{Out} ports on that edge's clock, wires, and the
 statements \code{Drive}, \code{When}, \code{Case}, \code{If} and
-\code{Check}. Everything else is refused with a message that names it:
-memories and other fields that are not registers, synchronisers'
-registers, arrays of registers, channels and pads, children, foreign
-modules, port groups, ports traced or written under another name,
-ports on another clock, guards at any depth, a falling edge, more than
-one process, an output driven under a condition or more than once, a
-signed product, an unsized number in a concatenation or beyond 32 bits,
-an operator between two unsized numbers, and names that Lean cannot
-bind or that would hide a name the model reads. A unit the model does
-not cover fails rather than getting a model that means something else.
+\code{Check}, each in the form a test shows. Everything else is
+refused with a message that names it: memories and other fields that
+are not registers, synchronisers' registers, arrays of registers,
+channels and pads, children, foreign modules, port groups, ports
+traced or written under another name, ports on another clock, guards
+at any depth, a falling edge, more than one process, an output driven
+under a condition, more than once or never, an \code{if} with no
+condition, a value the netlist hoists into a temporary (a slice or a
+bit of a computed value, or a signed product), \code{<s} and
+\code{>>>} in any other form, a number inside a concatenation or in the
+value a bit is selected from, a number beyond 32 bits, an operator
+between two unsized numbers, an \code{rst} that is not a one-bit input
+or that names a register or a wire, and names that would hide a name
+the model reads. Every name of the unit is written between Lean's
+guillemets, and the model's own names end in a prime. A unit the model
+does not cover fails rather than getting a model that means something
+else.
 
 \code{ex\_formal} prints the model of its digit with \code{--lean}.
 \code{//lib/examples:ex\_formal\_lean\_test} holds it to
 \code{lib/lean/ex\_formal.lean}, and the tests of the module hold a
 small unit per construct to a model of its own in the same directory.
-The build has no Lean yet, and no model there is checked by Lean: the
-tests hold the generator to its own earlier output, and a Lean check
-of every file in that directory waits for a Lean the build fetches.
+Nothing there is checked by Lean yet, but the digit's model as first
+printed, which was checked once by hand: the tests hold the generator
+to its own earlier output, and a Lean the build fetches is a later
+step of issue 2105.
 
 The model is printed from \code{Lowered}, so a proof about it says
 nothing of the \code{\#[lower]} macro before it or of synthesis after
