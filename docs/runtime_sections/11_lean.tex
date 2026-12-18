@@ -1,0 +1,39 @@
+% SPDX-License-Identifier: Apache-2.0
+\section{\code{txhdl::netlist::lean}}
+\label{sec:r-lean}
+
+A Lean~4 model of a lowered unit, so that a property of a design can
+be proved rather than tested (issue 2105). This module is experimental:
+it covers a small set of units, and nothing yet checks the model it
+prints against a run.
+
+\code{lean} reads the same \code{Lowered} that the Verilog and VHDL
+writers read and prints a Mealy machine over \code{BitVec}, at the
+widths those writers use. \code{State} holds the registers,
+\code{Inputs} the input ports and the reset, and \code{Outputs} the
+output ports. \code{init} is the registers before the first edge, and
+\code{step} is one rising edge: the state after it, the outputs before
+it, and whether every check and every assumption held and which cover
+points were reached. \code{run} gives the outputs of a list of inputs,
+edge by edge. The reset follows the netlist. Where the netlist adds
+the reset port, a reset puts every register back to its first value;
+where the unit declares \code{rst} itself, it is an input like any
+other. Either way a check counts only out of reset.
+
+The model covers one process on one rising edge, registers,
+\code{In} and \code{Out} ports, wires, and the statements
+\code{Drive}, \code{When}, \code{Case}, \code{If} and \code{Check}.
+Everything else is refused with a message that names it: memories,
+channels and pads, children, foreign modules, port groups, guards, a
+falling edge, more than one process, and an output driven under a
+condition. A unit the model does not cover fails rather than getting a
+wrong model. \code{ex\_formal} prints the model of its digit with
+\code{--lean}, and \code{//lib/examples:ex\_formal\_lean\_test} holds it
+to the text checked in beside the example, \code{ex\_formal.lean}.
+
+The model is printed from \code{Lowered}, so a proof about it says
+nothing of the \code{\#[lower]} macro before it or of the writers
+after it; what is trusted, and what each proof relies on, is for a
+later section.
+
+\lstinputlisting[caption={\code{lib/src/netlist/lean.rs}.},label={lst:r-lean}]{lib/src/netlist/lean.rs}
