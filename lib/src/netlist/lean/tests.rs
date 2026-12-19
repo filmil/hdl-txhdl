@@ -400,6 +400,33 @@ fn g_mem_init() -> Lowered {
     u
 }
 
+/// A memory in a unit that declares `rst`: a write at a number on
+/// every edge, a second under an enable after it, a read at an address,
+/// and a read widened into a wider output.
+fn g_mem_paths() -> Lowered {
+    with_mem(
+        unit(
+            "mem_paths",
+            &[],
+            &[("rst", 1), ("we", 1), ("a", 2), ("d", 8)],
+            &[("q", 8), ("p", 16)],
+            Vec::new(),
+            vec![
+                Stmt::Drive(word("m", num(3)), n("d")),
+                Stmt::When(
+                    n("we"),
+                    vec![(word("m", n("a")), n("d"))],
+                    Vec::new(),
+                ),
+                drive("q", read("m", n("a"))),
+                drive("p", read("m", num(0))),
+            ],
+        ),
+        8,
+        4,
+    )
+}
+
 fn g_wide_target() -> Lowered {
     unit(
         "wide_target",
@@ -778,6 +805,11 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         g_mem_init,
         include_str!("../../../lean/mem_init.lean"),
     ),
+    (
+        "mem_paths",
+        g_mem_paths,
+        include_str!("../../../lean/mem_paths.lean"),
+    ),
 ];
 
 /// Each golden unit prints the model checked in for it, and is admitted.
@@ -1086,6 +1118,74 @@ fn a_replay_with_a_value_too_wide() {
     );
 }
 
+/// One edge of `mem_rw`, its memory's words after it given.
+fn mem_edge(words: Vec<(&'static str, Vec<u128>)>) -> Cycle {
+    Cycle {
+        inputs: vec![("we", 1), ("wa", 1), ("wd", 5), ("ra", 0)],
+        reset: false,
+        state: vec![],
+        words,
+        outputs: vec![("q", 0)],
+    }
+}
+
+/// A replay states each memory's words, at the start and after every
+/// edge, as a vector of every word.
+#[test]
+fn a_replay_states_every_word() {
+    let m = lean_replay(
+        &g_mem_rw(),
+        &[],
+        &[("m", vec![0; 4])],
+        &[mem_edge(vec![("m", vec![0, 5, 0, 0])])],
+    );
+    assert!(m.contains(
+        "theorem replay_init : init = { «m» := #v[0#8, 0#8, 0#8, 0#8] }"
+    ));
+    assert!(m.contains("«m» := #v[0#8, 5#8, 0#8, 0#8]"));
+}
+
+#[test]
+#[should_panic(expected = "the unit has no memory `n`")]
+fn a_replay_with_an_unknown_memory() {
+    let w = vec![("m", vec![0; 4]), ("n", vec![0; 4])];
+    lean_replay(&g_mem_rw(), &[], &[("m", vec![0; 4])], &[mem_edge(w)]);
+}
+
+#[test]
+#[should_panic(expected = "the memory `m` is given twice")]
+fn a_replay_with_a_memory_twice() {
+    let w = vec![("m", vec![0; 4]), ("m", vec![0; 4])];
+    lean_replay(&g_mem_rw(), &[], &[("m", vec![0; 4])], &[mem_edge(w)]);
+}
+
+#[test]
+#[should_panic(expected = "a cycle has no words for the memory `m`")]
+fn a_replay_with_a_memory_left_out() {
+    lean_replay(&g_mem_rw(), &[], &[("m", vec![0; 4])], &[mem_edge(vec![])]);
+}
+
+#[test]
+#[should_panic(expected = "a cycle has no words for the memory `m`")]
+fn a_replay_with_no_start_words() {
+    let w = vec![("m", vec![0; 4])];
+    lean_replay(&g_mem_rw(), &[], &[], &[mem_edge(w)]);
+}
+
+#[test]
+#[should_panic(expected = "3 words for the memory `m` of 4")]
+fn a_replay_with_too_few_words() {
+    let w = vec![("m", vec![0; 3])];
+    lean_replay(&g_mem_rw(), &[], &[("m", vec![0; 4])], &[mem_edge(w)]);
+}
+
+#[test]
+#[should_panic(expected = "a word wider than the memory `m` of 8 bits")]
+fn a_replay_with_a_word_too_wide() {
+    let w = vec![("m", vec![0, 256, 0, 0])];
+    lean_replay(&g_mem_rw(), &[], &[("m", vec![0; 4])], &[mem_edge(w)]);
+}
+
 /// A test that a unit is refused, and for what.
 macro_rules! refused {
     ($name:ident, $why:literal, $u:expr) => {
@@ -1131,6 +1231,66 @@ refused!(
     a_memory_read_whole,
     "a read of `m`",
     mem_unit(drive("q", n("m")))
+);
+refused!(
+    a_memory_read_in_a_sum,
+    "as an operand of arithmetic",
+    mem_unit(drive("q", bin("+", read("m", n("a2")), num(1))))
+);
+refused!(
+    a_memory_written_whole,
+    "a drive of a memory",
+    mem_unit(drive("m", n("d")))
+);
+refused!(
+    a_word_of_what_is_not_a_memory,
+    "a drive of a memory",
+    mem_unit(Stmt::Drive(word("q", n("a2")), n("d")))
+);
+refused!(
+    a_memory_of_no_words,
+    "of no width or no words",
+    with(|u| u.fields.push(("m", Some(Kind::Mem), 8, 0)))
+);
+refused!(
+    a_memory_of_no_width,
+    "of no width or no words",
+    with(|u| u.fields.push(("m", Some(Kind::Mem), 0, 4)))
+);
+refused!(
+    a_memory_named_rst,
+    "or named `rst`",
+    with(|u| u.fields.push(("rst", Some(Kind::Mem), 8, 4)))
+);
+refused!(
+    a_memory_with_more_first_words_than_words,
+    "whose first words do not fit it",
+    with(|u| {
+        u.fields.push(("m", Some(Kind::Mem), 4, 2));
+        u.init.push(("m".into(), vec![1, 2, 3]));
+    })
+);
+refused!(
+    a_memory_with_a_first_word_too_wide,
+    "whose first words do not fit it",
+    with(|u| {
+        u.fields.push(("m", Some(Kind::Mem), 4, 2));
+        u.init.push(("m".into(), vec![16]));
+    })
+);
+refused!(
+    a_memory_given_first_words_twice,
+    "given its first words twice",
+    with(|u| {
+        u.fields.push(("m", Some(Kind::Mem), 4, 2));
+        u.init.push(("m".into(), vec![1]));
+        u.init.push(("m".into(), vec![2]));
+    })
+);
+refused!(
+    first_words_for_a_register,
+    "which is no memory",
+    with(|u| u.init.push(("count".into(), vec![1])))
 );
 
 /// The counter with `f` applied to it.

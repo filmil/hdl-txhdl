@@ -35,9 +35,20 @@
 //! model is well formed Lean, not that it means what the Verilog means.
 //! [`lean_replay`] is that check, for one run: it states that the model
 //! starts where the run started, and that on every edge, resets
-//! included, it gives the run's registers and outputs and its checks and
-//! assumptions hold; Lean proves it. It says nothing of inputs the run
-//! did not take. So far only `ex_formal`'s digit is replayed.
+//! included, it gives the run's registers, memories' words and outputs
+//! and its checks and assumptions hold; Lean proves it. It says nothing
+//! of inputs the run did not take. So far `ex_formal`'s digit,
+//! `ex_mem`'s scratchpad and `ex_with`'s table are replayed.
+//!
+//! A memory is a `Vector` of its words in `State`, starting at the words
+//! `Mem::with` gave it, given once, and nought after them, as the
+//! writer's `initial` loop has it. It is read and written only at an
+//! address that cannot fall outside it, a name whose every value is
+//! below the number of words or a number below it, since a read outside
+//! is `x` in Verilog. A read sees the words before the edge; a write is
+//! of a whole word, for the next edge, where a register's drive is
+//! admitted, and two writes on one edge land in order, the last winning,
+//! as two non-blocking assignments do.
 //!
 //! The reset follows the netlist. Where the netlist adds the reset port,
 //! `Inputs.rst` is a `Bool`, and a reset puts every register back to the
@@ -435,6 +446,15 @@ fn gate(
         outs_driven: Vec::new(),
     };
     let r = crate::comp::RESET_NAME;
+    for (m, _) in &l.init {
+        if !l
+            .fields
+            .iter()
+            .any(|(f, k, _, _)| f == m && *k == Some(Kind::Mem))
+        {
+            return Err(format!("first words for `{m}`, which is no memory"));
+        }
+    }
     let mut names: Vec<&str> = Vec::new();
     for (n, k, w, d) in &l.fields {
         if *k == Some(Kind::Mem) {
@@ -443,6 +463,13 @@ fn gate(
             if *w == 0 || *d == 0 || *n == r {
                 return Err(format!(
                     "a memory `{n}` of no width or no words, or named `{r}`"
+                ));
+            }
+            // Given once: the netlists apply every entry in turn, and the
+            // model prints one.
+            if l.init.iter().filter(|(m, _)| m == n).count() > 1 {
+                return Err(format!(
+                    "a memory `{n}` given its first words twice"
                 ));
             }
             for (m, ws) in &l.init {
