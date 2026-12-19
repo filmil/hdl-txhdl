@@ -62,6 +62,51 @@ lean_check(
     srcs = [":lean_models"],
 )
 
+# The proofs about ex_formal's digit, read after its model (issue 2105):
+# both checks hold in every reachable state, and the count is the sum of
+# the steps modulo ten for runs of any length. Each of the three planted
+# copies changes the model the way issue 2105 names, and the proofs must
+# fail on it: a wrap that subtracts nine, a wrap past ten rather than
+# nine, and the assumption dropped. A planted copy's genrule fails when
+# its patch changed nothing, so the test cannot pass on an unchanged
+# model.
+genrule(
+    name = "lean_digit_proved",
+    srcs = [
+        "lean/ex_formal.lean",
+        "lean/proofs/digit.lean",
+    ],
+    outs = ["lean_digit_proved.lean"],
+    cmd = "cat $(location lean/ex_formal.lean) " +
+          "$(location lean/proofs/digit.lean) > $@",
+)
+
+[genrule(
+    name = "lean_digit_" + name,
+    srcs = [
+        "lean/ex_formal.lean",
+        "lean/proofs/digit.lean",
+    ],
+    outs = ["lean_digit_%s.lean" % name],
+    cmd = "sed '%s' $(location lean/ex_formal.lean) > $@ && " % expr +
+          "! cmp -s $(location lean/ex_formal.lean) $@ && " +
+          "cat $(location lean/proofs/digit.lean) >> $@",
+) for name, expr in [
+    ("wrap9", "s/(«sum» - 10#4)/(«sum» - 9#4)/"),
+    ("cmp10", "s/BitVec.ult 9#4 «sum»/BitVec.ult 10#4 «sum»/"),
+    ("noassume", "/assumes. := assumes. && /d"),
+]]
+
+lean_check(
+    name = "lean_digit_proofs_test",
+    srcs = [":lean_digit_proved"],
+    rejects = {
+        ":lean_digit_cmp10": "proved that the proposition",
+        ":lean_digit_noassume": "proved that the proposition",
+        ":lean_digit_wrap9": "proved that the proposition",
+    },
+)
+
 rust_library(
     name = "txhdl",
     srcs = [
