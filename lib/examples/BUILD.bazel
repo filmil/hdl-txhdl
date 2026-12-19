@@ -847,25 +847,25 @@ _MEM_PLANTED = [
         "write_off",
         "s/setIfInBounds «waddr».toNat/setIfInBounds («waddr».toNat + 1)/",
         "replay",
-        "runStates init replayInputs = replayExpected",
+        "proved that the proposition && runStates init replayInputs = replayExpected",
     ),
     (
         "reset_clears",
         "s/{ «Scratch».init with «m» := s'.«m» }/«Scratch».init/",
         "replay",
-        "runStates init replayInputs = replayExpected",
+        "proved that the proposition && runStates init replayInputs = replayExpected",
     ),
     (
         "read_after_write",
         "s/(«m».toArray.getD/(n'.«m».toArray.getD/",
         "replay",
-        "runStates init replayInputs = replayExpected",
+        "proved that the proposition && runStates init replayInputs = replayExpected",
     ),
     (
         "unread_word",
         "/^def init/s/0#8, 0#8] }/1#8, 0#8] }/",
         "replay_init",
-        "init = {",
+        "proved that the proposition && init = {",
     ),
 ]
 
@@ -907,7 +907,7 @@ lean_check(
     name = "ex_with_replay_test",
     srcs = [":ex_with_replay"],
     rejects = {
-        ":ex_with_replay_reset_keeps": "runStates init replayInputs = replayExpected",
+        ":ex_with_replay_reset_keeps": "proved that the proposition && runStates init replayInputs = replayExpected",
     },
 )
 
@@ -1324,19 +1324,19 @@ _REPLAY_WRONG = [
         "output",
         "/^def replayExpected/,/^]/s/«wrap» := 1#1/«wrap» := 0#1/",
         "replay",
-        "runStates init replayInputs = replayExpected",
+        "proved that the proposition && runStates init replayInputs = replayExpected",
     ),
     (
         "register",
         "/^def replayExpected/,/^]/s/({ «count» := 1#4 }/({ «count» := 2#4 }/",
         "replay",
-        "runStates init replayInputs = replayExpected",
+        "proved that the proposition && runStates init replayInputs = replayExpected",
     ),
     (
         "init",
         "/^theorem replay_init/s/«count» := 0#4/«count» := 1#4/",
         "replay_init",
-        "init = {",
+        "proved that the proposition && init = {",
     ),
 ]
 
@@ -1361,45 +1361,50 @@ lean_check(
 # run, and Lean proves the model does what the run did. Each has one
 # planted copy that must break it, aimed at what its example shows: a
 # reset that keeps the count, for the two with a reset in their run, and
-# a different start, for the child whose start `Default` gives and for
-# the unit whose fields come from a struct port; and, for the wide
-# accumulator, a recorded sum that differs only above bit 128, so that
+# a different start, for the child whose start `Default` gives; a field
+# taken one bit off its place, for the unit whose fields come from a
+# struct port; and, for the wide accumulator, a recorded sum that differs only above bit 128, so that
 # the high limbs are seen to be compared. A copy's genrule fails when
 # its patch changed nothing.
 # example, the patch, the words of the statement it breaks.
+# The binary that prints an example's replay, where it is not the
+# example's own: ex_cheat.rs is shown whole in the tutorial and the cheat
+# sheet, so its run for the replay is in a binary of its own.
+_REPLAY_BIN = {"ex_cheat": "ex_cheat_lean"}
+
 _MORE_REPLAYS = [
     (
         "ex_cheat",
         "s/n' := «Counter».init/n' := s'/",
-        "runStates init replayInputs = replayExpected",
+        "proved that the proposition && runStates init replayInputs = replayExpected",
     ),
     (
         "ex_reset",
         "s/n' := «Ticker».init/n' := s'/",
-        "runStates init replayInputs = replayExpected",
+        "proved that the proposition && runStates init replayInputs = replayExpected",
     ),
     (
         "ex_start",
         "/^def init/s/0b101#8/0b110#8/",
-        "init = {",
+        "proved that the proposition && init = {",
     ),
     (
         "ex_subfield",
-        "/^def init/s/«rlo» := 0#8/«rlo» := 1#8/",
-        "init = {",
+        "s/«p».extractLsb' 17 8/«p».extractLsb' 16 8/",
+        "proved that the proposition && runStates init replayInputs = replayExpected",
     ),
     (
         "ex_wide",
         "/^def replayExpected/,/^]/s/«sum» := 0x1\\(0\\{31\\}7\\)#256/«sum» := 0x3\\1#256/",
-        "runStates init replayInputs = replayExpected",
+        "proved that the proposition && runStates init replayInputs = replayExpected",
     ),
 ]
 
 [genrule(
     name = ex + "_replay",
     outs = [ex + "_replay.lean"],
-    cmd = "$(execpath :%s) --lean-replay > $@" % ex,
-    tools = [":" + ex],
+    cmd = "$(execpath :%s) --lean-replay > $@" % _REPLAY_BIN.get(ex, ex),
+    tools = [":" + _REPLAY_BIN.get(ex, ex)],
 ) for ex, _, _ in _MORE_REPLAYS]
 
 [genrule(
@@ -1775,6 +1780,20 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# The counter of ex_cheat with a run replayed in its Lean model (issue
+# 2105): ex_cheat.rs read in unchanged as a module, the run here.
+rust_binary(
+    name = "ex_cheat_lean",
+    srcs = [
+        "ex_cheat.rs",
+        "ex_cheat_lean.rs",
+    ],
+    crate_root = "ex_cheat_lean.rs",
+    edition = "2021",
+    deps = ["//lib:txhdl"],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # Arrays of ports inside a struct of ports, and field paths in an array
 # passed to a child (issue 1636):
 #   bazel run //lib/examples:ex_port_arrays
@@ -1846,6 +1865,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_stage.rs",
         "ex_packet.rs",
         "ex_cheat.rs",
+        "ex_cheat_lean.rs",
         "ex_group.rs",
         "ex_port_arrays.rs",
         "ex_value_arrays.rs",
