@@ -97,7 +97,9 @@ and on the exhaustive test, which shows only that every unit it
 admits prints. Lean elaborating a model shows that it is well formed,
 not that it means what the Verilog means. The check of meaning is the
 replay of a unit's trace in Lean, so far for \code{ex\_formal}'s digit,
-\code{ex\_mem}'s scratchpad and \code{ex\_with}'s table.
+\code{ex\_mem}'s scratchpad, \code{ex\_with}'s table, \code{ex\_cheat}'s
+counter, \code{ex\_reset}'s ticker, the ticker inside \code{ex\_start}'s
+shell, \code{ex\_subfield}'s unit and \code{ex\_wide}'s accumulator.
 
 A memory is a \code{Vector} of its words in the model's
 \code{State}, starting at the words \code{Mem::with} gave it and nought
@@ -140,6 +142,30 @@ registers and a memory together, through a reset with a write under
 it; \code{//lib/examples:ex\_with\_replay\_test} rejects a copy whose
 reset keeps the registers too. A memory's first words other than nought
 are in the golden \code{mem\_init} and in no replay.
+
+Five more units have a replay of their own, each run as its example's
+\code{main} runs it, and each test rejects one planted copy aimed at
+what its example shows. For \code{ex\_cheat}'s counter, with a reset
+added, and \code{ex\_reset}'s ticker, the copy is a reset that keeps
+the count. For the ticker inside \code{ex\_start}'s shell, the child
+module whose start \code{Default} gives, it is a different start, and
+so it is for \code{ex\_subfield}'s unit, whose input is a struct given
+as the bits of its port. For \code{ex\_wide}'s accumulator, of 256 bits
+with outputs of up to 300, it is a recorded sum that differs only above
+bit 128. A value wider than 128 bits is given to \code{lean\_replay} as
+its limbs, low first, as \code{U::limbs} gives them, and printed in hex;
+every other value is a \code{u128}, printed in decimal.
+
+The gate admits nine units among the single-process examples, and eight
+are replayed. The ninth, \code{ex\_cast}'s ring, a memory of 256 words,
+is admitted and not replayed: a replay states every word after every
+edge, and Lean's kernel took about four minutes and 15\,GB to decide a
+replay of 16 edges, which is no test for every build.
+
+Of the other memories there, \code{ex\_map}'s decoder has a
+field that is neither a register nor a memory, \code{ex\_queue}'s
+queue has a channel port, and \code{ex\_rstmemown}'s wipe has an
+eight-bit literal as a choice's branch, and the gate refuses each.
 
 Each replay establishes that the model agrees with its run on that
 run's inputs and resets, in its registers, its memories' words, its

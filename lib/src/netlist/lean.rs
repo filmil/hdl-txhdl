@@ -38,7 +38,11 @@
 //! included, it gives the run's registers, memories' words and outputs
 //! and its checks and assumptions hold; Lean proves it. It says nothing
 //! of inputs the run did not take. So far `ex_formal`'s digit,
-//! `ex_mem`'s scratchpad and `ex_with`'s table are replayed.
+//! `ex_mem`'s scratchpad, `ex_with`'s table, `ex_cheat`'s counter,
+//! `ex_reset`'s ticker, the ticker inside `ex_start`'s shell,
+//! `ex_subfield`'s unit and `ex_wide`'s accumulator are replayed.
+//! `ex_cast`'s ring, a memory of 256 words, is admitted and not
+//! replayed, since its replay is minutes of Lean's kernel.
 //!
 //! A memory is a `Vector` of its words in `State`, starting at the words
 //! `Mem::with` gave it, given once, and nought after them, as the
