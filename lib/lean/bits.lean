@@ -37,7 +37,6 @@ structure Result where
 
 /-- One rising edge of `clk`. -/
 def step (s' : State) (i' : Inputs) : Result := Id.run do
-  let «r» := s'.«r»
   let «x» := i'.«x»
   let «i» := i'.«i»
   let «f» := i'.«f»

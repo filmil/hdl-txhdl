@@ -676,6 +676,51 @@ fn plain(s: &str) -> bool {
         && s.chars().any(|c| c.is_ascii_alphanumeric())
 }
 
+/// Every name the step reads: in a drive's value, a condition, a
+/// check, or a wire's value. A drive's target is not a read.
+fn reads(p: &Process, comb: &[(String, usize, Expr)]) -> Vec<String> {
+    fn walk(out: &mut Vec<String>, st: &Stmt) {
+        match st {
+            Stmt::Drive(_, e) | Stmt::Guard(e) | Stmt::Check(_, e, _) => {
+                e.names_into(out)
+            }
+            Stmt::When(c, a, b) => {
+                c.names_into(out);
+                for (_, e) in a.iter().chain(b) {
+                    e.names_into(out)
+                }
+            }
+            Stmt::Case(arms) => {
+                for (c, ds) in arms {
+                    c.names_into(out);
+                    for (_, e) in ds {
+                        e.names_into(out)
+                    }
+                }
+            }
+            Stmt::If(arms, els) => {
+                for (c, ss) in arms {
+                    c.names_into(out);
+                    for s in ss {
+                        walk(out, s)
+                    }
+                }
+                for s in els {
+                    walk(out, s)
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for st in &p.body {
+        walk(&mut out, st);
+    }
+    for (_, _, e) in comb {
+        e.names_into(&mut out);
+    }
+    out
+}
+
 /// The width the writer's `vnum` gives `k` beside a value `w` wide.
 fn vnum_width(k: u128, w: usize) -> usize {
     w.max(128 - k.leading_zeros() as usize).max(1)
@@ -1061,10 +1106,15 @@ impl Model<'_> {
             o,
             "def step (s' : State) (i' : Inputs) : Result := Id.run do"
         );
-        for (n, _) in &regs {
+        // Only what the step reads is bound, so that Lean's linter finds
+        // no variable the model does not use; a declared `rst` is read by
+        // the reset below.
+        let read = reads(p, comb);
+        let bound = |n: &str| read.iter().any(|r| r == n) || n == reset;
+        for (n, _) in regs.iter().filter(|(n, _)| bound(n)) {
             let _ = writeln!(o, "  let {} := s'.{}", id(n), id(n));
         }
-        for (n, _) in &ins {
+        for (n, _) in ins.iter().filter(|(n, _)| bound(n)) {
             let _ = writeln!(o, "  let {} := i'.{}", id(n), id(n));
         }
         let in_reset = if declared {
