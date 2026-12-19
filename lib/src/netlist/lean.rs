@@ -34,8 +34,10 @@
 //! Lean accepts each with no error, `sorry` or warning. That shows each
 //! model is well formed Lean, not that it means what the Verilog means.
 //! [`lean_replay`] is that check, for one run: it states that the model
-//! does what a run did on every edge, and Lean proves it; so far only
-//! `ex_formal`'s digit is replayed.
+//! starts where the run started, and that on every edge, resets
+//! included, it gives the run's registers and outputs and its checks and
+//! assumptions hold; Lean proves it. It says nothing of inputs the run
+//! did not take. So far only `ex_formal`'s digit is replayed.
 //!
 //! The reset follows the netlist. Where the netlist adds the reset port,
 //! `Inputs.rst` is a `Bool`, and a reset puts every register back to the
@@ -72,35 +74,48 @@ pub fn lean(unit: &Lowered) -> String {
     m.print(&procs[0], &comb)
 }
 
-/// One edge of a run, for [`lean_replay`]: each input's value at the
-/// edge, each register's value after it, and each output's value the
-/// edge drove, by name. A name is the unit's own, as the model prints
-/// it.
+/// One edge of a run, for [`lean_replay`], by name. A name is the
+/// unit's own, as the model prints it.
 pub struct Cycle {
-    /// Each input's value at the edge.
+    /// Each input's value at the edge. A unit that declares `rst` has
+    /// it here; a unit the netlist adds the reset to has not.
     pub inputs: Vec<(&'static str, u128)>,
+    /// Whether the reset was asserted at the edge.
+    pub reset: bool,
     /// Each register's value after the edge.
     pub state: Vec<(&'static str, u128)>,
     /// Each output's value the edge drove.
     pub outputs: Vec<(&'static str, u128)>,
 }
 
-/// The replay of a run in Lean (issue 2105): printed after the unit's
-/// model, in its namespace, it lists the run's inputs edge by edge and
-/// the registers and outputs the run recorded at each, and states as a
-/// theorem that the model's `step`, from `init`, gives the same on
-/// every edge. Lean proves it by `decide`, which evaluates the run in
-/// its kernel.
+/// The replay of a run in Lean (issue 2105). Printed after the unit's
+/// model, in its namespace, it lists the registers the run started
+/// from and the run's inputs and resets edge by edge, and states two
+/// theorems, which Lean proves by `decide`, evaluating the run in its
+/// kernel:
 ///
-/// It shows that the model agrees with the run on that run's inputs,
-/// and nothing about any other input.
+/// - `replay_init`: the model's `init` is the registers the run started
+///   from;
+/// - `replay`: on every edge, from `init`, the model's `step` gives the
+///   registers and the outputs the run recorded, and its checks and its
+///   assumptions hold, as they held in the run, which panics on a check
+///   or an assumption that fails.
 ///
-/// Panics on a unit the gate does not admit, on a name the unit has
-/// not, on a value wider than its port or register, and on a cycle
-/// that leaves out an input, a register or an output.
-pub fn lean_replay(unit: &Lowered, cycles: &[Cycle]) -> String {
+/// It shows that the model agrees with the run on that run's inputs and
+/// resets, and nothing about any other input.
+///
+/// Panics on a unit the gate does not admit; on a run of no edges; on a
+/// name the unit has not, a name given twice and a name left out; on a
+/// value wider than its port or register; and, for a unit that declares
+/// `rst`, on an edge whose `reset` is not its `rst` input.
+pub fn lean_replay(
+    unit: &Lowered,
+    init: &[(&'static str, u128)],
+    cycles: &[Cycle],
+) -> String {
     let (l, ..) = admitted(unit)
         .unwrap_or_else(|why| panic!("lean: unit `{}` has {why}", unit.name));
+    assert!(!cycles.is_empty(), "lean: a replay of no edges");
     let reset = crate::comp::RESET_NAME;
     let declared = l
         .ports
@@ -116,8 +131,18 @@ pub fn lean_replay(unit: &Lowered, cycles: &[Cycle]) -> String {
             .collect()
     };
     let (ins, outs) = (of(Kind::In), of(Kind::Out));
-    // A record literal of every field, each value at its field's width.
+    // A record literal of every field, each given once, at its width.
     let lit = |what: &str, fs: &[(&str, usize)], vs: &[(&str, u128)]| {
+        for (k, (m, _)) in vs.iter().enumerate() {
+            assert!(
+                fs.iter().any(|(n, _)| n == m),
+                "lean: the unit has no {what} `{m}`"
+            );
+            assert!(
+                !vs[..k].iter().any(|(n, _)| n == m),
+                "lean: the {what} `{m}` is given twice"
+            );
+        }
         let mut parts = Vec::new();
         for (n, w) in fs {
             let v = vs.iter().find(|(m, _)| m == n).map(|(_, v)| *v);
@@ -130,52 +155,64 @@ pub fn lean_replay(unit: &Lowered, cycles: &[Cycle]) -> String {
             );
             parts.push(format!("{} := {v}#{w}", id(n)));
         }
-        for (m, _) in vs {
-            assert!(
-                fs.iter().any(|(n, _)| n == m),
-                "lean: the unit has no {what} `{m}`"
-            );
-        }
         parts
     };
     let ns = camel(&l.name);
     let mut o = String::new();
     let _ = writeln!(
         o,
-        "\n-- The run replayed (issue 2105): its inputs edge by edge, and \
-         the\n-- registers after each edge and the outputs the edge drove, \
-         as the\n-- run recorded them, {} edges.",
+        "\n-- The run replayed (issue 2105): the registers it started \
+         from, its\n-- inputs and resets edge by edge, and the registers \
+         after each edge\n-- and the outputs the edge drove, as the run \
+         recorded them, {} edges.",
         cycles.len()
     );
     let _ = writeln!(o, "namespace {}\n", id(&ns));
+    let _ = writeln!(
+        o,
+        "/-- The model starts where the run started. -/\n\
+         theorem replay_init : init = {{ {} }} := by\n  decide\n",
+        lit("register", &regs, init).join(", ")
+    );
     let _ = writeln!(o, "def replayInputs : List Inputs := [");
     for (k, c) in cycles.iter().enumerate() {
         let mut parts = lit("input", &ins, &c.inputs);
-        if !declared {
-            parts.push(format!("{} := false", id(reset)));
+        if declared {
+            let v = c.inputs.iter().find(|(n, _)| *n == reset);
+            assert!(
+                v.map(|(_, v)| *v != 0) == Some(c.reset),
+                "lean: edge {k}'s reset is not its `{reset}` input"
+            );
+        } else {
+            parts.push(format!("{} := {}", id(reset), c.reset));
         }
         let sep = if k + 1 < cycles.len() { "," } else { "" };
         let _ = writeln!(o, "  {{ {} }}{sep}", parts.join(", "));
     }
     let _ = writeln!(o, "]\n");
-    let _ =
-        writeln!(o, "def replayExpected : List (State \u{d7} Outputs) := [");
+    let row = "State \u{d7} Outputs \u{d7} Bool \u{d7} Bool";
+    let _ = writeln!(
+        o,
+        "/-- Each edge's registers and outputs as the run recorded them, \
+         and\n    that its checks and its assumptions held. -/\n\
+         def replayExpected : List ({row}) := ["
+    );
     for (k, c) in cycles.iter().enumerate() {
         let s = lit("register", &regs, &c.state).join(", ");
         let out = lit("output", &outs, &c.outputs).join(", ");
         let sep = if k + 1 < cycles.len() { "," } else { "" };
-        let _ = writeln!(o, "  ({{ {s} }}, {{ {out} }}){sep}");
+        let _ = writeln!(o, "  ({{ {s} }}, {{ {out} }}, true, true){sep}");
     }
     let _ = writeln!(o, "]\n");
     let _ = writeln!(
         o,
-        "/-- A run's registers after each edge and its outputs at it. -/\n\
-         def runStates : State -> List Inputs -> \
-         List (State \u{d7} Outputs)\n  \
+        "/-- A run's registers after each edge, its outputs at it, and \
+         whether\n    its checks and its assumptions held. -/\n\
+         def runStates : State -> List Inputs -> List ({row})\n  \
          | _, [] => []\n  \
          | s, i :: is =>\n    \
-         ((step s i).state, (step s i).out) :: runStates (step s i).state \
-         is\n"
+         let r := step s i\n    \
+         (r.state, r.out, r.asserts, r.assumes) :: runStates r.state is\n"
     );
     let _ = writeln!(
         o,
