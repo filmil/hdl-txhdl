@@ -1545,6 +1545,18 @@ impl Model<'_> {
         structure(&mut o, "State", &regs, &mem_types);
         structure(&mut o, "Inputs", &ins, added_rst);
         structure(&mut o, "Outputs", &outs, &[]);
+        // A memory's words are one vector literal, which Lean elaborates
+        // past its default recursion depth when it is long; the depth is
+        // raised for `init` alone, before its doc comment, as a memory
+        // of more than 64 words needs.
+        let deepest = mems.iter().map(|(_, _, d)| *d).max().unwrap_or(0);
+        if deepest > 64 {
+            let _ = writeln!(
+                o,
+                "set_option maxRecDepth {} in",
+                (8 * deepest).max(512)
+            );
+        }
         if mems.is_empty() {
             let _ = writeln!(o, "/-- The registers before the first edge. -/");
         } else {

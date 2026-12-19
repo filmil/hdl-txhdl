@@ -1410,6 +1410,30 @@ macro_rules! refused {
     };
 }
 
+/// A memory of more than 64 words raises Lean's recursion depth for its
+/// starting words, before their doc comment; a small one does not.
+#[test]
+fn a_deep_memory_raises_the_recursion_depth() {
+    let deep = |d: usize| {
+        lean(&with_mem(
+            unit(
+                "deep",
+                &[],
+                &[("ra", d.trailing_zeros() as usize)],
+                &[("q", 8)],
+                Vec::new(),
+                vec![drive("q", read("m", n("ra")))],
+            ),
+            8,
+            d,
+        ))
+    };
+    assert!(deep(128).contains(
+        "set_option maxRecDepth 1024 in\n/-- The registers and memories"
+    ));
+    assert!(!deep(4).contains("maxRecDepth"));
+}
+
 /// A memory of four bytes, its unit given the drive `s`.
 fn mem_unit(s: Stmt) -> Lowered {
     with_mem(
