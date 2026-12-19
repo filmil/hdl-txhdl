@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The netlist Yosys reads from a unit's Verilog, as a Lean 4 function of
+# one clock edge (issue 2106). The tool reads the text `write_rtlil`
+# prints after `proc -noopt`; the theorem that the function agrees with
+# the unit's Lean model (issue 2105) is a file of its own that Lean checks.
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+exports_files(["rtlil.sh"])
+
+package(default_visibility = ["//visibility:public"])
+
+rust_binary(
+    name = "netlist_lean",
+    srcs = [
+        "main.rs",
+        "tests.rs",
+    ],
+    edition = "2021",
+)
+
+# Digit's netlist, one module per cell the tool reads, and what it
+# refuses.
+rust_test(
+    name = "netlist_lean_test",
+    crate = ":netlist_lean",
+    edition = "2021",
+)
+
+# Digit's netlist as Yosys reads it from the Verilog the writer prints
+# for it: the word-level text the tool is given.
+genrule(
+    name = "digit_rtlil",
+    srcs = ["//docs:formal.v"],
+    outs = ["digit.il"],
+    cmd = "$(location :rtlil.sh) $(location //docs:formal.v) digit $@",
+    tools = [
+        ":rtlil.sh",
+        "//third_party/yosys:tree",
+    ],
+)
+
+# The Lean function of one edge of that netlist, over the model of
+# `Digit` (lib/lean/ex_formal.lean). The unit has the reset the netlist
+# adds, which the model has as a Bool.
+genrule(
+    name = "digit_net",
+    srcs = [":digit.il"],
+    outs = ["digit_net.lean"],
+    cmd = "$(location :netlist_lean) Digit $(location :digit.il) --bool-input rst > $@",
+    tools = [":netlist_lean"],
+)
