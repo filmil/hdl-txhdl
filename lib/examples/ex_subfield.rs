@@ -12,6 +12,7 @@
 //! netlist is checked against the run under nvc and Verilator.
 use txhdl::comp::trace::{stop, Wave};
 use txhdl::comp::{signal, Clock, DefaultClock, In, Out, Reg, Running, Unit};
+use txhdl::netlist::lean::{lean, lean_replay, Cycle};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, with, Trace, Value};
 
@@ -70,7 +71,73 @@ const BEATS: [(u8, u8, u8, u8, bool); 4] = [
     (0x0f, 0xf0, 0x55, 0xaa, true),
 ];
 
+/// A value's bits, most significant first, as one number.
+fn bits<V: txhdl::types::Value>(v: V) -> u128 {
+    u128::from_str_radix(&v.vcd(), 2).expect("the bits of a value")
+}
+
+/// The run for `--lean-replay`: each beat of `main` held for two edges,
+/// with the registers after every edge. It prints the unit's Lean model
+/// with the run replayed in it, the beat as the bits of its port, so
+/// that the model is seen to take each field from where the netlist
+/// packs it (issue 2105).
+fn lean_replay_run() {
+    let (p_out, p) = signal::<Beat, DefaultClock>();
+    let (lo_out, lo) = signal::<U<8>, DefaultClock>();
+    let (hi_out, hi) = signal::<U<8>, DefaultClock>();
+    let (last_out, last) = signal::<Bit, DefaultClock>();
+    let mut unit = Subfield::default();
+    let (rlo, rhi, rlast) = (unit.rlo, unit.rhi, unit.rlast);
+    let regs = || {
+        vec![
+            ("rlo", rlo.get().raw()),
+            ("rhi", rhi.get().raw()),
+            ("rlast", bits(rlast.get())),
+        ]
+    };
+    let init = regs();
+    let mut sim = Running::new(unit.run(p, (lo_out, hi_out, last_out)));
+    let mut cycles = Vec::new();
+    for &(hh, hl, gh, gl, l) in BEATS.iter() {
+        let beat = Beat {
+            h: Halves {
+                hi: U::from(hh),
+                lo: U::from(hl),
+            },
+            g: Halves {
+                hi: U::from(gh),
+                lo: U::from(gl),
+            },
+            last: Bit::from_bool(l),
+        };
+        p_out.set(beat);
+        for _ in 0..2 {
+            sim.cycle();
+            cycles.push(Cycle {
+                inputs: vec![("p", bits(beat))],
+                reset: false,
+                state: regs(),
+                words: vec![],
+                outputs: vec![
+                    ("lo", lo.get().raw()),
+                    ("hi", hi.get().raw()),
+                    ("last", bits(last.get())),
+                ],
+            });
+        }
+    }
+    stop();
+    let net = Subfield::lowered("subfield");
+    print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
+}
+
 fn main() {
+    // With --lean-replay, the unit's Lean model and a run replayed in it
+    // (issue 2105).
+    if std::env::args().any(|a| a == "--lean-replay") {
+        lean_replay_run();
+        return;
+    }
     let (p_out, p) = signal::<Beat, DefaultClock>();
     let (lo_out, lo) = signal::<U<8>, DefaultClock>();
     let (hi_out, hi) = signal::<U<8>, DefaultClock>();

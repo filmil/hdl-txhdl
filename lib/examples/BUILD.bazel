@@ -1356,6 +1356,58 @@ lean_check(
     },
 )
 
+# More units the Lean model admits, each with a run of its own replayed
+# in it (issue 2105): `ex_<name> --lean-replay` prints the model and the
+# run, and Lean proves the model does what the run did. Each has one
+# planted copy that must break it, aimed at what its example shows: a
+# reset that keeps the count, for the two with a reset in their run, and
+# a different start, for the child whose start `Default` gives and for
+# the unit whose fields come from a struct port. A copy's genrule fails
+# when its patch changed nothing.
+# example, the patch, the words of the statement it breaks.
+_MORE_REPLAYS = [
+    (
+        "ex_cheat",
+        "s/n' := «Counter».init/n' := s'/",
+        "runStates init replayInputs = replayExpected",
+    ),
+    (
+        "ex_reset",
+        "s/n' := «Ticker».init/n' := s'/",
+        "runStates init replayInputs = replayExpected",
+    ),
+    (
+        "ex_start",
+        "/^def init/s/0b101#8/0b110#8/",
+        "init = {",
+    ),
+    (
+        "ex_subfield",
+        "/^def init/s/«rlo» := 0#8/«rlo» := 1#8/",
+        "init = {",
+    ),
+]
+
+[genrule(
+    name = ex + "_replay",
+    outs = [ex + "_replay.lean"],
+    cmd = "$(execpath :%s) --lean-replay > $@" % ex,
+    tools = [":" + ex],
+) for ex, _, _ in _MORE_REPLAYS]
+
+[genrule(
+    name = ex + "_replay_wrong",
+    srcs = [":" + ex + "_replay"],
+    outs = [ex + "_replay_wrong.lean"],
+    cmd = "sed \"%s\" $< > $@ && ! cmp -s $< $@" % patch,
+) for ex, patch, _ in _MORE_REPLAYS]
+
+[lean_check(
+    name = ex + "_replay_test",
+    srcs = [":" + ex + "_replay"],
+    rejects = {":" + ex + "_replay_wrong": words},
+) for ex, _, words in _MORE_REPLAYS]
+
 # A for of a constant count that waits, a counted loop:
 #   bazel run //lib/examples:ex_serial
 rust_binary(

@@ -27,6 +27,7 @@ use txhdl::comp::trace::{stop, Wave};
 use txhdl::comp::{
     now, set_reset, signal, Clock, DefaultClock, In, Out, Reg, Running, Unit,
 };
+use txhdl::netlist::lean::{lean, lean_replay, Cycle};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, Trace};
 
@@ -58,7 +59,55 @@ impl Unit<In<Bit>, Out<U<8>>> for Ticker {
 }
 // end{unit}
 
+/// The ticker's run for `--lean-replay`: the run of `main`, a cycle with
+/// no tick, four ticks, two edges in reset and three after, with the
+/// count after every edge. It prints the ticker's Lean model with the
+/// run replayed in it (issue 2105).
+fn lean_replay_run() {
+    let (tick_out, tick) = signal::<Bit, DefaultClock>();
+    let (total_out, total) = signal::<U<8>, DefaultClock>();
+    let mut ticker = Ticker::default();
+    let count = ticker.count;
+    let init = vec![("count", count.get().raw())];
+    let mut sim = Running::new(ticker.run(tick, total_out));
+    let steps: [(bool, bool); 10] = [
+        (false, false),
+        (true, false),
+        (true, false),
+        (true, false),
+        (true, false),
+        (false, true),
+        (true, true),
+        (true, false),
+        (true, false),
+        (true, false),
+    ];
+    let mut cycles = Vec::new();
+    for (t, reset) in steps {
+        set_reset(reset);
+        tick_out.set(Bit::from_bool(t));
+        sim.cycle();
+        cycles.push(Cycle {
+            inputs: vec![("tick", u128::from(t))],
+            reset,
+            state: vec![("count", count.get().raw())],
+            words: vec![],
+            outputs: vec![("total", total.get().raw())],
+        });
+    }
+    set_reset(false);
+    stop();
+    let net = Ticker::lowered("ticker");
+    print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
+}
+
 fn main() {
+    // With --lean-replay, the ticker's Lean model and a run replayed in
+    // it (issue 2105).
+    if std::env::args().any(|a| a == "--lean-replay") {
+        lean_replay_run();
+        return;
+    }
     let (tick_out, tick) = signal::<Bit, DefaultClock>();
     let (total_out, total) = signal::<U<8>, DefaultClock>();
     let mut ticker = Ticker::default();
