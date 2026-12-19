@@ -4,6 +4,7 @@
 # provides has been deleted. Every concept the article introduces lives
 # here, and every one is exercised by a compiled example under
 # //lib/examples that the article's appendix includes verbatim.
+load("//tools/lean:defs.bzl", "lean_check")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_proc_macro", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
@@ -43,12 +44,22 @@ rust_test(
     edition = "2021",
 )
 
-# The Lean models the tests hold the generator to (issue 2105). None is
-# checked by Lean yet; a Lean the build fetches is a later step.
+# The Lean models the tests hold the generator to (issue 2105).
 filegroup(
     name = "lean_models",
     # do not sort
-    srcs = glob(["lean/*.lean"]),
+    srcs = glob(
+        ["lean/*.lean"],
+        allow_empty = False,
+    ),
+)
+
+# Every model elaborated by the pinned Lean 4.36.0: the test passes when
+# Lean accepts every declaration in each (issue 2105). That a model means
+# what the Verilog means is not checked here.
+lean_check(
+    name = "lean_models_test",
+    srcs = [":lean_models"],
 )
 
 rust_library(

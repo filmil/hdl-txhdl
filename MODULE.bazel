@@ -144,6 +144,21 @@ http_archive(
     ],
 )
 
+# Lean 4, which elaborates the models `txhdl::netlist::lean` prints
+# (issue 2105): the official 4.36.0 release for Linux x86-64, by the
+# same URL and checksum as filmil/tutorials pins it. Only this archive,
+# fetched here; no other version, no elan and no Lean package. The
+# models use Lean's core library alone.
+http_archive(
+    name = "lean4",
+    build_file = "//third_party/lean:BUILD.lean",
+    sha256 = "2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb",
+    strip_prefix = "lean-4.36.0-linux",
+    urls = [
+        "https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst",
+    ],
+)
+
 # Prebuilt tools, fetched by checksum for every platform they ship for.
 # vcdcvt and sqlite2drawtiming turn a VCD into a signals database and
 # the database into drawtiming text; //tools/dt2tikz draws that text.

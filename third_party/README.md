@@ -49,6 +49,7 @@ published somewhere stable, and is not modified here.
 | `llvm/` | The extension that makes the hermetic LLVM C and C++ toolchain from `toolchains_llvm`, over the sysroot below (issue 782) |
 | `sysroot/` | The Debian bullseye C library and GCC runtime the LLVM toolchain links against, as a lock file (issue 782) |
 | `gdb/` | gdb-multiarch and its libraries, from Debian trixie, for the debug transport's harness (issue 872) |
+| `lean/` | Lean 4.36.0, the official release for Linux x86-64 only, by checksum, which elaborates the models of `txhdl::netlist::lean` (issue 2105), with the release's `LICENSE` (Lean, Apache 2.0) and `LICENSES` (the libraries it bundles) |
 
 `rules_multitool_root_hubs.patch` beside them is a patch to a fetched
 module, upstream's own fix, applied until it reaches the registry.

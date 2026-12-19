@@ -3,9 +3,10 @@
 //! a model checked in under `lib/lean/`, and a unit per construct it
 //! refuses, held to its message.
 //!
-//! The models under `lib/lean/` are the generator's own earlier output,
-//! not checked by Lean. Each test also writes the model it printed into
-//! Bazel's undeclared outputs, so a changed model can be read there.
+//! The models under `lib/lean/` are the generator's own earlier output;
+//! `//lib:lean_models_test` elaborates each with Lean 4.36.0. Each test
+//! also writes the model it printed into Bazel's undeclared outputs, so a
+//! changed model can be read there.
 use super::super::{Checked, Expr, Lowered, Process, Stmt, Target};
 use super::{admitted, lean};
 use crate::comp::trace::Kind;
@@ -268,6 +269,73 @@ fn g_declared_reset() -> Lowered {
             ),
             drive("q", n("r")),
         ],
+    )
+}
+
+/// Each input read on one path only: in an `if`'s arm, a `when!`, a
+/// `case!`'s arm and its condition, a check, and a wire; and `h` read
+/// nowhere. The step binds every input but `h`, and no register, since
+/// none is read.
+fn g_read_paths() -> Lowered {
+    unit(
+        "read_paths",
+        &[("r", 4), ("s", 4)],
+        &[
+            ("a", 4),
+            ("b", 4),
+            ("c", 4),
+            ("d", 2),
+            ("e", 4),
+            ("f", 1),
+            ("g", 4),
+            ("h", 4),
+        ],
+        &[("q", 4)],
+        vec![("w", n("e"))],
+        vec![
+            Stmt::If(vec![(n("f"), vec![drive("r", n("a"))])], Vec::new()),
+            Stmt::When(
+                n("f"),
+                vec![pair("s", n("b"))],
+                vec![pair("s", num(0))],
+            ),
+            Stmt::Case(vec![(
+                bin("==", n("d"), num(1)),
+                vec![pair("s", n("c"))],
+            )]),
+            Stmt::Check(
+                Checked::Assert,
+                bin("<=", n("g"), num(9)),
+                "g is a digit".into(),
+            ),
+            drive("q", n("w")),
+        ],
+    )
+}
+
+/// A unit that reads no input: the step binds none, and `i'` is read only
+/// as the reset the netlist adds.
+fn g_free_running() -> Lowered {
+    unit(
+        "free_running",
+        &[("c", 4)],
+        &[("step", 2)],
+        &[("q", 4)],
+        Vec::new(),
+        vec![drive("c", bin("+", n("c"), num(1))), drive("q", n("c"))],
+    )
+}
+
+/// A declared `rst` the body never reads: the step binds it, since the
+/// reset reads it, and binds no other input.
+fn g_declared_rst_unread() -> Lowered {
+    unit(
+        "declared_rst_unread",
+        &[("c", 4)],
+        &[("rst", 1), ("a", 4)],
+        &[("q", 4)],
+        Vec::new(),
+        vec![drive("c", bin("+", n("c"), num(1))), drive("q", n("c"))],
     )
 }
 
@@ -624,6 +692,21 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         g_index_compound,
         include_str!("../../../lean/index_compound.lean"),
     ),
+    (
+        "read_paths",
+        g_read_paths,
+        include_str!("../../../lean/read_paths.lean"),
+    ),
+    (
+        "free_running",
+        g_free_running,
+        include_str!("../../../lean/free_running.lean"),
+    ),
+    (
+        "declared_rst_unread",
+        g_declared_rst_unread,
+        include_str!("../../../lean/declared_rst_unread.lean"),
+    ),
 ];
 
 /// Each golden unit prints the model checked in for it, and is admitted.
@@ -778,6 +861,32 @@ fn nothing_is_admitted_that_no_golden_covers() {
     }
     std::panic::set_hook(hook);
     assert!(bad.is_empty(), "admitted outside the goldens: {bad:?}");
+}
+
+/// The step binds exactly the registers and inputs it reads, a declared
+/// `rst` besides, and reads `i'` either way.
+#[test]
+fn the_step_binds_only_what_it_reads() {
+    let bound =
+        |m: &str, x: &str| m.contains(&format!("let «{x}» := i'.«{x}»"));
+    let m = lean(&g_read_paths());
+    for x in ["a", "b", "c", "d", "e", "f", "g"] {
+        assert!(bound(&m, x), "read_paths: `{x}` is read and must be bound");
+    }
+    assert!(!bound(&m, "h"), "read_paths: `h` is never read");
+    assert!(!m.contains(":= s'."), "read_paths: no register is read");
+    let m = lean(&g_free_running());
+    assert!(!bound(&m, "step"), "free_running: `step` is never read");
+    assert!(
+        m.contains("if i'.«rst» then"),
+        "free_running: i' is the reset"
+    );
+    let m = lean(&g_declared_rst_unread());
+    assert!(
+        bound(&m, "rst"),
+        "declared_rst_unread: the reset reads `rst`"
+    );
+    assert!(!bound(&m, "a"), "declared_rst_unread: `a` is never read");
 }
 
 /// A test that a unit is refused, and for what.

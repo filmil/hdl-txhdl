@@ -29,10 +29,12 @@
 //! not: a division or remainder by nought is `x` in Verilog and a number
 //! in `BitVec`.
 //!
-//! Nothing here is checked by Lean yet, but the model of `ex_formal`'s
-//! digit as first printed, which was checked once by hand. The tests hold
-//! the generator to its own earlier output; a Lean the build fetches is
-//! a later step of issue 2105.
+//! Every model the tests hold the generator to, under `lib/lean/`, is
+//! elaborated by Lean 4.36.0 in the build, `//lib:lean_models_test`:
+//! Lean accepts each with no error, `sorry` or warning. That shows each
+//! model is well formed Lean, not that it means what the Verilog means;
+//! the replay of a unit's trace in Lean, a later step of issue 2105, is
+//! that check.
 //!
 //! The reset follows the netlist. Where the netlist adds the reset port,
 //! `Inputs.rst` is a `Bool`, and a reset puts every register back to the
@@ -676,6 +678,62 @@ fn plain(s: &str) -> bool {
         && s.chars().any(|c| c.is_ascii_alphanumeric())
 }
 
+/// Every name the step reads: in a drive's value, a condition, a
+/// check, a wire's value, or an address in a drive's target. The name a
+/// drive's target drives is not a read.
+fn reads(p: &Process, comb: &[(String, usize, Expr)]) -> Vec<String> {
+    fn target(out: &mut Vec<String>, t: &Target) {
+        match t {
+            Target::Name(_) => {}
+            Target::Word(_, a) => a.names_into(out),
+        }
+    }
+    fn walk(out: &mut Vec<String>, st: &Stmt) {
+        match st {
+            Stmt::Drive(t, e) => {
+                target(out, t);
+                e.names_into(out)
+            }
+            Stmt::Guard(e) | Stmt::Check(_, e, _) => e.names_into(out),
+            Stmt::When(c, a, b) => {
+                c.names_into(out);
+                for (t, e) in a.iter().chain(b) {
+                    target(out, t);
+                    e.names_into(out)
+                }
+            }
+            Stmt::Case(arms) => {
+                for (c, ds) in arms {
+                    c.names_into(out);
+                    for (t, e) in ds {
+                        target(out, t);
+                        e.names_into(out)
+                    }
+                }
+            }
+            Stmt::If(arms, els) => {
+                for (c, ss) in arms {
+                    c.names_into(out);
+                    for s in ss {
+                        walk(out, s)
+                    }
+                }
+                for s in els {
+                    walk(out, s)
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for st in &p.body {
+        walk(&mut out, st);
+    }
+    for (_, _, e) in comb {
+        e.names_into(&mut out);
+    }
+    out
+}
+
 /// The width the writer's `vnum` gives `k` beside a value `w` wide.
 fn vnum_width(k: u128, w: usize) -> usize {
     w.max(128 - k.leading_zeros() as usize).max(1)
@@ -1061,10 +1119,20 @@ impl Model<'_> {
             o,
             "def step (s' : State) (i' : Inputs) : Result := Id.run do"
         );
-        for (n, _) in &regs {
+        // Only what the step reads is bound, so that Lean's linter finds
+        // no variable the model does not use. A declared `rst` is an input
+        // the reset below reads, so it is bound whether the body reads it
+        // or not. `i'` is read either way: by that binding, or as
+        // `i'.rst` where the netlist adds the reset.
+        let read = reads(p, comb);
+        let is_read = |n: &str| read.iter().any(|r| r == n);
+        for (n, _) in regs.iter().filter(|(n, _)| is_read(n)) {
             let _ = writeln!(o, "  let {} := s'.{}", id(n), id(n));
         }
-        for (n, _) in &ins {
+        for (n, _) in ins
+            .iter()
+            .filter(|(n, _)| is_read(n) || (declared && *n == reset))
+        {
             let _ = writeln!(o, "  let {} := i'.{}", id(n), id(n));
         }
         let in_reset = if declared {
