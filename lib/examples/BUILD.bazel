@@ -825,6 +825,52 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# The scratchpad's Lean model and a run replayed in it (issue 2105):
+# `ex_mem --lean-replay` prints both, every word of its memory after every
+# edge among them, and Lean proves the model does what the run did. Each
+# planted copy changes the model's memory rule inside the printed file
+# and must break the replay: a write that lands one address off, and a
+# reset that clears the memory rather than keeping it. A planted copy's
+# genrule fails when its patch changed nothing.
+genrule(
+    name = "ex_mem_replay",
+    outs = ["ex_mem_replay.lean"],
+    cmd = "$(execpath :ex_mem) --lean-replay > $@",
+    tools = [":ex_mem"],
+)
+
+# name, the patch, the theorem it breaks, the words of its statement.
+_MEM_PLANTED = [
+    (
+        "write_off",
+        "s/setIfInBounds «waddr».toNat/setIfInBounds («waddr».toNat + 1)/",
+        "replay",
+        "runStates init replayInputs = replayExpected",
+    ),
+    (
+        "reset_clears",
+        "s/{ «Scratch».init with «m» := s'.«m» }/«Scratch».init/",
+        "replay",
+        "runStates init replayInputs = replayExpected",
+    ),
+]
+
+[genrule(
+    name = "ex_mem_replay_" + name,
+    srcs = [":ex_mem_replay"],
+    outs = ["ex_mem_replay_%s.lean" % name],
+    cmd = "sed \"%s\" $< > $@ && ! cmp -s $< $@" % patch,
+) for name, patch, _, _ in _MEM_PLANTED]
+
+lean_check(
+    name = "ex_mem_replay_test",
+    srcs = [":ex_mem_replay"],
+    rejects = {
+        ":ex_mem_replay_" + name: words
+        for name, _, _, words in _MEM_PLANTED
+    },
+)
+
 # An immediate decoder, lowered:  bazel run //lib/examples:ex_imm
 rust_binary(
     name = "ex_imm",
