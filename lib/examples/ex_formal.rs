@@ -89,6 +89,7 @@ fn lean_replay_run() {
             inputs: vec![("step", u128::from(s))],
             reset,
             state: vec![("count", count.get().raw())],
+            words: vec![],
             outputs: vec![
                 ("value", value.get().raw()),
                 ("wrap", u128::from(wrap.get().to_bool())),
@@ -98,7 +99,7 @@ fn lean_replay_run() {
     set_reset(false);
     stop();
     let net = Digit::lowered("digit");
-    print!("{}{}", lean(&net), lean_replay(&net, &init, &cycles));
+    print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
 }
 
 fn main() {

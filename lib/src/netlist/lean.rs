@@ -41,10 +41,11 @@
 //!
 //! The reset follows the netlist. Where the netlist adds the reset port,
 //! `Inputs.rst` is a `Bool`, and a reset puts every register back to the
-//! value it started at. Where the unit declares `rst` itself, it is an
-//! input like any other and the unit's own body answers it. Either way
-//! a check, an assumption or a cover point counts only out of reset, as
-//! the Verilog's `if (!rst)` gate has it.
+//! value it started at and leaves every memory as it was before the
+//! edge, dropping a write made under it. Where the unit declares `rst`
+//! itself, it is an input like any other and the unit's own body
+//! answers it. Either way a check, an assumption or a cover point counts
+//! only out of reset, as the Verilog's `if (!rst)` gate has it.
 //!
 //! What the model admits is the closed table of one function, `gate`,
 //! which runs on the unit as the printer sees it and refuses, naming its
@@ -84,6 +85,8 @@ pub struct Cycle {
     pub reset: bool,
     /// Each register's value after the edge.
     pub state: Vec<(&'static str, u128)>,
+    /// Each memory's words after the edge, all of them, in order.
+    pub words: Vec<(&'static str, Vec<u128>)>,
     /// Each output's value the edge drove.
     pub outputs: Vec<(&'static str, u128)>,
 }
@@ -111,6 +114,7 @@ pub struct Cycle {
 pub fn lean_replay(
     unit: &Lowered,
     init: &[(&'static str, u128)],
+    init_words: &[(&'static str, Vec<u128>)],
     cycles: &[Cycle],
 ) -> String {
     let (l, ..) = admitted(unit)
@@ -121,8 +125,40 @@ pub fn lean_replay(
         .ports
         .iter()
         .any(|(n, k, _, _)| n == reset && *k == Kind::In);
-    let regs: Vec<(&str, usize)> =
-        l.fields.iter().map(|(n, _, w, _)| (*n, *w)).collect();
+    let regs = fields(&l, Kind::Reg);
+    let mems = memories(&l);
+    // Each memory's words, each memory given once with every word of
+    // it, each word inside its width.
+    let words = |vs: &[(&str, Vec<u128>)]| -> Vec<String> {
+        for (k, (m, _)) in vs.iter().enumerate() {
+            assert!(
+                mems.iter().any(|(n, _, _)| n == m),
+                "lean: the unit has no memory `{m}`"
+            );
+            assert!(
+                !vs[..k].iter().any(|(n, _)| n == m),
+                "lean: the memory `{m}` is given twice"
+            );
+        }
+        let mut parts = Vec::new();
+        for (n, w, d) in &mems {
+            let ws = vs.iter().find(|(m, _)| m == n).map(|(_, ws)| ws);
+            let ws = ws.unwrap_or_else(|| {
+                panic!("lean: a cycle has no words for the memory `{n}`")
+            });
+            assert!(
+                ws.len() == *d,
+                "lean: {} words for the memory `{n}` of {d}",
+                ws.len()
+            );
+            assert!(
+                ws.iter().all(|v| *w >= 128 || v >> *w == 0),
+                "lean: a word wider than the memory `{n}` of {w} bits"
+            );
+            parts.push(format!("{} := {}", id(n), words_lit(ws, *w, *d)));
+        }
+        parts
+    };
     let of = |k: Kind| -> Vec<(&str, usize)> {
         l.ports
             .iter()
@@ -172,7 +208,9 @@ pub fn lean_replay(
         o,
         "/-- The model starts where the run started. -/\n\
          theorem replay_init : init = {{ {} }} := by\n  decide\n",
-        lit("register", &regs, init).join(", ")
+        [lit("register", &regs, init), words(init_words)]
+            .concat()
+            .join(", ")
     );
     let _ = writeln!(o, "def replayInputs : List Inputs := [");
     for (k, c) in cycles.iter().enumerate() {
@@ -198,7 +236,9 @@ pub fn lean_replay(
          def replayExpected : List ({row}) := ["
     );
     for (k, c) in cycles.iter().enumerate() {
-        let s = lit("register", &regs, &c.state).join(", ");
+        let s = [lit("register", &regs, &c.state), words(&c.words)]
+            .concat()
+            .join(", ");
         let out = lit("output", &outs, &c.outputs).join(", ");
         let sep = if k + 1 < cycles.len() { "," } else { "" };
         let _ = writeln!(o, "  ({{ {s} }}, {{ {out} }}, true, true){sep}");
@@ -396,9 +436,30 @@ fn gate(
     };
     let r = crate::comp::RESET_NAME;
     let mut names: Vec<&str> = Vec::new();
-    for (n, k, w, _) in &l.fields {
+    for (n, k, w, d) in &l.fields {
+        if *k == Some(Kind::Mem) {
+            // A memory: words of one width, at least one, each first
+            // word inside its width, as `Mem::with` gave them.
+            if *w == 0 || *d == 0 || *n == r {
+                return Err(format!(
+                    "a memory `{n}` of no width or no words, or named `{r}`"
+                ));
+            }
+            for (m, ws) in &l.init {
+                let wide = |v: &u128| *w < 128 && v >> *w != 0;
+                if m == n && (ws.len() > *d || ws.iter().any(wide)) {
+                    return Err(format!(
+                        "a memory `{n}` whose first words do not fit it"
+                    ));
+                }
+            }
+            names.push(n);
+            continue;
+        }
         if *k != Some(Kind::Reg) {
-            return Err(format!("a field `{n}` that is not a register"));
+            return Err(format!(
+                "a field `{n}` that is neither a register nor a memory"
+            ));
         }
         if *w == 0 || *n == r {
             return Err(format!("a register `{n}` of no width or named `{r}`"));
@@ -487,7 +548,39 @@ impl<'a> Gate<'a> {
     }
 
     fn is_reg(&self, n: &str) -> bool {
-        self.l.fields.iter().any(|(f, _, _, _)| *f == n)
+        self.l
+            .fields
+            .iter()
+            .any(|(f, k, _, _)| *f == n && *k == Some(Kind::Reg))
+    }
+
+    /// A memory's depth, or `None` for a name that is no memory.
+    fn mem(&self, n: &str) -> Option<usize> {
+        self.l
+            .fields
+            .iter()
+            .find(|(f, k, _, _)| *f == n && *k == Some(Kind::Mem))
+            .map(|(_, _, _, d)| *d)
+    }
+
+    /// An address of the memory `m` that cannot fall outside it: a name
+    /// whose every value is below the depth, or a number below it. A
+    /// read outside is `x` in Verilog, which the model does not hold.
+    fn address(&mut self, m: &str, a: &Expr) -> Result<(), String> {
+        let d = self.mem(m).unwrap_or(0) as u128;
+        match a {
+            Expr::Name(n)
+                if self.width(n) < 128 && 1u128 << self.width(n) <= d =>
+            {
+                self.name(n)
+            }
+            Expr::Num(k) if *k < d => self.row("num"),
+            a => Err(format!(
+                "{} as an address of the memory `{m}` of {d} words, which \
+                 could fall outside it",
+                kind(a)
+            )),
+        }
     }
 
     fn is_out(&self, n: &str) -> bool {
@@ -517,6 +610,9 @@ impl<'a> Gate<'a> {
             Stmt::Drive(Target::Name(t), e) if self.is_reg(t) => {
                 self.value(e, self.width(t), true)?;
                 self.row("drive")
+            }
+            Stmt::Drive(Target::Word(m, a), e) if self.mem(m).is_some() => {
+                self.mem_write(m, a, e)
             }
             Stmt::Drive(Target::Name(t), e) if top && self.is_out(t) => {
                 if self.outs_driven.contains(&t.as_str()) {
@@ -572,10 +668,19 @@ impl<'a> Gate<'a> {
         }
     }
 
+    fn mem_write(&mut self, m: &str, a: &Expr, e: &Expr) -> Result<(), String> {
+        self.address(m, a)?;
+        self.value(e, self.width(m), true)?;
+        self.row("mem_write")
+    }
+
     fn reg_drive(&mut self, t: &Target, e: &Expr) -> Result<(), String> {
         match t {
             Target::Name(n) if self.is_reg(n) => {
                 self.value(e, self.width(n), true)
+            }
+            Target::Word(m, a) if self.mem(m).is_some() => {
+                self.mem_write(m, a, e)
             }
             _ => {
                 Err("a drive under a condition of what is not a register"
@@ -750,6 +855,10 @@ impl<'a> Gate<'a> {
                 self.row("cond")
             }
             Expr::Index(a, i) => match (&**a, &**i) {
+                (Expr::Name(m), i) if self.mem(m).is_some() => {
+                    self.address(m, i)?;
+                    self.row("mem_read")
+                }
                 (Expr::Name(n), Expr::Num(k)) if *k < self.width(n) as u128 => {
                     self.name(n)?;
                     self.row("index_const")
@@ -1014,7 +1123,10 @@ impl Model<'_> {
                 let w = l.ewidth(a).max(l.ewidth(b));
                 self.side_w(a, w).max(self.side_w(b, w))
             }
-            Expr::Index(..) => 1,
+            Expr::Index(a, _) => match &**a {
+                Expr::Name(m) if self.is_mem(m) => l.width(m),
+                _ => 1,
+            },
             Expr::Slice(_, _, len) => *len,
             Expr::Cat(a, b) => self.sw(a) + self.sw(b),
             Expr::Sext(a, m) | Expr::Zext(a, m) => match l.ewidth(a) {
@@ -1122,6 +1234,20 @@ impl Model<'_> {
                     side(b)
                 )
             }
+            // A memory's word, before the edge's writes.
+            Expr::Index(a, i) if self.mem_of(a).is_some() => {
+                let m = self.mem_of(a).unwrap_or_default();
+                let ww = l.width(m);
+                ext(
+                    format!(
+                        "({}.toArray.getD {} 0#{ww})",
+                        id(m),
+                        self.address(i)
+                    ),
+                    ww,
+                    w,
+                )
+            }
             // The writer's bit of a one-bit value is the value itself,
             // or nought past it.
             Expr::Index(a, i)
@@ -1227,8 +1353,8 @@ impl Model<'_> {
             .ports
             .iter()
             .any(|(n, k, _, _)| n == reset && *k == Kind::In);
-        let regs: Vec<(&str, usize)> =
-            l.fields.iter().map(|(n, _, w, _)| (*n, *w)).collect();
+        let regs = fields(l, Kind::Reg);
+        let mems = memories(l);
         let mut ins: Vec<(&str, usize)> = Vec::new();
         let mut outs: Vec<(&str, usize)> = Vec::new();
         for (n, k, w, _) in &l.ports {
@@ -1245,16 +1371,34 @@ impl Model<'_> {
         let _ = writeln!(o, "namespace {}\n", id(&ns));
         let added_rst: &[(&str, &str)] =
             if declared { &[] } else { &[(reset, "Bool")] };
-        structure(&mut o, "State", &regs, &[]);
+        let mem_types: Vec<(&str, String)> = mems
+            .iter()
+            .map(|(n, w, d)| (*n, format!("Vector (BitVec {w}) {d}")))
+            .collect();
+        let mem_types: Vec<(&str, &str)> =
+            mem_types.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        structure(&mut o, "State", &regs, &mem_types);
         structure(&mut o, "Inputs", &ins, added_rst);
         structure(&mut o, "Outputs", &outs, &[]);
-        let _ = writeln!(o, "/-- The registers before the first edge. -/");
-        let inits: Vec<String> = regs
+        if mems.is_empty() {
+            let _ = writeln!(o, "/-- The registers before the first edge. -/");
+        } else {
+            let _ = writeln!(
+                o,
+                "/-- The registers and memories before the first edge. -/"
+            );
+        }
+        let mut inits: Vec<String> = regs
             .iter()
             .map(|(n, w)| {
                 format!("{} := {}", id(n), bits_lit(l.reg_init(n), *w))
             })
             .collect();
+        for (n, w, d) in &mems {
+            let first = l.init.iter().rev().find(|(m, _)| m == n);
+            let words = first.map(|(_, ws)| ws.as_slice()).unwrap_or(&[]);
+            inits.push(format!("{} := {}", id(n), words_lit(words, *w, *d)));
+        }
         let _ = writeln!(o, "def init : State := {{ {} }}\n", inits.join(", "));
         let _ = writeln!(
             o,
@@ -1280,6 +1424,9 @@ impl Model<'_> {
         let read = reads(p, comb);
         let is_read = |n: &str| read.iter().any(|r| r == n);
         for (n, _) in regs.iter().filter(|(n, _)| is_read(n)) {
+            let _ = writeln!(o, "  let {} := s'.{}", id(n), id(n));
+        }
+        for (n, _, _) in mems.iter().filter(|(n, _, _)| is_read(n)) {
             let _ = writeln!(o, "  let {} := s'.{}", id(n), id(n));
         }
         for (n, _) in ins
@@ -1325,8 +1472,21 @@ impl Model<'_> {
             self.stmt(&mut o, st, "  ");
         }
         let _ = writeln!(o, "  if {in_reset} then");
-        if !declared {
+        if !declared && mems.is_empty() {
             let _ = writeln!(o, "    n' := {}.init", id(&ns));
+        } else if !declared {
+            // The registers go back; a memory keeps the words it held
+            // before the edge, so a write under the reset is dropped.
+            let keep: Vec<String> = mems
+                .iter()
+                .map(|(n, _, _)| format!("{} := s'.{}", id(n), id(n)))
+                .collect();
+            let _ = writeln!(
+                o,
+                "    n' := {{ {}.init with {} }}",
+                id(&ns),
+                keep.join(", ")
+            );
         }
         let _ = writeln!(
             o,
@@ -1358,8 +1518,42 @@ impl Model<'_> {
                 let _ =
                     writeln!(o, "{ind}{to} := {{ {to} with {name} := {v} }}");
             }
-            Target::Word(..) => self.refuse("a memory write"),
+            Target::Word(m, a) => {
+                let v = self.assign(e, self.l.width(m));
+                let name = id(m);
+                let _ = writeln!(
+                    o,
+                    "{ind}n' := {{ n' with {name} := n'.{name}.setIfInBounds \
+                     {} {v} }}",
+                    self.address(a)
+                );
+            }
         }
+    }
+
+    /// A memory's address as a natural number: a name's value, or a
+    /// number. The gate admits no other.
+    fn address(&self, a: &Expr) -> String {
+        match a {
+            Expr::Num(k) => k.to_string(),
+            a => format!("{}.toNat", atom(self.own(a))),
+        }
+    }
+
+    /// The memory an expression names, if it names one.
+    fn mem_of<'e>(&self, e: &'e Expr) -> Option<&'e str> {
+        match e {
+            Expr::Name(m) if self.is_mem(m) => Some(m.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Whether `n` is a memory.
+    fn is_mem(&self, n: &str) -> bool {
+        self.l
+            .fields
+            .iter()
+            .any(|(f, k, _, _)| *f == n && *k == Some(Kind::Mem))
     }
 
     fn drives(&self, o: &mut String, ds: &[(Target, Expr)], ind: &str) {
@@ -1429,6 +1623,33 @@ impl Model<'_> {
             Stmt::Guard(_) => self.refuse("a guard (several waits)"),
         }
     }
+}
+
+/// The fields of the kind `k`, a register's name and width.
+fn fields(l: &Lowered, k: Kind) -> Vec<(&str, usize)> {
+    l.fields
+        .iter()
+        .filter(|(_, fk, _, _)| *fk == Some(k))
+        .map(|(n, _, w, _)| (*n, *w))
+        .collect()
+}
+
+/// The memories: a name, a word's width, and the number of words.
+fn memories(l: &Lowered) -> Vec<(&str, usize, usize)> {
+    l.fields
+        .iter()
+        .filter(|(_, k, _, _)| *k == Some(Kind::Mem))
+        .map(|(n, _, w, d)| (*n, *w, *d))
+        .collect()
+}
+
+/// A memory's words as a Lean `Vector` literal: the given first words,
+/// then nought, `d` in all.
+fn words_lit(words: &[u128], w: usize, d: usize) -> String {
+    let all: Vec<String> = (0..d)
+        .map(|k| format!("{}#{w}", words.get(k).copied().unwrap_or(0)))
+        .collect();
+    format!("#v[{}]", all.join(", "))
 }
 
 fn structure(
