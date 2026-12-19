@@ -13,6 +13,11 @@
 -- way, so the theorems below hold for every such run: a model whose
 -- assumption had narrowed would fail it, and one that had dropped its
 -- assumption would fail `step_asserts`.
+--
+-- The proofs are about the model's `asserts` as the generator printed
+-- them. That both of the digit's `check!` statements are in the model at
+-- all is guarded by the golden test of `lib/lean/ex_formal.lean`, not by
+-- these proofs: a model with a check left out would pass them.
 namespace «Digit»
 
 /-- The invariant: the count is a digit. -/

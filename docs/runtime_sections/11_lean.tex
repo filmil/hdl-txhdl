@@ -136,6 +136,10 @@ subtracts nine and the assumption dropped break the checks, a wrap past
 ten breaks the count staying a digit, an assumption narrowed to steps
 below two breaks the first theorem, and a wrap that always lands on
 nought, which keeps both checks true, breaks the sum.
+The proofs are about the model's \code{asserts} as the generator printed
+them: that both of the digit's \code{check!} statements are in the model
+at all is guarded by the golden test of \code{lib/lean/ex\_formal.lean},
+not by the proofs, which a model with a check left out would pass.
 
 The model is printed from \code{Lowered}, so a proof about it says
 nothing of the \code{\#[lower]} macro before it or of synthesis after
