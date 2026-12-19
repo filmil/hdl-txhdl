@@ -339,6 +339,94 @@ fn g_declared_rst_unread() -> Lowered {
     )
 }
 
+/// The unit with a memory `m` of `d` words of `w` bits added.
+fn with_mem(mut u: Lowered, w: usize, d: usize) -> Lowered {
+    u.fields.push(("m", Some(Kind::Mem), w, d));
+    u
+}
+
+fn word(m: &str, a: Expr) -> Target {
+    Target::Word(m.to_string(), a)
+}
+
+fn read(m: &str, a: Expr) -> Expr {
+    Expr::Index(Box::new(n(m)), Box::new(a))
+}
+
+/// A memory of four bytes: a write under an enable, and a read of
+/// another address that is an output, as `ex_mem`'s.
+fn g_mem_rw() -> Lowered {
+    with_mem(
+        unit(
+            "mem_rw",
+            &[],
+            &[("we", 1), ("wa", 2), ("wd", 8), ("ra", 2)],
+            &[("q", 8)],
+            Vec::new(),
+            vec![
+                Stmt::When(
+                    n("we"),
+                    vec![(word("m", n("wa")), n("wd"))],
+                    Vec::new(),
+                ),
+                drive("q", read("m", n("ra"))),
+            ],
+        ),
+        8,
+        4,
+    )
+}
+
+/// A memory with first words, read at a number, and read into a
+/// register at an address.
+fn g_mem_init() -> Lowered {
+    let mut u = with_mem(
+        unit(
+            "mem_init",
+            &[("r", 4)],
+            &[("ra", 2)],
+            &[("q", 4), ("p", 4)],
+            Vec::new(),
+            vec![
+                drive("r", read("m", n("ra"))),
+                drive("q", read("m", num(1))),
+                drive("p", n("r")),
+            ],
+        ),
+        4,
+        4,
+    );
+    u.init.push(("m".into(), vec![3, 5]));
+    u
+}
+
+/// A memory in a unit that declares `rst`: a write at a number on
+/// every edge, a second under an enable after it, a read at an address,
+/// and a read widened into a wider output.
+fn g_mem_paths() -> Lowered {
+    with_mem(
+        unit(
+            "mem_paths",
+            &[],
+            &[("rst", 1), ("we", 1), ("a", 2), ("d", 8)],
+            &[("q", 8), ("p", 16)],
+            Vec::new(),
+            vec![
+                Stmt::Drive(word("m", num(3)), n("d")),
+                Stmt::When(
+                    n("we"),
+                    vec![(word("m", n("a")), n("d"))],
+                    Vec::new(),
+                ),
+                drive("q", read("m", n("a"))),
+                drive("p", read("m", num(0))),
+            ],
+        ),
+        8,
+        4,
+    )
+}
+
 fn g_wide_target() -> Lowered {
     unit(
         "wide_target",
@@ -707,6 +795,21 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         g_declared_rst_unread,
         include_str!("../../../lean/declared_rst_unread.lean"),
     ),
+    (
+        "mem_rw",
+        g_mem_rw,
+        include_str!("../../../lean/mem_rw.lean"),
+    ),
+    (
+        "mem_init",
+        g_mem_init,
+        include_str!("../../../lean/mem_init.lean"),
+    ),
+    (
+        "mem_paths",
+        g_mem_paths,
+        include_str!("../../../lean/mem_paths.lean"),
+    ),
 ];
 
 /// Each golden unit prints the model checked in for it, and is admitted.
@@ -756,6 +859,8 @@ fn every_row_of_the_gate_has_a_golden() {
         "cat",
         "sext",
         "zext",
+        "mem_read",
+        "mem_write",
     ] {
         assert!(rows.contains(&r), "no golden shows the row `{r}`");
     }
@@ -896,6 +1001,7 @@ fn counter_edge(step: u128, reset: bool, count: u128, value: u128) -> Cycle {
         inputs: vec![("step", step)],
         reset,
         state: vec![("count", count)],
+        words: vec![],
         outputs: vec![("value", value)],
     }
 }
@@ -908,6 +1014,7 @@ fn a_replay_states_the_start_the_resets_and_the_checks() {
     let m = lean_replay(
         &counter("x"),
         &[("count", 0)],
+        &[],
         &[counter_edge(1, false, 1, 0), counter_edge(2, true, 0, 1)],
     );
     assert!(m.contains("theorem replay_init : init = { «count» := 0#4 }"));
@@ -925,10 +1032,15 @@ fn a_replay_of_a_declared_rst() {
         inputs: vec![("rst", rst), ("a", 0)],
         reset,
         state: vec![("c", 0)],
+        words: vec![],
         outputs: vec![("q", 0)],
     };
-    let m =
-        lean_replay(&g_declared_rst_unread(), &[("c", 0)], &[edge(1, true)]);
+    let m = lean_replay(
+        &g_declared_rst_unread(),
+        &[("c", 0)],
+        &[],
+        &[edge(1, true)],
+    );
     assert!(m.contains("{ «rst» := 1#1, «a» := 0#4 }"));
     assert!(!m.contains("«rst» := true"));
 }
@@ -940,15 +1052,16 @@ fn a_replay_whose_reset_is_not_its_rst() {
         inputs: vec![("rst", 0), ("a", 0)],
         reset: true,
         state: vec![("c", 0)],
+        words: vec![],
         outputs: vec![("q", 0)],
     };
-    lean_replay(&g_declared_rst_unread(), &[("c", 0)], &[edge]);
+    lean_replay(&g_declared_rst_unread(), &[("c", 0)], &[], &[edge]);
 }
 
 #[test]
 #[should_panic(expected = "a replay of no edges")]
 fn a_replay_of_no_edges() {
-    lean_replay(&counter("x"), &[("count", 0)], &[]);
+    lean_replay(&counter("x"), &[("count", 0)], &[], &[]);
 }
 
 #[test]
@@ -961,7 +1074,7 @@ fn a_replay_of_a_unit_the_gate_refuses() {
             clocks: Vec::new(),
         })
     });
-    lean_replay(&u, &[("count", 0)], &[counter_edge(0, false, 0, 0)]);
+    lean_replay(&u, &[("count", 0)], &[], &[counter_edge(0, false, 0, 0)]);
 }
 
 #[test]
@@ -969,7 +1082,7 @@ fn a_replay_of_a_unit_the_gate_refuses() {
 fn a_replay_with_an_unknown_name() {
     let mut e = counter_edge(0, false, 0, 0);
     e.inputs.push(("nope", 0));
-    lean_replay(&counter("x"), &[("count", 0)], &[e]);
+    lean_replay(&counter("x"), &[("count", 0)], &[], &[e]);
 }
 
 #[test]
@@ -977,7 +1090,7 @@ fn a_replay_with_an_unknown_name() {
 fn a_replay_with_a_name_twice() {
     let mut e = counter_edge(0, false, 0, 0);
     e.outputs.push(("value", 9));
-    lean_replay(&counter("x"), &[("count", 0)], &[e]);
+    lean_replay(&counter("x"), &[("count", 0)], &[], &[e]);
 }
 
 #[test]
@@ -985,13 +1098,13 @@ fn a_replay_with_a_name_twice() {
 fn a_replay_with_a_name_left_out() {
     let mut e = counter_edge(0, false, 0, 0);
     e.state.clear();
-    lean_replay(&counter("x"), &[("count", 0)], &[e]);
+    lean_replay(&counter("x"), &[("count", 0)], &[], &[e]);
 }
 
 #[test]
 #[should_panic(expected = "no value for the register `count`")]
 fn a_replay_with_no_start() {
-    lean_replay(&counter("x"), &[], &[counter_edge(0, false, 0, 0)]);
+    lean_replay(&counter("x"), &[], &[], &[counter_edge(0, false, 0, 0)]);
 }
 
 #[test]
@@ -1000,8 +1113,77 @@ fn a_replay_with_a_value_too_wide() {
     lean_replay(
         &counter("x"),
         &[("count", 0)],
+        &[],
         &[counter_edge(0, false, 0, 16)],
     );
+}
+
+/// One edge of `mem_rw`, its memory's words after it given.
+fn mem_edge(words: Vec<(&'static str, Vec<u128>)>) -> Cycle {
+    Cycle {
+        inputs: vec![("we", 1), ("wa", 1), ("wd", 5), ("ra", 0)],
+        reset: false,
+        state: vec![],
+        words,
+        outputs: vec![("q", 0)],
+    }
+}
+
+/// A replay states each memory's words, at the start and after every
+/// edge, as a vector of every word.
+#[test]
+fn a_replay_states_every_word() {
+    let m = lean_replay(
+        &g_mem_rw(),
+        &[],
+        &[("m", vec![0; 4])],
+        &[mem_edge(vec![("m", vec![0, 5, 0, 0])])],
+    );
+    assert!(m.contains(
+        "theorem replay_init : init = { «m» := #v[0#8, 0#8, 0#8, 0#8] }"
+    ));
+    assert!(m.contains("«m» := #v[0#8, 5#8, 0#8, 0#8]"));
+}
+
+#[test]
+#[should_panic(expected = "the unit has no memory `n`")]
+fn a_replay_with_an_unknown_memory() {
+    let w = vec![("m", vec![0; 4]), ("n", vec![0; 4])];
+    lean_replay(&g_mem_rw(), &[], &[("m", vec![0; 4])], &[mem_edge(w)]);
+}
+
+#[test]
+#[should_panic(expected = "the memory `m` is given twice")]
+fn a_replay_with_a_memory_twice() {
+    let w = vec![("m", vec![0; 4]), ("m", vec![0; 4])];
+    lean_replay(&g_mem_rw(), &[], &[("m", vec![0; 4])], &[mem_edge(w)]);
+}
+
+#[test]
+#[should_panic(expected = "a cycle has no words for the memory `m`")]
+fn a_replay_with_a_memory_left_out() {
+    lean_replay(&g_mem_rw(), &[], &[("m", vec![0; 4])], &[mem_edge(vec![])]);
+}
+
+#[test]
+#[should_panic(expected = "a cycle has no words for the memory `m`")]
+fn a_replay_with_no_start_words() {
+    let w = vec![("m", vec![0; 4])];
+    lean_replay(&g_mem_rw(), &[], &[], &[mem_edge(w)]);
+}
+
+#[test]
+#[should_panic(expected = "3 words for the memory `m` of 4")]
+fn a_replay_with_too_few_words() {
+    let w = vec![("m", vec![0; 3])];
+    lean_replay(&g_mem_rw(), &[], &[("m", vec![0; 4])], &[mem_edge(w)]);
+}
+
+#[test]
+#[should_panic(expected = "a word wider than the memory `m` of 8 bits")]
+fn a_replay_with_a_word_too_wide() {
+    let w = vec![("m", vec![0, 256, 0, 0])];
+    lean_replay(&g_mem_rw(), &[], &[("m", vec![0; 4])], &[mem_edge(w)]);
 }
 
 /// A test that a unit is refused, and for what.
@@ -1013,6 +1195,103 @@ macro_rules! refused {
         }
     };
 }
+
+/// A memory of four bytes, its unit given the drive `s`.
+fn mem_unit(s: Stmt) -> Lowered {
+    with_mem(
+        unit(
+            "x",
+            &[],
+            &[("a2", 2), ("a3", 3), ("d", 8)],
+            &[("q", 8)],
+            Vec::new(),
+            vec![s, drive("q", read("m", n("a2")))],
+        ),
+        8,
+        4,
+    )
+}
+
+refused!(
+    a_memory_address_too_wide,
+    "could fall outside it",
+    mem_unit(drive("q", read("m", n("a3"))))
+);
+refused!(
+    a_memory_address_past_the_end,
+    "could fall outside it",
+    mem_unit(Stmt::Drive(word("m", num(4)), n("d")))
+);
+refused!(
+    a_memory_write_at_a_computed_address,
+    "could fall outside it",
+    mem_unit(Stmt::Drive(word("m", bin("+", n("a2"), num(1))), n("d")))
+);
+refused!(
+    a_memory_read_whole,
+    "a read of `m`",
+    mem_unit(drive("q", n("m")))
+);
+refused!(
+    a_memory_read_in_a_sum,
+    "as an operand of arithmetic",
+    mem_unit(drive("q", bin("+", read("m", n("a2")), num(1))))
+);
+refused!(
+    a_memory_written_whole,
+    "a drive of a memory",
+    mem_unit(drive("m", n("d")))
+);
+refused!(
+    a_word_of_what_is_not_a_memory,
+    "a drive of a memory",
+    mem_unit(Stmt::Drive(word("q", n("a2")), n("d")))
+);
+refused!(
+    a_memory_of_no_words,
+    "of no width or no words",
+    with(|u| u.fields.push(("m", Some(Kind::Mem), 8, 0)))
+);
+refused!(
+    a_memory_of_no_width,
+    "of no width or no words",
+    with(|u| u.fields.push(("m", Some(Kind::Mem), 0, 4)))
+);
+refused!(
+    a_memory_named_rst,
+    "or named `rst`",
+    with(|u| u.fields.push(("rst", Some(Kind::Mem), 8, 4)))
+);
+refused!(
+    a_memory_with_more_first_words_than_words,
+    "whose first words do not fit it",
+    with(|u| {
+        u.fields.push(("m", Some(Kind::Mem), 4, 2));
+        u.init.push(("m".into(), vec![1, 2, 3]));
+    })
+);
+refused!(
+    a_memory_with_a_first_word_too_wide,
+    "whose first words do not fit it",
+    with(|u| {
+        u.fields.push(("m", Some(Kind::Mem), 4, 2));
+        u.init.push(("m".into(), vec![16]));
+    })
+);
+refused!(
+    a_memory_given_first_words_twice,
+    "given its first words twice",
+    with(|u| {
+        u.fields.push(("m", Some(Kind::Mem), 4, 2));
+        u.init.push(("m".into(), vec![1]));
+        u.init.push(("m".into(), vec![2]));
+    })
+);
+refused!(
+    first_words_for_a_register,
+    "which is no memory",
+    with(|u| u.init.push(("count".into(), vec![1])))
+);
 
 /// The counter with `f` applied to it.
 fn with(f: impl FnOnce(&mut Lowered)) -> Lowered {
@@ -1079,11 +1358,6 @@ refused!(
     a_falling_edge,
     "a falling edge",
     with(|u| u.procs[0].falling = true)
-);
-refused!(
-    a_memory,
-    "a field `words`",
-    with(|u| u.fields.push(("words", Some(Kind::Mem), 8, 16)))
 );
 refused!(
     a_field_not_a_register,

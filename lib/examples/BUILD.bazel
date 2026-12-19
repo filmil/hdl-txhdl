@@ -825,6 +825,92 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# The scratchpad's Lean model and a run replayed in it (issue 2105):
+# `ex_mem --lean-replay` prints both, every word of its memory after every
+# edge among them, and Lean proves the model does what the run did. Each
+# planted copy changes the model inside the printed file and must break
+# the replay: a write that lands one address off, a reset that clears
+# the memory rather than keeping it, a read that sees the edge's own
+# write, and a first word that no edge reads or writes, which only the
+# comparison of every word can catch. A planted copy's genrule fails
+# when its patch changed nothing.
+genrule(
+    name = "ex_mem_replay",
+    outs = ["ex_mem_replay.lean"],
+    cmd = "$(execpath :ex_mem) --lean-replay > $@",
+    tools = [":ex_mem"],
+)
+
+# name, the patch, the theorem it breaks, the words of its statement.
+_MEM_PLANTED = [
+    (
+        "write_off",
+        "s/setIfInBounds «waddr».toNat/setIfInBounds («waddr».toNat + 1)/",
+        "replay",
+        "runStates init replayInputs = replayExpected",
+    ),
+    (
+        "reset_clears",
+        "s/{ «Scratch».init with «m» := s'.«m» }/«Scratch».init/",
+        "replay",
+        "runStates init replayInputs = replayExpected",
+    ),
+    (
+        "read_after_write",
+        "s/(«m».toArray.getD/(n'.«m».toArray.getD/",
+        "replay",
+        "runStates init replayInputs = replayExpected",
+    ),
+    (
+        "unread_word",
+        "/^def init/s/0#8, 0#8] }/1#8, 0#8] }/",
+        "replay_init",
+        "init = {",
+    ),
+]
+
+[genrule(
+    name = "ex_mem_replay_" + name,
+    srcs = [":ex_mem_replay"],
+    outs = ["ex_mem_replay_%s.lean" % name],
+    cmd = "sed \"%s\" $< > $@ && ! cmp -s $< $@" % patch,
+) for name, patch, _, _ in _MEM_PLANTED]
+
+lean_check(
+    name = "ex_mem_replay_test",
+    srcs = [":ex_mem_replay"],
+    rejects = {
+        ":ex_mem_replay_" + name: words
+        for name, _, _, words in _MEM_PLANTED
+    },
+)
+
+# The table's Lean model and a run replayed in it (issue 2105): a unit
+# with registers and a memory, so that a reset is seen to put the
+# registers back while it keeps the words. The planted copy is a reset
+# that keeps the registers as well, which the replay must reject.
+genrule(
+    name = "ex_with_replay",
+    outs = ["ex_with_replay.lean"],
+    cmd = "$(execpath :ex_with) --lean-replay > $@",
+    tools = [":ex_with"],
+)
+
+genrule(
+    name = "ex_with_replay_reset_keeps",
+    srcs = [":ex_with_replay"],
+    outs = ["ex_with_replay_reset_keeps.lean"],
+    cmd = "sed \"s/{ «Tally».init with «words» := s'.«words» }/s'/\" $< > $@ && ! cmp -s $< $@",
+)
+
+lean_check(
+    name = "ex_with_replay_test",
+    srcs = [":ex_with_replay"],
+    rejects = {
+        ":ex_with_replay_reset_keeps": "runStates init replayInputs = replayExpected",
+    },
+)
+
 # An immediate decoder, lowered:  bazel run //lib/examples:ex_imm
 rust_binary(
     name = "ex_imm",
