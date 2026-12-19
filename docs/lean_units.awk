@@ -27,12 +27,14 @@ mode == "refused" && $3 != "admitted" {
 }
 END {
     if (mode != "refused") exit
-    # The largest group first; equal groups in the order they appear.
-    for (i = 1; i <= groups; i++)
-        for (j = i + 1; j <= groups; j++)
-            if (count[order[j]] > count[order[i]]) {
-                t = order[i]; order[i] = order[j]; order[j] = t
-            }
+    # The largest group first; equal groups in the order they appear,
+    # by an insertion sort, which moves a group only past smaller ones.
+    for (i = 2; i <= groups; i++) {
+        g = order[i]
+        for (j = i - 1; j >= 1 && count[order[j]] < count[g]; j--)
+            order[j + 1] = order[j]
+        order[j + 1] = g
+    }
     for (i = 1; i <= groups; i++) {
         g = order[i]
         n = split(substr(exs[g], 2), list, SUBSEP)

@@ -71,7 +71,7 @@ ex_sorted	sorted	a synchroniser or an array of registers	a synchroniser's regist
 ex_start	shell	child units	children
 ex_start	shell_ticker	admitted	replayed; a different start
 ex_stream_alu	stream_alu	a channel or pad port	a channel or pad port inp
-ex_subfield	subfield	admitted	replayed; a different start
+ex_subfield	subfield	admitted	replayed; a field one bit off its place
 ex_tie	stepped_acc	an expression form outside the table	+ as an operand of arithmetic
 ex_tie	stepped	child units	children
 ex_valif	choose	an expression form outside the table	a choice as a choice's branch, in the wire by_if_w

@@ -46,9 +46,10 @@ this collaboration and includes the prompt sequence verbatim.}%
 TxHDL prints a model of a lowered unit in Lean~4: a state of registers
 and memories, the unit's inputs and outputs, a starting state and a
 step function for one clock edge, over bit vectors of the widths the
-netlist writers use. Lean checks that every printed model is well
-formed, that the model reproduces a run of the Rust simulator edge by
-edge for each unit that has a replay, and, for one unit, properties
+netlist writers use. Lean checks that every golden model and every
+replayed model is well formed, that the model reproduces a run of the
+Rust simulator edge by edge for each unit that has a replay, and,
+for one unit, properties
 that hold for every input. This report states what those checks
 establish and what they leave to trust, which units the model covers,
 and where it stops.
@@ -65,7 +66,8 @@ TxHDL.
 Three kinds of check run in every build, and each establishes less
 than the next one might suggest.
 
-\textbf{A model elaborates.} Lean~4.36.0 reads each printed model and
+\textbf{A model elaborates.} Lean~4.36.0 reads each golden model, one
+per construct the gate admits, and each model printed with a replay, and
 accepts it with no error, no \code{sorry} and no warning. This shows
 that the model is well formed Lean. It does not show that the model
 means what the Verilog means.
@@ -90,13 +92,20 @@ are inductions closed by \code{omega}.
 What all of this trusts is short, and it is the boundary of the
 claims above:
 \begin{itemize}
+\item \textbf{The lowering.} The model is printed from the unit's
+  lowering, the same one the Verilog and VHDL writers read. That the
+  lowering does what the Rust unit does is not proved; it is checked by
+  simulating the netlists against the unit's runs and, for a replayed
+  unit, by its replay.
 \item \textbf{The printer.} That the printed model means what the
-  Verilog means is not proved. It rests on the gate, which admits only
-  the constructs in its table and refuses everything else by name; on
-  the golden models, one per construct; and on the replays, which
-  compare the model with the simulator whose runs the Verilog is also
-  simulated against. The model and the Verilog therefore agree on the
-  inputs those runs share.
+  Verilog means is not proved, and neither are the statements a replay
+  prints around its run. It rests on the gate, which admits only the
+  constructs in its table and refuses everything else by name; on the
+  golden models, one per construct; and on the replays, which compare
+  the model with runs of the simulator the Verilog is also simulated
+  against. A replay's run is its example's, with a reset added in two
+  of them, so the model and the Verilog agree on the inputs those runs
+  share, and no more.
 \item \textbf{Lean's kernel.} Every proof is \code{decide} or an
   induction checked by the kernel. No proof uses \code{native\_decide}
   or \code{bv\_decide}, so none trusts Lean's compiler.
@@ -127,6 +136,7 @@ Figure~\ref{fig:l-path} shows where each claim comes from.
 \foreach \a/\b in {unit/low, low/gate, gate/print, print/elab,
     elab/replay, replay/proof}
   \draw[arr] (\a) -- (\b);
+\node[note, right=4mm of low] {trusted: netlist simulations, replays};
 \node[note, right=4mm of gate] {checked by tests of the gate};
 \node[note, right=4mm of print] {trusted: goldens, replays};
 \node[note, right=4mm of elab] {checked: well formed};
@@ -150,8 +160,10 @@ one-armed \code{if} and checks the gate's table lists. A unit outside
 the table fails with a message that names the first construct it does
 not cover, and never with a wrong model.
 
-The examples with one process and no foreign module, 55 of them,
-lower 77 units. The gate admits 9 of them, listed in
+There are 55 examples with one process and no foreign module. Of them,
+50 lower 77 units between them, four lower none, and one,
+\code{ex\_clock}, is not built as a program. The gate admits 9 of the
+77 units, listed in
 Table~\ref{tab:l-admitted}, and refuses 68, grouped by reason in
 Table~\ref{tab:l-refused}. Both tables are rendered from
 \code{docs/lean\_units.tsv}, which records the gate's verdict on every
@@ -172,19 +184,23 @@ Example & Unit & Replay, and the planted copy it rejects \\
 \end{tabular}
 \end{table}
 
-Each replay has at least one planted copy of the model that its test
-must reject: a model changed in one place, aimed at what its example
-shows, such as a reset that keeps a count it should clear, a different
-starting value, or a write that lands one address off. A copy whose
+Each replay has at least one planted copy that its test must reject: a
+copy changed in one place, aimed at what its example shows. Most change
+the model, such as a reset that keeps a count it should clear, a
+different starting value, a field taken one bit off its place, or a
+write that lands one address off; a few change the run's record
+instead, such as the wide accumulator's sum, altered only above bit
+128, which shows that the high bits are compared. A copy must fail by
+\code{decide}'s verdict on the statement it names, and a copy whose
 change did not apply fails its own build, so a test cannot pass by
-rejecting an unchanged model.
+rejecting an unchanged model or one that does not elaborate.
 
 The ring of \code{ex\_cast}, a memory of 256 words, is admitted and
 not replayed. A replay states every word of every memory after every
 edge, and deciding a replay of 16 edges took Lean's kernel about four
 minutes and 15\,GB, which is too much for a test that runs in every
-build. A replay that states a memory's changes per edge instead is
-tracked in issue~2112.
+build. Its model is therefore not elaborated by any test. A replay that
+states a memory's changes per edge instead is tracked in issue~2112.
 
 \begin{table}[t]
 \centering
@@ -222,9 +238,11 @@ word, output, check and assumption, and it says nothing of inputs the
 run did not take. Only the digit of \code{ex\_formal} has properties
 proved for every input.
 
-A value wider than 128 bits is given to a replay as its limbs and
-printed in hex, and for a unit wider than 256 bits the replay raises
-Lean's threshold for powers of two to its widest value. Without that,
+A unit with a value wider than 128 bits gives every value of its replay
+as limbs, and a value of $2^{128}$ or more is printed in hex. A memory's
+words must fit 128 bits. For a unit with any value wider than 256 bits,
+its wires and the parts of its expressions included, the replay raises
+Lean's threshold for powers of two to that width. Without that,
 Lean leaves a power such as $2^{300}$ unevaluated and warns, and a
 warning fails the check.
 
