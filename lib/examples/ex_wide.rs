@@ -9,7 +9,10 @@
 //! the 258-bit square of a 129-bit value. The netlist is checked
 //! against the trace under nvc and Verilator.
 use txhdl::comp::trace::{stop, Wave};
-use txhdl::comp::{signal, Clock, DefaultClock, In, Out, Reg, Running, Unit};
+use txhdl::comp::{
+    set_reset, signal, Clock, DefaultClock, In, Out, Reg, Running, Unit,
+};
+use txhdl::netlist::lean::{lean, lean_replay, Cycle};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, when, Trace};
 
@@ -88,7 +91,100 @@ impl Unit for Acc {
     }
 }
 
+/// The accumulator's run for `--lean-replay`: the run of `main` with a
+/// reset added after it, every value given as its limbs, low first,
+/// with the registers after every edge. It prints the unit's Lean model
+/// with the run replayed in it, so that every bit of the 256-bit sum,
+/// the 300-bit pieces and the 258-bit square is compared, the bits
+/// above the first 128 among them (issue 2105).
+fn lean_replay_run() {
+    let (x_out, x) = signal::<W, DefaultClock>();
+    let (clear_out, clear) = signal::<Bit, DefaultClock>();
+    let (sum_out, sum) = signal::<W, DefaultClock>();
+    let (mid_out, mid) = signal::<U<8>, DefaultClock>();
+    let (top_out, top) = signal::<U<8>, DefaultClock>();
+    let (low_out, low) = signal::<Odd, DefaultClock>();
+    let (field_out, field) = signal::<F, DefaultClock>();
+    let (swapped_out, swapped) = signal::<T, DefaultClock>();
+    let (ext_out, ext) = signal::<T, DefaultClock>();
+    let (grown_out, grown) = signal::<T, DefaultClock>();
+    let (cut_out, cut) = signal::<Odd, DefaultClock>();
+    let (square_out, square) = signal::<Sq, DefaultClock>();
+    let mut acc = Acc::default();
+    let (a, d) = (acc.acc, acc.down);
+    let regs = || {
+        vec![
+            ("acc", a.get().limbs().to_vec()),
+            ("down", d.get().limbs().to_vec()),
+        ]
+    };
+    let init = regs();
+    let outs = (
+        sum_out,
+        mid_out,
+        top_out,
+        low_out,
+        field_out,
+        swapped_out,
+        ext_out,
+        grown_out,
+        cut_out,
+        square_out,
+    );
+    let mut sim = Running::new(acc.run((x, clear), outs));
+    let ones = u128::MAX;
+    let steps: [(W, bool, bool); 9] = [
+        (W::default(), true, false),
+        (W::from_limbs([ones, 0]), false, false),
+        (W::from_limbs([1, 0]), false, false),
+        (W::from_limbs([0, 1 << 127]), false, false),
+        (W::from_limbs([ones, ones]), false, false),
+        (W::from_limbs([5, 7]), false, false),
+        (W::default(), true, false),
+        (W::default(), true, false),
+        (W::from_limbs([3, 3]), false, true),
+    ];
+    let mut cycles = Vec::new();
+    for (v, c, reset) in steps {
+        set_reset(reset);
+        x_out.set(v);
+        clear_out.set(Bit::from_bool(c));
+        sim.cycle();
+        cycles.push(Cycle {
+            inputs: vec![
+                ("x", v.limbs().to_vec()),
+                ("clear", vec![u128::from(c)]),
+            ],
+            reset,
+            state: regs(),
+            words: vec![],
+            outputs: vec![
+                ("sum", sum.get().limbs().to_vec()),
+                ("mid", mid.get().limbs().to_vec()),
+                ("top", top.get().limbs().to_vec()),
+                ("low", low.get().limbs().to_vec()),
+                ("field", field.get().limbs().to_vec()),
+                ("swapped", swapped.get().limbs().to_vec()),
+                ("ext", ext.get().limbs().to_vec()),
+                ("grown", grown.get().limbs().to_vec()),
+                ("cut", cut.get().limbs().to_vec()),
+                ("square", square.get().limbs().to_vec()),
+            ],
+        });
+    }
+    set_reset(false);
+    stop();
+    let net = Acc::lowered("acc");
+    print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
+}
+
 fn main() {
+    // With --lean-replay, the accumulator's Lean model and a run
+    // replayed in it (issue 2105).
+    if std::env::args().any(|a| a == "--lean-replay") {
+        lean_replay_run();
+        return;
+    }
     let (x_out, x) = signal::<W, DefaultClock>();
     let (clear_out, clear) = signal::<Bit, DefaultClock>();
     let (sum_out, sum) = signal::<W, DefaultClock>();

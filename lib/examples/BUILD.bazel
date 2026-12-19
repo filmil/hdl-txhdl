@@ -1362,8 +1362,10 @@ lean_check(
 # planted copy that must break it, aimed at what its example shows: a
 # reset that keeps the count, for the two with a reset in their run, and
 # a different start, for the child whose start `Default` gives and for
-# the unit whose fields come from a struct port. A copy's genrule fails
-# when its patch changed nothing.
+# the unit whose fields come from a struct port; and, for the wide
+# accumulator, a recorded sum that differs only above bit 128, so that
+# the high limbs are seen to be compared. A copy's genrule fails when
+# its patch changed nothing.
 # example, the patch, the words of the statement it breaks.
 _MORE_REPLAYS = [
     (
@@ -1385,6 +1387,11 @@ _MORE_REPLAYS = [
         "ex_subfield",
         "/^def init/s/«rlo» := 0#8/«rlo» := 1#8/",
         "init = {",
+    ),
+    (
+        "ex_wide",
+        "/^def replayExpected/,/^]/s/«sum» := 0x1\\(0\\{31\\}7\\)#256/«sum» := 0x3\\1#256/",
+        "runStates init replayInputs = replayExpected",
     ),
 ]
 
