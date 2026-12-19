@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# lean_check, which elaborates a Lean file with the pinned Lean 4
+# release of //third_party/lean (issue 2105).
+load(":defs.bzl", "lean_check")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["check.sh"])
+
+# The check checked: a type error, a sorry and a linter warning each
+# fail it, so a check that passed everything would fail here.
+lean_check(
+    name = "rejects_test",
+    srcs = [
+        "testdata/type_error.lean",
+        "testdata/unused.lean",
+        "testdata/uses_sorry.lean",
+    ],
+    reject = True,
+)
