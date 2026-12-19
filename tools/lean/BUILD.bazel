@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# lean_check, which elaborates a Lean file with the pinned Lean 4
+# lean_check, which elaborates Lean files with the pinned Lean 4
 # release of //third_party/lean (issue 2105).
 load(":defs.bzl", "lean_check")
 
@@ -7,14 +7,15 @@ package(default_visibility = ["//visibility:public"])
 
 exports_files(["check.sh"])
 
-# The check checked: a type error, a sorry and a linter warning each
-# fail it, so a check that passed everything would fail here.
+# The check checked. Each bad file must fail with its own message, and
+# the good one must elaborate, so that a Lean that cannot run, which
+# fails every file with none of these messages, fails the test.
 lean_check(
     name = "rejects_test",
-    srcs = [
-        "testdata/type_error.lean",
-        "testdata/unused.lean",
-        "testdata/uses_sorry.lean",
-    ],
-    reject = True,
+    srcs = ["testdata/good.lean"],
+    rejects = {
+        "testdata/type_error.lean": "type mismatch",
+        "testdata/unused.lean": "is not explicitly referenced",
+        "testdata/uses_sorry.lean": "declaration uses",
+    },
 )

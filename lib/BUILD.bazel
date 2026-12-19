@@ -48,7 +48,10 @@ rust_test(
 filegroup(
     name = "lean_models",
     # do not sort
-    srcs = glob(["lean/*.lean"]),
+    srcs = glob(
+        ["lean/*.lean"],
+        allow_empty = False,
+    ),
 )
 
 # Every model elaborated by the pinned Lean 4.36.0: the test passes when
