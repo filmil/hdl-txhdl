@@ -86,20 +86,66 @@ pub fn lean(unit: &Lowered) -> String {
     m.print(&procs[0], &comb)
 }
 
+/// A value in a replay: a `u128`, or, for a value wider than 128 bits,
+/// its limbs, low first, as `U::limbs` gives them.
+pub trait ReplayValue {
+    /// The value's limbs, low first.
+    fn limbs(&self) -> Vec<u128>;
+}
+
+impl ReplayValue for u128 {
+    fn limbs(&self) -> Vec<u128> {
+        vec![*self]
+    }
+}
+
+impl ReplayValue for Vec<u128> {
+    fn limbs(&self) -> Vec<u128> {
+        self.clone()
+    }
+}
+
+/// Whether limbs, low first, hold no bit at or above `w`.
+fn fits(ls: &[u128], w: usize) -> bool {
+    ls.iter().enumerate().all(|(i, v)| {
+        let lo = 128 * i;
+        if lo >= w {
+            *v == 0
+        } else {
+            w - lo >= 128 || v >> (w - lo) == 0
+        }
+    })
+}
+
+/// Limbs, low first, as a Lean number: in decimal when the value fits
+/// one limb, as a `u128` has always been printed, and in hex past it.
+fn nat(ls: &[u128]) -> String {
+    let top = ls.iter().rposition(|v| *v != 0).unwrap_or(0);
+    if top == 0 {
+        return format!("{}", ls.first().copied().unwrap_or(0));
+    }
+    let mut s = format!("0x{:x}", ls[top]);
+    for v in ls[..top].iter().rev() {
+        s.push_str(&format!("{v:032x}"));
+    }
+    s
+}
+
 /// One edge of a run, for [`lean_replay`], by name. A name is the
-/// unit's own, as the model prints it.
-pub struct Cycle {
+/// unit's own, as the model prints it. A value is a `u128`, or for a
+/// unit with a value wider than 128 bits, every value is limbs.
+pub struct Cycle<V: ReplayValue = u128> {
     /// Each input's value at the edge. A unit that declares `rst` has
     /// it here; a unit the netlist adds the reset to has not.
-    pub inputs: Vec<(&'static str, u128)>,
+    pub inputs: Vec<(&'static str, V)>,
     /// Whether the reset was asserted at the edge.
     pub reset: bool,
     /// Each register's value after the edge.
-    pub state: Vec<(&'static str, u128)>,
+    pub state: Vec<(&'static str, V)>,
     /// Each memory's words after the edge, all of them, in order.
     pub words: Vec<(&'static str, Vec<u128>)>,
     /// Each output's value the edge drove.
-    pub outputs: Vec<(&'static str, u128)>,
+    pub outputs: Vec<(&'static str, V)>,
 }
 
 /// The replay of a run in Lean (issue 2105). Printed after the unit's
@@ -122,11 +168,11 @@ pub struct Cycle {
 /// name the unit has not, a name given twice and a name left out; on a
 /// value wider than its port or register; and, for a unit that declares
 /// `rst`, on an edge whose `reset` is not its `rst` input.
-pub fn lean_replay(
+pub fn lean_replay<V: ReplayValue>(
     unit: &Lowered,
-    init: &[(&'static str, u128)],
+    init: &[(&'static str, V)],
     init_words: &[(&'static str, Vec<u128>)],
-    cycles: &[Cycle],
+    cycles: &[Cycle<V>],
 ) -> String {
     let (l, ..) = admitted(unit)
         .unwrap_or_else(|why| panic!("lean: unit `{}` has {why}", unit.name));
@@ -178,8 +224,25 @@ pub fn lean_replay(
             .collect()
     };
     let (ins, outs) = (of(Kind::In), of(Kind::Out));
+    // Lean leaves a power of two above 2^256 unevaluated, with a warning,
+    // unless told otherwise; a unit wider than that raises the threshold
+    // to its widest value for the two theorems, and no other unit does.
+    // The option goes before a theorem's doc comment, which must stand
+    // right before the theorem.
+    let widest = l
+        .ports
+        .iter()
+        .map(|(_, _, w, _)| *w)
+        .chain(l.fields.iter().map(|(_, _, w, _)| *w))
+        .max()
+        .unwrap_or(0);
+    let opt = if widest > 256 {
+        format!("set_option exponentiation.threshold {widest} in\n")
+    } else {
+        String::new()
+    };
     // A record literal of every field, each given once, at its width.
-    let lit = |what: &str, fs: &[(&str, usize)], vs: &[(&str, u128)]| {
+    let lit = |what: &str, fs: &[(&str, usize)], vs: &[(&str, V)]| {
         for (k, (m, _)) in vs.iter().enumerate() {
             assert!(
                 fs.iter().any(|(n, _)| n == m),
@@ -192,15 +255,16 @@ pub fn lean_replay(
         }
         let mut parts = Vec::new();
         for (n, w) in fs {
-            let v = vs.iter().find(|(m, _)| m == n).map(|(_, v)| *v);
+            let v = vs.iter().find(|(m, _)| m == n).map(|(_, v)| v.limbs());
             let v = v.unwrap_or_else(|| {
                 panic!("lean: a cycle has no value for the {what} `{n}`")
             });
+            let shown = nat(&v);
             assert!(
-                *w >= 128 || v >> *w == 0,
-                "lean: {v} is wider than the {what} `{n}` of {w} bits"
+                fits(&v, *w),
+                "lean: {shown} is wider than the {what} `{n}` of {w} bits"
             );
-            parts.push(format!("{} := {v}#{w}", id(n)));
+            parts.push(format!("{} := {shown}#{w}", id(n)));
         }
         parts
     };
@@ -217,7 +281,7 @@ pub fn lean_replay(
     let _ = writeln!(o, "namespace {}\n", id(&ns));
     let _ = writeln!(
         o,
-        "/-- The model starts where the run started. -/\n\
+        "{opt}/-- The model starts where the run started. -/\n\
          theorem replay_init : init = {{ {} }} := by\n  decide\n",
         [lit("register", &regs, init), words(init_words)]
             .concat()
@@ -229,7 +293,8 @@ pub fn lean_replay(
         if declared {
             let v = c.inputs.iter().find(|(n, _)| *n == reset);
             assert!(
-                v.map(|(_, v)| *v != 0) == Some(c.reset),
+                v.map(|(_, v)| v.limbs().iter().any(|l| *l != 0))
+                    == Some(c.reset),
                 "lean: edge {k}'s reset is not its `{reset}` input"
             );
         } else {
@@ -267,9 +332,9 @@ pub fn lean_replay(
     );
     let _ = writeln!(
         o,
-        "/-- The model does what the run did, on every edge of it. -/\n\
-         theorem replay : runStates init replayInputs = replayExpected := \
-         by\n  decide\n"
+        "{opt}/-- The model does what the run did, on every edge of it. \
+         -/\ntheorem replay : runStates init replayInputs = \
+         replayExpected := by\n  decide\n"
     );
     let _ = writeln!(o, "end {}", id(&ns));
     o

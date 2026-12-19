@@ -1118,6 +1118,83 @@ fn a_replay_with_a_value_too_wide() {
     );
 }
 
+/// A register of 200 bits, loaded from an input and driven out.
+fn wide_unit() -> Lowered {
+    unit(
+        "wide",
+        &[("r", 200)],
+        &[("a", 200)],
+        &[("q", 200)],
+        Vec::new(),
+        vec![drive("r", n("a")), drive("q", n("r"))],
+    )
+}
+
+/// One edge of `wide_unit`, every value as limbs, low first.
+fn wide_edge(a: Vec<u128>, r: Vec<u128>, q: Vec<u128>) -> Cycle<Vec<u128>> {
+    Cycle {
+        inputs: vec![("a", a)],
+        reset: false,
+        state: vec![("r", r)],
+        words: vec![],
+        outputs: vec![("q", q)],
+    }
+}
+
+/// A value wider than 128 bits is given as limbs and printed in hex,
+/// every limb of it; one that fits one limb is printed as a `u128` is.
+#[test]
+fn a_replay_of_a_wide_value() {
+    let m = lean_replay(
+        &wide_unit(),
+        &[("r", vec![7, 1])],
+        &[],
+        &[wide_edge(vec![3], vec![3], vec![7, 1])],
+    );
+    assert!(m.contains(
+        "theorem replay_init : init = \
+         { \u{ab}r\u{bb} := 0x100000000000000000000000000000007#200 }"
+    ));
+    assert!(m.contains("\u{ab}a\u{bb} := 3#200"));
+    // Not past 256 bits, so Lean's threshold is left as it is.
+    assert!(!m.contains("exponentiation.threshold"));
+}
+
+/// A unit wider than 256 bits raises Lean's threshold for powers of two
+/// to its widest value, for both theorems.
+#[test]
+fn a_replay_wider_than_256_bits_raises_the_threshold() {
+    let u = unit(
+        "wider",
+        &[("r", 300)],
+        &[("a", 300)],
+        &[("q", 300)],
+        Vec::new(),
+        vec![drive("r", n("a")), drive("q", n("r"))],
+    );
+    let e = Cycle {
+        inputs: vec![("a", vec![1])],
+        reset: false,
+        state: vec![("r", vec![1])],
+        words: vec![],
+        outputs: vec![("q", vec![0])],
+    };
+    let m = lean_replay(&u, &[("r", vec![0])], &[], &[e]);
+    let opt = "set_option exponentiation.threshold 300 in\n/-- The model";
+    assert_eq!(m.matches(opt).count(), 2);
+}
+
+#[test]
+#[should_panic(expected = "is wider than the register `r` of 200 bits")]
+fn a_replay_with_a_wide_value_too_wide() {
+    lean_replay(
+        &wide_unit(),
+        &[("r", vec![0, 1 << 72])],
+        &[],
+        &[wide_edge(vec![0], vec![0], vec![0])],
+    );
+}
+
 /// One edge of `mem_rw`, its memory's words after it given.
 fn mem_edge(words: Vec<(&'static str, Vec<u128>)>) -> Cycle {
     Cycle {
