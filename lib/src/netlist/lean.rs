@@ -71,6 +71,121 @@ pub fn lean(unit: &Lowered) -> String {
     m.print(&procs[0], &comb)
 }
 
+/// One edge of a run, for [`lean_replay`]: each input's value at the
+/// edge, each register's value after it, and each output's value the
+/// edge drove, by name. A name is the unit's own, as the model prints
+/// it.
+pub struct Cycle {
+    /// Each input's value at the edge.
+    pub inputs: Vec<(&'static str, u128)>,
+    /// Each register's value after the edge.
+    pub state: Vec<(&'static str, u128)>,
+    /// Each output's value the edge drove.
+    pub outputs: Vec<(&'static str, u128)>,
+}
+
+/// The replay of a run in Lean (issue 2105): printed after the unit's
+/// model, in its namespace, it lists the run's inputs edge by edge and
+/// the registers and outputs the run recorded at each, and states as a
+/// theorem that the model's `step`, from `init`, gives the same on
+/// every edge. Lean proves it by `decide`, which evaluates the run in
+/// its kernel.
+///
+/// It shows that the model agrees with the run on that run's inputs,
+/// and nothing about any other input.
+///
+/// Panics on a unit the gate does not admit, on a name the unit has
+/// not, on a value wider than its port or register, and on a cycle
+/// that leaves out an input, a register or an output.
+pub fn lean_replay(unit: &Lowered, cycles: &[Cycle]) -> String {
+    let (l, ..) = admitted(unit)
+        .unwrap_or_else(|why| panic!("lean: unit `{}` has {why}", unit.name));
+    let reset = crate::comp::RESET_NAME;
+    let declared = l
+        .ports
+        .iter()
+        .any(|(n, k, _, _)| n == reset && *k == Kind::In);
+    let regs: Vec<(&str, usize)> =
+        l.fields.iter().map(|(n, _, w, _)| (*n, *w)).collect();
+    let of = |k: Kind| -> Vec<(&str, usize)> {
+        l.ports
+            .iter()
+            .filter(|(_, pk, _, _)| *pk == k)
+            .map(|(n, _, w, _)| (n.as_str(), *w))
+            .collect()
+    };
+    let (ins, outs) = (of(Kind::In), of(Kind::Out));
+    // A record literal of every field, each value at its field's width.
+    let lit = |what: &str, fs: &[(&str, usize)], vs: &[(&str, u128)]| {
+        let mut parts = Vec::new();
+        for (n, w) in fs {
+            let v = vs.iter().find(|(m, _)| m == n).map(|(_, v)| *v);
+            let v = v.unwrap_or_else(|| {
+                panic!("lean: a cycle has no value for the {what} `{n}`")
+            });
+            assert!(
+                *w >= 128 || v >> *w == 0,
+                "lean: {v} is wider than the {what} `{n}` of {w} bits"
+            );
+            parts.push(format!("{} := {v}#{w}", id(n)));
+        }
+        for (m, _) in vs {
+            assert!(
+                fs.iter().any(|(n, _)| n == m),
+                "lean: the unit has no {what} `{m}`"
+            );
+        }
+        parts
+    };
+    let ns = camel(&l.name);
+    let mut o = String::new();
+    let _ = writeln!(
+        o,
+        "\n-- The run replayed (issue 2105): its inputs edge by edge, and \
+         the\n-- registers after each edge and the outputs the edge drove, \
+         as the\n-- run recorded them, {} edges.",
+        cycles.len()
+    );
+    let _ = writeln!(o, "namespace {}\n", id(&ns));
+    let _ = writeln!(o, "def replayInputs : List Inputs := [");
+    for (k, c) in cycles.iter().enumerate() {
+        let mut parts = lit("input", &ins, &c.inputs);
+        if !declared {
+            parts.push(format!("{} := false", id(reset)));
+        }
+        let sep = if k + 1 < cycles.len() { "," } else { "" };
+        let _ = writeln!(o, "  {{ {} }}{sep}", parts.join(", "));
+    }
+    let _ = writeln!(o, "]\n");
+    let _ =
+        writeln!(o, "def replayExpected : List (State \u{d7} Outputs) := [");
+    for (k, c) in cycles.iter().enumerate() {
+        let s = lit("register", &regs, &c.state).join(", ");
+        let out = lit("output", &outs, &c.outputs).join(", ");
+        let sep = if k + 1 < cycles.len() { "," } else { "" };
+        let _ = writeln!(o, "  ({{ {s} }}, {{ {out} }}){sep}");
+    }
+    let _ = writeln!(o, "]\n");
+    let _ = writeln!(
+        o,
+        "/-- A run's registers after each edge and its outputs at it. -/\n\
+         def runStates : State -> List Inputs -> \
+         List (State \u{d7} Outputs)\n  \
+         | _, [] => []\n  \
+         | s, i :: is =>\n    \
+         ((step s i).state, (step s i).out) :: runStates (step s i).state \
+         is\n"
+    );
+    let _ = writeln!(
+        o,
+        "/-- The model does what the run did, on every edge of it. -/\n\
+         theorem replay : runStates init replayInputs = replayExpected := \
+         by\n  decide\n"
+    );
+    let _ = writeln!(o, "end {}", id(&ns));
+    o
+}
+
 /// The unit as the printer sees it, escaped and through the netlist's
 /// passes, with the rows of the gate it uses; or why the gate refuses
 /// it.
