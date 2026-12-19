@@ -63,13 +63,14 @@ lean_check(
 )
 
 # The proofs about ex_formal's digit, read after its model (issue 2105):
-# both checks hold in every reachable state, and the count is the sum of
-# the steps modulo ten for runs of any length. Each of the three planted
-# copies changes the model the way issue 2105 names, and the proofs must
-# fail on it: a wrap that subtracts nine, a wrap past ten rather than
-# nine, and the assumption dropped. A planted copy's genrule fails when
-# its patch changed nothing, so the test cannot pass on an unchanged
-# model.
+# its assumption admits every step of at most two, both checks hold in
+# every reachable state, and the count is the sum of the steps modulo ten
+# for runs of any length. Each planted copy changes the model the way its
+# name says, and must break the one theorem named beside it, by the words
+# of that theorem's statement Lean prints when it finds it false: so a
+# copy cannot pass by breaking another theorem. A planted copy's genrule
+# fails when its patch changed nothing, so the test cannot pass on an
+# unchanged model.
 genrule(
     name = "lean_digit_proved",
     srcs = [
@@ -81,6 +82,40 @@ genrule(
           "$(location lean/proofs/digit.lean) > $@",
 )
 
+# name, the patch, the theorem it breaks, the words of its statement.
+_DIGIT_PLANTED = [
+    (
+        "wrap9",
+        "s/(«sum» - 10#4)/(«sum» - 9#4)/",
+        "step_asserts",
+        ").asserts = true",
+    ),
+    (
+        "cmp10",
+        "s/BitVec.ult 9#4 «sum»/BitVec.ult 10#4 «sum»/",
+        "step_inv",
+        ".state.count.toNat ≤ 9",
+    ),
+    (
+        "noassume",
+        "/assumes. := assumes. && /d",
+        "step_asserts",
+        ").asserts = true",
+    ),
+    (
+        "narrow",
+        "s/(«step» != 3#2)/(BitVec.ult «step» 2#2)/",
+        "assumption_admits",
+        "st.toNat ≤ 2 → (step",
+    ),
+    (
+        "wrap0",
+        "s/then («sum» - 10#4) else/then 0#4 else/",
+        "step_count",
+        "(c.toNat + st.toNat) % 10",
+    ),
+]
+
 [genrule(
     name = "lean_digit_" + name,
     srcs = [
@@ -88,22 +123,17 @@ genrule(
         "lean/proofs/digit.lean",
     ],
     outs = ["lean_digit_%s.lean" % name],
-    cmd = "sed '%s' $(location lean/ex_formal.lean) > $@ && " % expr +
+    cmd = "sed '%s' $(location lean/ex_formal.lean) > $@ && " % patch +
           "! cmp -s $(location lean/ex_formal.lean) $@ && " +
           "cat $(location lean/proofs/digit.lean) >> $@",
-) for name, expr in [
-    ("wrap9", "s/(«sum» - 10#4)/(«sum» - 9#4)/"),
-    ("cmp10", "s/BitVec.ult 9#4 «sum»/BitVec.ult 10#4 «sum»/"),
-    ("noassume", "/assumes. := assumes. && /d"),
-]]
+) for name, patch, _, _ in _DIGIT_PLANTED]
 
 lean_check(
     name = "lean_digit_proofs_test",
     srcs = [":lean_digit_proved"],
     rejects = {
-        ":lean_digit_cmp10": "proved that the proposition",
-        ":lean_digit_noassume": "proved that the proposition",
-        ":lean_digit_wrap9": "proved that the proposition",
+        ":lean_digit_" + name: words
+        for name, _, _, words in _DIGIT_PLANTED
     },
 )
 
