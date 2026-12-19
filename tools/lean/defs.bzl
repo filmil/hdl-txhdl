@@ -8,6 +8,9 @@ and a warning each fail it (issue 2105). A test given no file fails.
 `rejects` names files that must fail instead, each with the message
 Lean must print, which is how //tools/lean checks the check: a Lean
 that cannot run fails the good file and prints none of the messages.
+A message of several parts joined by " && " requires every part, so a
+planted copy can be held to failing by `decide` on the statement it
+names.
 
 One test takes many files, so that the release's files are in one
 test's runfiles rather than in each. The run needs no network and, of
