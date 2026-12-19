@@ -4222,6 +4222,30 @@ latex_document(
     deps = ["housestyle.tex"],
 )
 
+# The Lean model of a unit, for a reader: what it checks and what it
+# trusts, which units it covers, and where it stops (issue 2105). Its two
+# tables are rendered from docs/lean_units.tsv, the gate's verdict on
+# every unit of the single-process examples.
+[genrule(
+    name = "lean_" + mode,
+    srcs = ["lean_units.tsv"],
+    outs = ["lean_%s.tex" % mode],
+    cmd = "awk -v mode=%s -f $(location lean_units.awk) $< > $@" % mode,
+    tools = ["lean_units.awk"],
+) for mode in ["admitted", "refused"]]
+
+latex_document(
+    name = "lean",
+    main = "lean.tex",
+    data = [
+        ":buildstamp",
+        ":vendored_tex",
+        ":lean_admitted",
+        ":lean_refused",
+    ],
+    deps = ["housestyle.tex"],
+)
+
 latex_document(
     name = "station",
     main = "station.tex",
@@ -4247,6 +4271,7 @@ DOCUMENTS = [
     ":tutorial",
     ":zero",
     ":prove",
+    ":lean",
     ":station",
     ":axi",
     ":razboj",
