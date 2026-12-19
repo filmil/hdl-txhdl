@@ -46,8 +46,8 @@ this collaboration and includes the prompt sequence verbatim.}%
 TxHDL prints a model of a lowered unit in Lean~4: a state of registers
 and memories, the unit's inputs and outputs, a starting state and a
 step function for one clock edge, over bit vectors of the widths the
-netlist writers use. Lean checks that every golden model and every
-replayed model is well formed, that the model reproduces a run of the
+netlist writers use. Lean checks that every golden model and the model
+of every admitted example is well formed, that the model reproduces a run of the
 Rust simulator edge by edge for each unit that has a replay, and,
 for one unit, properties
 that hold for every input. This report states what those checks
@@ -67,8 +67,9 @@ Three kinds of check run in every build, and each establishes less
 than the next one might suggest.
 
 \textbf{A model elaborates.} Lean~4.36.0 reads each golden model, one
-per construct the gate admits, and each model printed with a replay, and
-accepts it with no error, no \code{sorry} and no warning. This shows
+per construct the gate admits, and the model of each admitted unit of
+the examples, and accepts it with no error, no \code{sorry} and no
+warning. This shows
 that the model is well formed Lean. It does not show that the model
 means what the Verilog means.
 
@@ -199,8 +200,11 @@ The ring of \code{ex\_cast}, a memory of 256 words, is admitted and
 not replayed. A replay states every word of every memory after every
 edge, and deciding a replay of 16 edges took Lean's kernel about four
 minutes and 15\,GB, which is too much for a test that runs in every
-build. Its model is therefore not elaborated by any test. A replay that
-states a memory's changes per edge instead is tracked in issue~2112.
+build. Its model alone is elaborated, by
+\code{//lib/examples:ex\_cast\_lean\_test}, in about half a second; the
+printer raises Lean's recursion depth for the 256-word literal of its
+starting words. A replay that states a memory's changes per edge
+instead is tracked in issue~2112.
 
 \begin{table}[t]
 \centering
@@ -255,6 +259,8 @@ them all:
 \item \code{//lib:lean\_models\_test} elaborates every golden model;
 \item each \code{//lib/examples:ex\_<name>\_replay\_test} elaborates
   a replay and rejects its planted copies;
+\item \code{//lib/examples:ex\_cast\_lean\_test} elaborates the
+  ring's model, which has no replay;
 \item \code{//lib:lean\_digit\_proofs\_test} checks the digit's
   proofs;
 \item \code{//tools/lean:rejects\_test} checks the rule that rejects

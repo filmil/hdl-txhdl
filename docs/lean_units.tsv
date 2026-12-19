@@ -9,7 +9,7 @@ ex_blinky	blinky_board	a field neither a register nor a memory	a field _c that i
 ex_blinky	blinky_sim	a field neither a register nor a memory	a field _c that is neither a register nor a memory
 ex_buffer	buffer8	an expression form outside the table	! or ~ as an operand of arithmetic, in the wire push
 ex_case	sequencer	an expression form outside the table	== where a name is required
-ex_cast	ring	admitted	not replayed: minutes and 15 GB in Lean (#2112)
+ex_cast	ring	admitted	model elaborated; not replayed: minutes and 15 GB (#2112)
 ex_cheat	counter	admitted	replayed; a reset that keeps the count
 ex_fn	gray	an expression form outside the table	>> as an operand of arithmetic
 ex_formal	digit	admitted	replayed; three planted copies, and the proofs

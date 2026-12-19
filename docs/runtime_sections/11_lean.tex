@@ -164,7 +164,10 @@ replay, of any width, as limbs, low first, as \code{U::limbs} gives
 them; any other unit gives each as a \code{u128}. A value below
 $2^{128}$ is printed in decimal and a larger one in hex. A memory's
 words are each a \code{u128}, so a replay refuses a memory of words
-wider than 128 bits. Lean's threshold for powers of two is raised to
+wider than 128 bits. A memory of more than 64 words has its starting
+words printed after \code{set\_option maxRecDepth} at eight times its
+depth, since Lean elaborates a long vector literal past its default
+recursion depth. Lean's threshold for powers of two is raised to
 the widest value anywhere in the unit, its wires and the parts of its
 expressions included, where that is past 256 bits.
 

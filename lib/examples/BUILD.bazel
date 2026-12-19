@@ -1367,6 +1367,22 @@ lean_check(
 # the high limbs are seen to be compared. A copy's genrule fails when
 # its patch changed nothing.
 # example, the patch, the words of the statement it breaks.
+# The ring of ex_cast, admitted by the Lean gate and not replayed, since
+# deciding a replay of its 256 words takes minutes: its model alone is
+# elaborated, so that what the printer makes of it is at least well
+# formed Lean (issue 2105).
+genrule(
+    name = "ex_cast_lean",
+    outs = ["ex_cast_model.lean"],
+    cmd = "$(execpath :ex_cast) --lean > $@",
+    tools = [":ex_cast"],
+)
+
+lean_check(
+    name = "ex_cast_lean_test",
+    srcs = [":ex_cast_lean"],
+)
+
 # The binary that prints an example's replay, where it is not the
 # example's own: ex_cheat.rs is shown whole in the tutorial and the cheat
 # sheet, so its run for the replay is in a binary of its own.
