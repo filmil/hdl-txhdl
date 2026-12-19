@@ -679,23 +679,34 @@ fn plain(s: &str) -> bool {
 }
 
 /// Every name the step reads: in a drive's value, a condition, a
-/// check, or a wire's value. A drive's target is not a read.
+/// check, a wire's value, or an address in a drive's target. The name a
+/// drive's target drives is not a read.
 fn reads(p: &Process, comb: &[(String, usize, Expr)]) -> Vec<String> {
+    fn target(out: &mut Vec<String>, t: &Target) {
+        match t {
+            Target::Name(_) => {}
+            Target::Word(_, a) => a.names_into(out),
+        }
+    }
     fn walk(out: &mut Vec<String>, st: &Stmt) {
         match st {
-            Stmt::Drive(_, e) | Stmt::Guard(e) | Stmt::Check(_, e, _) => {
+            Stmt::Drive(t, e) => {
+                target(out, t);
                 e.names_into(out)
             }
+            Stmt::Guard(e) | Stmt::Check(_, e, _) => e.names_into(out),
             Stmt::When(c, a, b) => {
                 c.names_into(out);
-                for (_, e) in a.iter().chain(b) {
+                for (t, e) in a.iter().chain(b) {
+                    target(out, t);
                     e.names_into(out)
                 }
             }
             Stmt::Case(arms) => {
                 for (c, ds) in arms {
                     c.names_into(out);
-                    for (_, e) in ds {
+                    for (t, e) in ds {
+                        target(out, t);
                         e.names_into(out)
                     }
                 }
@@ -1109,14 +1120,19 @@ impl Model<'_> {
             "def step (s' : State) (i' : Inputs) : Result := Id.run do"
         );
         // Only what the step reads is bound, so that Lean's linter finds
-        // no variable the model does not use; a declared `rst` is read by
-        // the reset below.
+        // no variable the model does not use. A declared `rst` is an input
+        // the reset below reads, so it is bound whether the body reads it
+        // or not. `i'` is read either way: by that binding, or as
+        // `i'.rst` where the netlist adds the reset.
         let read = reads(p, comb);
-        let bound = |n: &str| read.iter().any(|r| r == n) || n == reset;
-        for (n, _) in regs.iter().filter(|(n, _)| bound(n)) {
+        let is_read = |n: &str| read.iter().any(|r| r == n);
+        for (n, _) in regs.iter().filter(|(n, _)| is_read(n)) {
             let _ = writeln!(o, "  let {} := s'.{}", id(n), id(n));
         }
-        for (n, _) in ins.iter().filter(|(n, _)| bound(n)) {
+        for (n, _) in ins
+            .iter()
+            .filter(|(n, _)| is_read(n) || (declared && *n == reset))
+        {
             let _ = writeln!(o, "  let {} := i'.{}", id(n), id(n));
         }
         let in_reset = if declared {
