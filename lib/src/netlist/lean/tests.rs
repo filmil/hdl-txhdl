@@ -8,7 +8,7 @@
 //! also writes the model it printed into Bazel's undeclared outputs, so a
 //! changed model can be read there.
 use super::super::{Checked, Expr, Lowered, Process, Stmt, Target};
-use super::{admitted, lean};
+use super::{admitted, lean, lean_replay, Cycle};
 use crate::comp::trace::Kind;
 use std::panic::AssertUnwindSafe;
 
@@ -887,6 +887,121 @@ fn the_step_binds_only_what_it_reads() {
         "declared_rst_unread: the reset reads `rst`"
     );
     assert!(!bound(&m, "a"), "declared_rst_unread: `a` is never read");
+}
+
+/// One edge of the counter: its step, the reset, the count after it
+/// and the value it drove.
+fn counter_edge(step: u128, reset: bool, count: u128, value: u128) -> Cycle {
+    Cycle {
+        inputs: vec![("step", step)],
+        reset,
+        state: vec![("count", count)],
+        outputs: vec![("value", value)],
+    }
+}
+
+/// A replay states where the run started, gives each edge's reset as
+/// the `rst` the netlist adds, and compares the checks and the
+/// assumptions as well as the registers and the outputs.
+#[test]
+fn a_replay_states_the_start_the_resets_and_the_checks() {
+    let m = lean_replay(
+        &counter("x"),
+        &[("count", 0)],
+        &[counter_edge(1, false, 1, 0), counter_edge(2, true, 0, 1)],
+    );
+    assert!(m.contains("theorem replay_init : init = { «count» := 0#4 }"));
+    assert!(m.contains("{ «step» := 1#2, «rst» := false }"));
+    assert!(m.contains("{ «step» := 2#2, «rst» := true }"));
+    assert!(m.contains("({ «count» := 1#4 }, { «value» := 0#4 }, true, true)"));
+    assert!(m.contains("(r.state, r.out, r.asserts, r.assumes)"));
+}
+
+/// A unit that declares `rst` takes it as an input, and an edge's reset
+/// must be that input.
+#[test]
+fn a_replay_of_a_declared_rst() {
+    let edge = |rst: u128, reset: bool| Cycle {
+        inputs: vec![("rst", rst), ("a", 0)],
+        reset,
+        state: vec![("c", 0)],
+        outputs: vec![("q", 0)],
+    };
+    let m =
+        lean_replay(&g_declared_rst_unread(), &[("c", 0)], &[edge(1, true)]);
+    assert!(m.contains("{ «rst» := 1#1, «a» := 0#4 }"));
+    assert!(!m.contains("«rst» := true"));
+}
+
+#[test]
+#[should_panic(expected = "reset is not its `rst` input")]
+fn a_replay_whose_reset_is_not_its_rst() {
+    let edge = Cycle {
+        inputs: vec![("rst", 0), ("a", 0)],
+        reset: true,
+        state: vec![("c", 0)],
+        outputs: vec![("q", 0)],
+    };
+    lean_replay(&g_declared_rst_unread(), &[("c", 0)], &[edge]);
+}
+
+#[test]
+#[should_panic(expected = "a replay of no edges")]
+fn a_replay_of_no_edges() {
+    lean_replay(&counter("x"), &[("count", 0)], &[]);
+}
+
+#[test]
+#[should_panic(expected = "has a foreign module")]
+fn a_replay_of_a_unit_the_gate_refuses() {
+    let u = with(|u| {
+        u.foreign = Some(super::super::Foreign {
+            module: "ip".into(),
+            params: Vec::new(),
+            clocks: Vec::new(),
+        })
+    });
+    lean_replay(&u, &[("count", 0)], &[counter_edge(0, false, 0, 0)]);
+}
+
+#[test]
+#[should_panic(expected = "the unit has no input `nope`")]
+fn a_replay_with_an_unknown_name() {
+    let mut e = counter_edge(0, false, 0, 0);
+    e.inputs.push(("nope", 0));
+    lean_replay(&counter("x"), &[("count", 0)], &[e]);
+}
+
+#[test]
+#[should_panic(expected = "the output `value` is given twice")]
+fn a_replay_with_a_name_twice() {
+    let mut e = counter_edge(0, false, 0, 0);
+    e.outputs.push(("value", 9));
+    lean_replay(&counter("x"), &[("count", 0)], &[e]);
+}
+
+#[test]
+#[should_panic(expected = "no value for the register `count`")]
+fn a_replay_with_a_name_left_out() {
+    let mut e = counter_edge(0, false, 0, 0);
+    e.state.clear();
+    lean_replay(&counter("x"), &[("count", 0)], &[e]);
+}
+
+#[test]
+#[should_panic(expected = "no value for the register `count`")]
+fn a_replay_with_no_start() {
+    lean_replay(&counter("x"), &[], &[counter_edge(0, false, 0, 0)]);
+}
+
+#[test]
+#[should_panic(expected = "16 is wider than the output `value` of 4 bits")]
+fn a_replay_with_a_value_too_wide() {
+    lean_replay(
+        &counter("x"),
+        &[("count", 0)],
+        &[counter_edge(0, false, 0, 16)],
+    );
 }
 
 /// A test that a unit is refused, and for what.

@@ -93,7 +93,53 @@ widths, that rests on the goldens, each of which is one combination,
 and on the exhaustive test, which shows only that every unit it
 admits prints. Lean elaborating a model shows that it is well formed,
 not that it means what the Verilog means. The check of meaning is the
-replay of a unit's trace in Lean, a later step of issue 2105.
+replay of a unit's trace in Lean, so far for \code{ex\_formal}'s digit
+alone.
+
+\code{lean\_replay} prints, after a unit's model, the registers a run
+started from, its inputs and resets edge by edge, and the registers
+after each edge and the outputs the edge drove as the run recorded
+them. It states two theorems, which Lean proves with \code{decide},
+evaluating the run in its kernel: \code{replay\_init}, that the model's
+\code{init} is where the run started; and \code{replay}, that on every
+edge, from \code{init}, the model's \code{step} gives the run's registers
+and outputs and its checks and assumptions hold, as they held in the
+run, which stops on any that fails. \code{ex\_formal --lean-replay}
+drives the digit through 16 edges of its own, which wrap from nine by
+one and by two, take a step of nought and a reset, and prints the
+digit's model with that run replayed in it.
+\code{//lib/examples:ex\_formal\_replay\_test} elaborates it, in about a
+second, and rejects three wrong copies of it, with a recorded output, a
+recorded register and the starting registers changed, each by the
+theorem it must break. The replay establishes that the model agrees
+with that run on that run's inputs and resets, in its registers, its
+outputs, its checks and its assumptions. The Verilog is simulated
+against runs of the same unit already, so the model and the Verilog
+agree on the inputs those runs share, and on nothing more.
+
+\code{lib/lean/proofs/digit.lean} proves, read after the digit's model by
+\code{//lib:lean\_digit\_proofs\_test}, that the model's assumption admits
+every step of at most two with the reset either way; that both its
+checks hold in every state reachable by a run that meets the
+assumption; and that its count is the sum of its steps modulo ten for
+any such run of any length that never resets. A run meets the
+assumption when the model's \code{assumes} holds on each of its edges,
+at the state the run is in; with the first theorem, that covers every
+run whose steps are at most two. Every case is checked by
+\code{decide} over all 16 counts, 4 steps and both resets, and the
+theorems for runs of any length are inductions closed by
+\code{omega}; no proof uses \code{bv\_decide} or
+\code{native\_decide}, so none trusts Lean's compiler. The test also
+gives the proofs five copies of the model with a planted bug, each of
+which must break the one theorem named beside it: a wrap that
+subtracts nine and the assumption dropped break the checks, a wrap past
+ten breaks the count staying a digit, an assumption narrowed to steps
+below two breaks the first theorem, and a wrap that always lands on
+nought, which keeps both checks true, breaks the sum.
+The proofs are about the model's \code{asserts} as the generator printed
+them: that both of the digit's \code{check!} statements are in the model
+at all is guarded by the golden test of \code{lib/lean/ex\_formal.lean},
+not by the proofs, which a model with a check left out would pass.
 
 The model is printed from \code{Lowered}, so a proof about it says
 nothing of the \code{\#[lower]} macro before it or of synthesis after

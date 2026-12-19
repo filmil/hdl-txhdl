@@ -32,9 +32,12 @@
 //! Every model the tests hold the generator to, under `lib/lean/`, is
 //! elaborated by Lean 4.36.0 in the build, `//lib:lean_models_test`:
 //! Lean accepts each with no error, `sorry` or warning. That shows each
-//! model is well formed Lean, not that it means what the Verilog means;
-//! the replay of a unit's trace in Lean, a later step of issue 2105, is
-//! that check.
+//! model is well formed Lean, not that it means what the Verilog means.
+//! [`lean_replay`] is that check, for one run: it states that the model
+//! starts where the run started, and that on every edge, resets
+//! included, it gives the run's registers and outputs and its checks and
+//! assumptions hold; Lean proves it. It says nothing of inputs the run
+//! did not take. So far only `ex_formal`'s digit is replayed.
 //!
 //! The reset follows the netlist. Where the netlist adds the reset port,
 //! `Inputs.rst` is a `Bool`, and a reset puts every register back to the
@@ -69,6 +72,156 @@ pub fn lean(unit: &Lowered) -> String {
         .collect();
     let m = Model { l: &l };
     m.print(&procs[0], &comb)
+}
+
+/// One edge of a run, for [`lean_replay`], by name. A name is the
+/// unit's own, as the model prints it.
+pub struct Cycle {
+    /// Each input's value at the edge. A unit that declares `rst` has
+    /// it here; a unit the netlist adds the reset to has not.
+    pub inputs: Vec<(&'static str, u128)>,
+    /// Whether the reset was asserted at the edge.
+    pub reset: bool,
+    /// Each register's value after the edge.
+    pub state: Vec<(&'static str, u128)>,
+    /// Each output's value the edge drove.
+    pub outputs: Vec<(&'static str, u128)>,
+}
+
+/// The replay of a run in Lean (issue 2105). Printed after the unit's
+/// model, in its namespace, it lists the registers the run started
+/// from and the run's inputs and resets edge by edge, and states two
+/// theorems, which Lean proves by `decide`, evaluating the run in its
+/// kernel:
+///
+/// - `replay_init`: the model's `init` is the registers the run started
+///   from;
+/// - `replay`: on every edge, from `init`, the model's `step` gives the
+///   registers and the outputs the run recorded, and its checks and its
+///   assumptions hold, as they held in the run, which panics on a check
+///   or an assumption that fails.
+///
+/// It shows that the model agrees with the run on that run's inputs and
+/// resets, and nothing about any other input.
+///
+/// Panics on a unit the gate does not admit; on a run of no edges; on a
+/// name the unit has not, a name given twice and a name left out; on a
+/// value wider than its port or register; and, for a unit that declares
+/// `rst`, on an edge whose `reset` is not its `rst` input.
+pub fn lean_replay(
+    unit: &Lowered,
+    init: &[(&'static str, u128)],
+    cycles: &[Cycle],
+) -> String {
+    let (l, ..) = admitted(unit)
+        .unwrap_or_else(|why| panic!("lean: unit `{}` has {why}", unit.name));
+    assert!(!cycles.is_empty(), "lean: a replay of no edges");
+    let reset = crate::comp::RESET_NAME;
+    let declared = l
+        .ports
+        .iter()
+        .any(|(n, k, _, _)| n == reset && *k == Kind::In);
+    let regs: Vec<(&str, usize)> =
+        l.fields.iter().map(|(n, _, w, _)| (*n, *w)).collect();
+    let of = |k: Kind| -> Vec<(&str, usize)> {
+        l.ports
+            .iter()
+            .filter(|(_, pk, _, _)| *pk == k)
+            .map(|(n, _, w, _)| (n.as_str(), *w))
+            .collect()
+    };
+    let (ins, outs) = (of(Kind::In), of(Kind::Out));
+    // A record literal of every field, each given once, at its width.
+    let lit = |what: &str, fs: &[(&str, usize)], vs: &[(&str, u128)]| {
+        for (k, (m, _)) in vs.iter().enumerate() {
+            assert!(
+                fs.iter().any(|(n, _)| n == m),
+                "lean: the unit has no {what} `{m}`"
+            );
+            assert!(
+                !vs[..k].iter().any(|(n, _)| n == m),
+                "lean: the {what} `{m}` is given twice"
+            );
+        }
+        let mut parts = Vec::new();
+        for (n, w) in fs {
+            let v = vs.iter().find(|(m, _)| m == n).map(|(_, v)| *v);
+            let v = v.unwrap_or_else(|| {
+                panic!("lean: a cycle has no value for the {what} `{n}`")
+            });
+            assert!(
+                *w >= 128 || v >> *w == 0,
+                "lean: {v} is wider than the {what} `{n}` of {w} bits"
+            );
+            parts.push(format!("{} := {v}#{w}", id(n)));
+        }
+        parts
+    };
+    let ns = camel(&l.name);
+    let mut o = String::new();
+    let _ = writeln!(
+        o,
+        "\n-- The run replayed (issue 2105): the registers it started \
+         from, its\n-- inputs and resets edge by edge, and the registers \
+         after each edge\n-- and the outputs the edge drove, as the run \
+         recorded them, {} edges.",
+        cycles.len()
+    );
+    let _ = writeln!(o, "namespace {}\n", id(&ns));
+    let _ = writeln!(
+        o,
+        "/-- The model starts where the run started. -/\n\
+         theorem replay_init : init = {{ {} }} := by\n  decide\n",
+        lit("register", &regs, init).join(", ")
+    );
+    let _ = writeln!(o, "def replayInputs : List Inputs := [");
+    for (k, c) in cycles.iter().enumerate() {
+        let mut parts = lit("input", &ins, &c.inputs);
+        if declared {
+            let v = c.inputs.iter().find(|(n, _)| *n == reset);
+            assert!(
+                v.map(|(_, v)| *v != 0) == Some(c.reset),
+                "lean: edge {k}'s reset is not its `{reset}` input"
+            );
+        } else {
+            parts.push(format!("{} := {}", id(reset), c.reset));
+        }
+        let sep = if k + 1 < cycles.len() { "," } else { "" };
+        let _ = writeln!(o, "  {{ {} }}{sep}", parts.join(", "));
+    }
+    let _ = writeln!(o, "]\n");
+    let row = "State \u{d7} Outputs \u{d7} Bool \u{d7} Bool";
+    let _ = writeln!(
+        o,
+        "/-- Each edge's registers and outputs as the run recorded them, \
+         and\n    that its checks and its assumptions held. -/\n\
+         def replayExpected : List ({row}) := ["
+    );
+    for (k, c) in cycles.iter().enumerate() {
+        let s = lit("register", &regs, &c.state).join(", ");
+        let out = lit("output", &outs, &c.outputs).join(", ");
+        let sep = if k + 1 < cycles.len() { "," } else { "" };
+        let _ = writeln!(o, "  ({{ {s} }}, {{ {out} }}, true, true){sep}");
+    }
+    let _ = writeln!(o, "]\n");
+    let _ = writeln!(
+        o,
+        "/-- A run's registers after each edge, its outputs at it, and \
+         whether\n    its checks and its assumptions held. -/\n\
+         def runStates : State -> List Inputs -> List ({row})\n  \
+         | _, [] => []\n  \
+         | s, i :: is =>\n    \
+         let r := step s i\n    \
+         (r.state, r.out, r.asserts, r.assumes) :: runStates r.state is\n"
+    );
+    let _ = writeln!(
+        o,
+        "/-- The model does what the run did, on every edge of it. -/\n\
+         theorem replay : runStates init replayInputs = replayExpected := \
+         by\n  decide\n"
+    );
+    let _ = writeln!(o, "end {}", id(&ns));
+    o
 }
 
 /// The unit as the printer sees it, escaped and through the netlist's
