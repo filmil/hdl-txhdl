@@ -3,9 +3,10 @@
 //! a model checked in under `lib/lean/`, and a unit per construct it
 //! refuses, held to its message.
 //!
-//! The models under `lib/lean/` are the generator's own earlier output,
-//! not checked by Lean. Each test also writes the model it printed into
-//! Bazel's undeclared outputs, so a changed model can be read there.
+//! The models under `lib/lean/` are the generator's own earlier output;
+//! `//lib:lean_models_test` elaborates each with Lean 4.36.0. Each test
+//! also writes the model it printed into Bazel's undeclared outputs, so a
+//! changed model can be read there.
 use super::super::{Checked, Expr, Lowered, Process, Stmt, Target};
 use super::{admitted, lean};
 use crate::comp::trace::Kind;

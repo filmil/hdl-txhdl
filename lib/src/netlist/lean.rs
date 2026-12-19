@@ -29,10 +29,12 @@
 //! not: a division or remainder by nought is `x` in Verilog and a number
 //! in `BitVec`.
 //!
-//! Nothing here is checked by Lean yet, but the model of `ex_formal`'s
-//! digit as first printed, which was checked once by hand. The tests hold
-//! the generator to its own earlier output; a Lean the build fetches is
-//! a later step of issue 2105.
+//! Every model the tests hold the generator to, under `lib/lean/`, is
+//! elaborated by Lean 4.36.0 in the build, `//lib:lean_models_test`:
+//! Lean accepts each with no error, `sorry` or warning. That shows each
+//! model is well formed Lean, not that it means what the Verilog means;
+//! the replay of a unit's trace in Lean, a later step of issue 2105, is
+//! that check.
 //!
 //! The reset follows the netlist. Where the netlist adds the reset port,
 //! `Inputs.rst` is a `Bool`, and a reset puts every register back to the

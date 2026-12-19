@@ -72,19 +72,23 @@ end in a prime.
 \code{//lib/examples:ex\_formal\_lean\_test} holds it to
 \code{lib/lean/ex\_formal.lean}, and the tests of the module hold a
 small unit per construct to a model of its own in the same directory.
-Nothing there is checked by Lean yet, but the digit's model as first
-printed, which was checked once by hand: the tests hold the generator
-to its own earlier output, and a Lean the build fetches is a later
-step of issue 2105.
+Every model there is elaborated by Lean 4.36.0 in the build:
+\code{//lib:lean\_models\_test} passes when Lean accepts each with no
+error, no \code{sorry} and no warning. The Lean is the official
+release, fetched by Bazel by its checksum (\code{//third\_party/lean}),
+and \code{lean\_check} in \code{//tools/lean} runs it; its own test
+gives it a type error, a \code{sorry} and an unused variable, and
+passes only when each is rejected. The model binds only the registers
+and inputs its step reads, so that Lean's linter finds nothing unused.
 
 What the table establishes is a shape: a unit it admits is built only
 of forms a golden shows. It does not establish that the printed model
 means what the Verilog means. Inside a row, for every combination of
 widths, that rests on the goldens, each of which is one combination,
 and on the exhaustive test, which shows only that every unit it
-admits prints. No model is checked by Lean in the build. The check of
-meaning is the replay of a unit's trace in Lean, a later step of
-issue 2105.
+admits prints. Lean elaborating a model shows that it is well formed,
+not that it means what the Verilog means. The check of meaning is the
+replay of a unit's trace in Lean, a later step of issue 2105.
 
 The model is printed from \code{Lowered}, so a proof about it says
 nothing of the \code{\#[lower]} macro before it or of synthesis after
