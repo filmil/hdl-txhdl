@@ -1217,12 +1217,14 @@ rust_test(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
-# The digit's model and this run replayed in it (issue 2105): `ex_formal
-# --lean-replay` prints both, and Lean proves that the model's registers
-# and outputs are the run's on every one of its 16 edges. The second file
-# is the same with one recorded output flipped, which Lean must reject;
-# its genrule fails when the patch changed nothing, so the negative test
-# cannot pass on an unchanged file.
+# The digit's model and a run replayed in it (issue 2105): `ex_formal
+# --lean-replay` prints both, and Lean proves that the model starts where
+# the run started and that, on each of its 16 edges, the model's
+# registers and outputs are the run's and its checks and assumption hold.
+# Each wrong copy changes the recorded run inside its own section and
+# must break the theorem named beside it: a recorded output, a recorded
+# register, and the registers the run started from. A wrong copy's
+# genrule fails when its patch changed nothing.
 genrule(
     name = "ex_formal_replay",
     outs = ["ex_formal_replay.lean"],
@@ -1230,17 +1232,42 @@ genrule(
     tools = [":ex_formal"],
 )
 
-genrule(
-    name = "ex_formal_replay_wrong",
+# name, the patch, the theorem it breaks, the words of its statement.
+_REPLAY_WRONG = [
+    (
+        "output",
+        "/^def replayExpected/,/^]/s/«wrap» := 1#1/«wrap» := 0#1/",
+        "replay",
+        "runStates init replayInputs = replayExpected",
+    ),
+    (
+        "register",
+        "/^def replayExpected/,/^]/s/({ «count» := 1#4 }/({ «count» := 2#4 }/",
+        "replay",
+        "runStates init replayInputs = replayExpected",
+    ),
+    (
+        "init",
+        "/^theorem replay_init/s/«count» := 0#4/«count» := 1#4/",
+        "replay_init",
+        "init = {",
+    ),
+]
+
+[genrule(
+    name = "ex_formal_replay_wrong_" + name,
     srcs = [":ex_formal_replay"],
-    outs = ["ex_formal_replay_wrong.lean"],
-    cmd = "sed '0,/«wrap» := 1#1/s//«wrap» := 0#1/' $< > $@ && ! cmp -s $< $@",
-)
+    outs = ["ex_formal_replay_wrong_%s.lean" % name],
+    cmd = "sed '%s' $< > $@ && ! cmp -s $< $@" % patch,
+) for name, patch, _, _ in _REPLAY_WRONG]
 
 lean_check(
     name = "ex_formal_replay_test",
     srcs = [":ex_formal_replay"],
-    rejects = {":ex_formal_replay_wrong": "proved that the proposition"},
+    rejects = {
+        ":ex_formal_replay_wrong_" + name: words
+        for name, _, _, words in _REPLAY_WRONG
+    },
 )
 
 # A for of a constant count that waits, a counted loop:
