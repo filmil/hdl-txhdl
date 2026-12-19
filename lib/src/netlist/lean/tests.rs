@@ -1120,14 +1120,24 @@ fn a_replay_with_a_value_too_wide() {
 
 /// A register of 200 bits, loaded from an input and driven out.
 fn wide_unit() -> Lowered {
+    wide_unit_of(200)
+}
+
+/// A register of `w` bits, loaded from an input and driven out.
+fn wide_unit_of(w: usize) -> Lowered {
     unit(
         "wide",
-        &[("r", 200)],
-        &[("a", 200)],
-        &[("q", 200)],
+        &[("r", w)],
+        &[("a", w)],
+        &[("q", w)],
         Vec::new(),
         vec![drive("r", n("a")), drive("q", n("r"))],
     )
+}
+
+/// One edge of `wide_unit_of`, every value given as the one limb `v`.
+fn one_limb_edge(v: u128) -> Cycle<Vec<u128>> {
+    wide_edge(vec![v], vec![v], vec![v])
 }
 
 /// One edge of `wide_unit`, every value as limbs, low first.
@@ -1193,6 +1203,133 @@ fn a_replay_with_a_wide_value_too_wide() {
         &[],
         &[wide_edge(vec![0], vec![0], vec![0])],
     );
+}
+
+/// A value with a set bit in a limb wholly past the width is too wide,
+/// and so is one at the first bit past a width of whole limbs.
+#[test]
+#[should_panic(expected = "is wider than the register `r` of 200 bits")]
+fn a_replay_with_a_limb_past_the_width() {
+    lean_replay(
+        &wide_unit(),
+        &[("r", vec![0, 0, 1])],
+        &[],
+        &[one_limb_edge(0)],
+    );
+}
+
+#[test]
+#[should_panic(expected = "is wider than the register `r` of 128 bits")]
+fn a_replay_with_a_bit_past_a_whole_limb() {
+    lean_replay(
+        &wide_unit_of(128),
+        &[("r", vec![0, 1])],
+        &[],
+        &[one_limb_edge(0)],
+    );
+}
+
+/// High limbs of nought are dropped, and a limb of nought between two
+/// others keeps its 32 hex digits.
+#[test]
+fn a_replay_prints_limbs_whole() {
+    let m = lean_replay(
+        &wide_unit_of(300),
+        &[("r", vec![5, 0, 0])],
+        &[],
+        &[wide_edge(vec![1, 0, 1], vec![1, 0, 1], vec![0])],
+    );
+    assert!(m.contains("\u{ab}r\u{bb} := 5#300"));
+    let both = format!("0x1{}{}1#300", "0".repeat(32), "0".repeat(31));
+    assert!(m.contains(&format!("\u{ab}a\u{bb} := {both}")));
+}
+
+/// The threshold is raised past 256 bits and not at 256.
+#[test]
+fn the_threshold_starts_past_256_bits() {
+    let at = |w| {
+        lean_replay(
+            &wide_unit_of(w),
+            &[("r", vec![0])],
+            &[],
+            &[one_limb_edge(0)],
+        )
+    };
+    assert!(!at(256).contains("exponentiation.threshold"));
+    assert!(at(257).contains("exponentiation.threshold 257 in"));
+}
+
+/// A wire wider than every port and register raises the threshold to
+/// its own width.
+#[test]
+fn a_wide_wire_raises_the_threshold() {
+    let u = unit(
+        "cat",
+        &[("r", 200)],
+        &[("a", 200)],
+        &[("q", 1)],
+        vec![("c", Expr::Cat(Box::new(n("a")), Box::new(n("r"))))],
+        vec![drive("r", n("a")), drive("q", bin("==", n("c"), n("c")))],
+    );
+    let e = Cycle {
+        inputs: vec![("a", vec![0])],
+        reset: false,
+        state: vec![("r", vec![0])],
+        words: vec![],
+        outputs: vec![("q", vec![1])],
+    };
+    let m = lean_replay(&u, &[("r", vec![0])], &[], &[e]);
+    assert!(m.contains("exponentiation.threshold 400 in"));
+}
+
+/// A unit that declares `rst` gives it as limbs too, and a replay reads
+/// its reset from them.
+#[test]
+fn a_declared_reset_given_as_limbs() {
+    let u = unit(
+        "wrst",
+        &[("r", 200)],
+        &[("rst", 1), ("a", 200)],
+        &[("q", 200)],
+        Vec::new(),
+        vec![drive("r", n("a")), drive("q", n("r"))],
+    );
+    let e = Cycle {
+        inputs: vec![("rst", vec![1]), ("a", vec![0])],
+        reset: true,
+        state: vec![("r", vec![0])],
+        words: vec![],
+        outputs: vec![("q", vec![0])],
+    };
+    let m = lean_replay(&u, &[("r", vec![0])], &[], &[e]);
+    assert!(m.contains("\u{ab}rst\u{bb} := 1#1"));
+}
+
+/// A memory of words wider than 128 bits is refused by a replay, whose
+/// words are each a u128.
+#[test]
+#[should_panic(expected = "has words of 200 bits")]
+fn a_replay_of_a_memory_of_wide_words() {
+    let u = with_mem(
+        unit(
+            "wmem",
+            &[],
+            &[("ra", 2)],
+            &[("q", 200)],
+            Vec::new(),
+            vec![drive("q", read("m", n("ra")))],
+        ),
+        200,
+        4,
+    );
+    let e = Cycle {
+        inputs: vec![("ra", 0)],
+        reset: false,
+        state: vec![],
+        words: vec![("m", vec![0; 4])],
+        outputs: vec![("q", 0)],
+    };
+    lean_replay(&u, &[], &[("m", vec![0; 4])], &[e]);
 }
 
 /// One edge of `mem_rw`, its memory's words after it given.

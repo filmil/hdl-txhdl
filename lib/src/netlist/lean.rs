@@ -109,6 +109,67 @@ impl ReplayValue for Vec<u128> {
     }
 }
 
+/// The widest value in an expression, its own or any part's, at the
+/// widths the model gives them, for Lean's threshold for powers of two.
+fn widest_in(l: &Lowered, e: &Expr) -> usize {
+    let parts: Vec<&Expr> = match e {
+        Expr::Name(_) | Expr::Num(_) | Expr::Bits(..) => vec![],
+        Expr::Not(a)
+        | Expr::Slice(a, ..)
+        | Expr::Sext(a, _)
+        | Expr::Zext(a, _)
+        | Expr::Cast(a, _) => vec![a],
+        Expr::Bin(_, a, b) | Expr::Index(a, b) | Expr::Cat(a, b) => {
+            vec![a, b]
+        }
+        Expr::Cond(a, b, c) => vec![a, b, c],
+    };
+    parts
+        .into_iter()
+        .map(|p| widest_in(l, p))
+        .fold(l.ewidth(e), usize::max)
+}
+
+/// The widest value a statement reads or writes, in all of its parts.
+fn widest_at(l: &Lowered, s: &Stmt) -> usize {
+    let drive = |(t, e): &(Target, Expr)| {
+        let at = match t {
+            Target::Word(_, a) => widest_in(l, a),
+            _ => 0,
+        };
+        at.max(widest_in(l, e))
+    };
+    match s {
+        Stmt::Drive(Target::Word(_, a), e) => {
+            widest_in(l, a).max(widest_in(l, e))
+        }
+        Stmt::Drive(_, e) => widest_in(l, e),
+        Stmt::When(c, a, b) => a
+            .iter()
+            .chain(b)
+            .map(drive)
+            .fold(widest_in(l, c), usize::max),
+        Stmt::Case(arms) => arms
+            .iter()
+            .map(|(c, ds)| {
+                ds.iter().map(drive).fold(widest_in(l, c), usize::max)
+            })
+            .max()
+            .unwrap_or(0),
+        Stmt::If(arms, els) => arms
+            .iter()
+            .map(|(c, ss)| {
+                ss.iter()
+                    .map(|s| widest_at(l, s))
+                    .fold(widest_in(l, c), usize::max)
+            })
+            .chain(els.iter().map(|s| widest_at(l, s)))
+            .max()
+            .unwrap_or(0),
+        Stmt::Check(_, c, _) | Stmt::Guard(c) => widest_in(l, c),
+    }
+}
+
 /// Whether limbs, low first, hold no bit at or above `w`.
 fn fits(ls: &[u128], w: usize) -> bool {
     ls.iter().enumerate().all(|(i, v)| {
@@ -178,7 +239,7 @@ pub fn lean_replay<V: ReplayValue>(
     init_words: &[(&'static str, Vec<u128>)],
     cycles: &[Cycle<V>],
 ) -> String {
-    let (l, ..) = admitted(unit)
+    let (l, procs, wires, _) = admitted(unit)
         .unwrap_or_else(|why| panic!("lean: unit `{}` has {why}", unit.name));
     assert!(!cycles.is_empty(), "lean: a replay of no edges");
     let reset = crate::comp::RESET_NAME;
@@ -203,6 +264,12 @@ pub fn lean_replay<V: ReplayValue>(
         }
         let mut parts = Vec::new();
         for (n, w, d) in &mems {
+            // A word is a u128, so a memory of wider words is not taken.
+            assert!(
+                *w <= 128,
+                "lean: the memory `{n}` has words of {w} bits, and a \
+                 replay takes words of at most 128"
+            );
             let ws = vs.iter().find(|(m, _)| m == n).map(|(_, ws)| ws);
             let ws = ws.unwrap_or_else(|| {
                 panic!("lean: a cycle has no words for the memory `{n}`")
@@ -238,6 +305,8 @@ pub fn lean_replay<V: ReplayValue>(
         .iter()
         .map(|(_, _, w, _)| *w)
         .chain(l.fields.iter().map(|(_, _, w, _)| *w))
+        .chain(wires.iter().map(|(_, e)| widest_in(&l, e)))
+        .chain(procs.iter().flat_map(|p| &p.body).map(|s| widest_at(&l, s)))
         .max()
         .unwrap_or(0);
     let opt = if widest > 256 {
