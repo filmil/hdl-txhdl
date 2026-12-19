@@ -5,6 +5,7 @@
 # here, and a concept with no example is a concept nobody has checked.
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test", "rustfmt_test")
 load("//lib:foreign.bzl", "verilog_unit", "vhdl_unit")
+load("//tools/lean:defs.bzl", "lean_check")
 load("//tools/vivado:defs.bzl", "vivado_place_and_route2", "vivado_synthesis2")
 
 package(default_visibility = ["//visibility:public"])
@@ -1214,6 +1215,32 @@ rust_test(
     edition = "2021",
     deps = ["//lib:txhdl"],
     proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
+# The digit's model and this run replayed in it (issue 2105): `ex_formal
+# --lean-replay` prints both, and Lean proves that the model's registers
+# and outputs are the run's on every one of its 16 edges. The second file
+# is the same with one recorded output flipped, which Lean must reject;
+# its genrule fails when the patch changed nothing, so the negative test
+# cannot pass on an unchanged file.
+genrule(
+    name = "ex_formal_replay",
+    outs = ["ex_formal_replay.lean"],
+    cmd = "$(execpath :ex_formal) --lean-replay > $@",
+    tools = [":ex_formal"],
+)
+
+genrule(
+    name = "ex_formal_replay_wrong",
+    srcs = [":ex_formal_replay"],
+    outs = ["ex_formal_replay_wrong.lean"],
+    cmd = "sed '0,/«wrap» := 1#1/s//«wrap» := 0#1/' $< > $@ && ! cmp -s $< $@",
+)
+
+lean_check(
+    name = "ex_formal_replay_test",
+    srcs = [":ex_formal_replay"],
+    rejects = {":ex_formal_replay_wrong": "proved that the proposition"},
 )
 
 # A for of a constant count that waits, a counted loop:

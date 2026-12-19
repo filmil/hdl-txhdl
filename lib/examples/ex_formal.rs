@@ -24,6 +24,7 @@ use txhdl::comp::{
     mux, now, signal, Clock, DefaultClock, In, Out, Reg, Running, Unit,
 };
 use txhdl::formal::covered;
+use txhdl::netlist::lean::{lean, lean_replay, Cycle};
 use txhdl::types::{Bit, U};
 use txhdl::{assume, check, cover, lower, with, Trace};
 
@@ -68,9 +69,12 @@ fn main() {
     // With --lean, the digit as a Lean 4 model instead (issue 2105).
     if std::env::args().any(|a| a == "--lean") {
         let net = Digit::lowered("digit");
-        print!("{}", txhdl::netlist::lean::lean(&net));
+        print!("{}", lean(&net));
         return;
     }
+    // With --lean-replay, the model and this run replayed in it: the
+    // run's steps, and the count and outputs it recorded at each edge.
+    let replay = std::env::args().any(|a| a == "--lean-replay");
     let (step_out, step) = signal::<U<2>, DefaultClock>();
     let (value_out, value) = signal::<U<4>, DefaultClock>();
     let (wrap_out, wrap) = signal::<Bit, DefaultClock>();
@@ -85,18 +89,34 @@ fn main() {
         w.start();
     }
     let mut sim = Running::new(digit.run(step, (value_out, wrap_out)));
+    let mut cycles = Vec::new();
     for c in 0..16u32 {
         step_out.set(U::<2>::from((c % 3) as u8));
         sim.cycle();
-        println!(
-            "t={:>2} step {} count {} wrap {}",
-            now(),
-            c % 3,
-            count.get().raw(),
-            wrap.get().to_bool() as u8
-        );
+        cycles.push(Cycle {
+            inputs: vec![("step", (c % 3) as u128)],
+            state: vec![("count", count.get().raw())],
+            outputs: vec![
+                ("value", value.get().raw()),
+                ("wrap", wrap.get().to_bool() as u128),
+            ],
+        });
+        if !replay {
+            println!(
+                "t={:>2} step {} count {} wrap {}",
+                now(),
+                c % 3,
+                count.get().raw(),
+                wrap.get().to_bool() as u8
+            );
+        }
     }
     stop();
+    if replay {
+        let net = Digit::lowered("digit");
+        print!("{}{}", lean(&net), lean_replay(&net, &cycles));
+        return;
+    }
     let nines = covered("the count reaches nine");
     println!("the count reached nine {nines} times");
     assert!(nines > 0, "the cover point was reached");
