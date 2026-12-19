@@ -828,10 +828,12 @@ rust_binary(
 # The scratchpad's Lean model and a run replayed in it (issue 2105):
 # `ex_mem --lean-replay` prints both, every word of its memory after every
 # edge among them, and Lean proves the model does what the run did. Each
-# planted copy changes the model's memory rule inside the printed file
-# and must break the replay: a write that lands one address off, and a
-# reset that clears the memory rather than keeping it. A planted copy's
-# genrule fails when its patch changed nothing.
+# planted copy changes the model inside the printed file and must break
+# the replay: a write that lands one address off, a reset that clears
+# the memory rather than keeping it, a read that sees the edge's own
+# write, and a first word that no edge reads or writes, which only the
+# comparison of every word can catch. A planted copy's genrule fails
+# when its patch changed nothing.
 genrule(
     name = "ex_mem_replay",
     outs = ["ex_mem_replay.lean"],
@@ -853,6 +855,18 @@ _MEM_PLANTED = [
         "replay",
         "runStates init replayInputs = replayExpected",
     ),
+    (
+        "read_after_write",
+        "s/(«m».toArray.getD/(n'.«m».toArray.getD/",
+        "replay",
+        "runStates init replayInputs = replayExpected",
+    ),
+    (
+        "unread_word",
+        "/^def init/s/0#8, 0#8] }/1#8, 0#8] }/",
+        "replay_init",
+        "init = {",
+    ),
 ]
 
 [genrule(
@@ -868,6 +882,32 @@ lean_check(
     rejects = {
         ":ex_mem_replay_" + name: words
         for name, _, _, words in _MEM_PLANTED
+    },
+)
+
+# The table's Lean model and a run replayed in it (issue 2105): a unit
+# with registers and a memory, so that a reset is seen to put the
+# registers back while it keeps the words. The planted copy is a reset
+# that keeps the registers as well, which the replay must reject.
+genrule(
+    name = "ex_with_replay",
+    outs = ["ex_with_replay.lean"],
+    cmd = "$(execpath :ex_with) --lean-replay > $@",
+    tools = [":ex_with"],
+)
+
+genrule(
+    name = "ex_with_replay_reset_keeps",
+    srcs = [":ex_with_replay"],
+    outs = ["ex_with_replay_reset_keeps.lean"],
+    cmd = "sed \"s/{ «Tally».init with «words» := s'.«words» }/s'/\" $< > $@ && ! cmp -s $< $@",
+)
+
+lean_check(
+    name = "ex_with_replay_test",
+    srcs = [":ex_with_replay"],
+    rejects = {
+        ":ex_with_replay_reset_keeps": "runStates init replayInputs = replayExpected",
     },
 )
 
