@@ -32,9 +32,10 @@
 //! Every model the tests hold the generator to, under `lib/lean/`, is
 //! elaborated by Lean 4.36.0 in the build, `//lib:lean_models_test`:
 //! Lean accepts each with no error, `sorry` or warning. That shows each
-//! model is well formed Lean, not that it means what the Verilog means;
-//! the replay of a unit's trace in Lean, a later step of issue 2105, is
-//! that check.
+//! model is well formed Lean, not that it means what the Verilog means.
+//! [`lean_replay`] is that check, for one run: it states that the model
+//! does what a run did on every edge, and Lean proves it; so far only
+//! `ex_formal`'s digit is replayed.
 //!
 //! The reset follows the netlist. Where the netlist adds the reset port,
 //! `Inputs.rst` is a `Bool`, and a reset puts every register back to the

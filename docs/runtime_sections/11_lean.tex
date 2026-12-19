@@ -93,7 +93,35 @@ widths, that rests on the goldens, each of which is one combination,
 and on the exhaustive test, which shows only that every unit it
 admits prints. Lean elaborating a model shows that it is well formed,
 not that it means what the Verilog means. The check of meaning is the
-replay of a unit's trace in Lean, a later step of issue 2105.
+replay of a unit's trace in Lean, so far for \code{ex\_formal}'s digit
+alone.
+
+\code{lean\_replay} prints, after a unit's model, a run's inputs edge
+by edge, the registers after each edge and the outputs the edge drove
+as the run recorded them, and a theorem that the model's \code{step},
+from \code{init}, gives the same on every edge. Lean proves it with
+\code{decide}, which evaluates the run in its kernel.
+\code{ex\_formal --lean-replay} prints the digit's model and its own
+run of 16 edges, and \code{//lib/examples:ex\_formal\_replay\_test}
+elaborates it, in about a second; the same file with one recorded output
+flipped must fail. The replay establishes that the model agrees with
+the run on that run's inputs. The Verilog is simulated against the same
+run already, so the model and the Verilog agree on those inputs, and
+on nothing more.
+
+\code{lib/lean/proofs/digit.lean} proves two things about the digit's
+model, read after it by \code{//lib:lean\_digit\_proofs\_test}: that
+both its checks hold in every reachable state, and that its count is
+the sum of its steps modulo ten for runs of any length that never reset.
+Its premises are the model's own: an input meets the assumption when
+the model's \code{assumes} holds for it. Every case is checked by
+\code{decide} over all 16 counts, 4 steps and both resets, and the
+theorem for runs of any length is an induction closed by
+\code{omega}; no proof uses \code{bv\_decide} or
+\code{native\_decide}, so none trusts Lean's compiler. The test also
+gives the proofs three copies of the model with a planted bug, a wrap
+that subtracts nine, a wrap past ten and the assumption dropped, and
+each must fail.
 
 The model is printed from \code{Lowered}, so a proof about it says
 nothing of the \code{\#[lower]} macro before it or of synthesis after
