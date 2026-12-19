@@ -156,16 +156,10 @@ bit 128. A value wider than 128 bits is given to \code{lean\_replay} as
 its limbs, low first, as \code{U::limbs} gives them, and printed in hex;
 every other value is a \code{u128}, printed in decimal.
 
-The gate admits nine units among the single-process examples, and eight
-are replayed. The ninth, \code{ex\_cast}'s ring, a memory of 256 words,
-is admitted and not replayed: a replay states every word after every
-edge, and Lean's kernel took about four minutes and 15\,GB to decide a
-replay of 16 edges, which is no test for every build.
-
-Of the other memories there, \code{ex\_map}'s decoder has a
-field that is neither a register nor a memory, \code{ex\_queue}'s
-queue has a channel port, and \code{ex\_rstmemown}'s wipe has an
-eight-bit literal as a choice's branch, and the gate refuses each.
+What the model establishes and what it trusts, which units of the
+examples the gate admits and refuses and why, and which are not
+replayed, are stated for a reader in \code{//docs:lean}. This section
+keeps to the mechanics.
 
 Each replay establishes that the model agrees with its run on that
 run's inputs and resets, in its registers, its memories' words, its
