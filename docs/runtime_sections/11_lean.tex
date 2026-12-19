@@ -46,7 +46,10 @@ rising edge and no children, foreign module, port group or temporary
 of the passes; its fields are registers and memories, its ports \code{In} and
 \code{Out} on the process's clock; every name is letters, digits and
 \code{\_}, with at least one letter or digit, bound once, and none hides a name the model reads; every
-width is at least one; it has a register or an output; and an
+width is at least one; a memory has at least one word, and the first
+words \code{Mem::with} gave it, given once, fit its words and its
+width; it has a register or an output, a memory alone counting for
+neither; and an
 \code{rst} it declares is a one-bit input. Its statements are a drive
 of a register, or of an output exactly once at the top; a
 \code{when!} and a \code{case!} at the top, of register drives; an
@@ -93,8 +96,8 @@ widths, that rests on the goldens, each of which is one combination,
 and on the exhaustive test, which shows only that every unit it
 admits prints. Lean elaborating a model shows that it is well formed,
 not that it means what the Verilog means. The check of meaning is the
-replay of a unit's trace in Lean, so far for \code{ex\_formal}'s digit
-alone.
+replay of a unit's trace in Lean, so far for \code{ex\_formal}'s digit,
+\code{ex\_mem}'s scratchpad and \code{ex\_with}'s table.
 
 A memory is a \code{Vector} of its words in the model's
 \code{State}, starting at the words \code{Mem::with} gave it and nought
@@ -107,10 +110,11 @@ a register's drive is admitted; and a reset the netlist adds puts the
 registers back and leaves every memory as it was, so that a write under
 the reset is dropped, as in the run.
 
-\code{lean\_replay} prints, after a unit's model, the registers a run
-started from, its inputs and resets edge by edge, and the registers
-after each edge and the outputs the edge drove as the run recorded
-them. It states two theorems, which Lean proves with \code{decide},
+\code{lean\_replay} prints, after a unit's model, the registers and
+every word of every memory a run started from, its inputs and resets
+edge by edge, and the registers and words after each edge and the
+outputs the edge drove as the run recorded them. It states two
+theorems, which Lean proves with \code{decide},
 evaluating the run in its kernel: \code{replay\_init}, that the model's
 \code{init} is where the run started; and \code{replay}, that on every
 edge, from \code{init}, the model's \code{step} gives the run's registers
@@ -118,16 +122,27 @@ and outputs and its checks and assumptions hold, as they held in the
 run, which stops on any that fails. \code{ex\_formal --lean-replay}
 drives the digit through 16 edges of its own, which wrap from nine by
 one and by two, take a step of nought and a reset, and prints the
-digit's model with that run replayed in it. \code{ex\_mem --lean-replay}
-does the same for its scratchpad, with every word of its memory after
-every edge: \code{//lib/examples:ex\_mem\_replay\_test} elaborates it,
-and rejects a copy whose write lands one address off and one whose
-reset clears the memory.
-\code{//lib/examples:ex\_formal\_replay\_test} elaborates it, in about a
-second, and rejects three wrong copies of it, with a recorded output, a
-recorded register and the starting registers changed, each by the
-theorem it must break. The replay establishes that the model agrees
-with that run on that run's inputs and resets, in its registers, its
+digit's model with that run replayed in it.
+\code{//lib/examples:ex\_formal\_replay\_test} elaborates that file, in
+about a second, and rejects three wrong copies of it, with a recorded
+output, a recorded register and the starting registers changed, each by
+the theorem it must break.
+
+\code{ex\_mem --lean-replay} does the same for its scratchpad, a
+memory and no register, with every word of the memory after every edge
+and a write under the reset. \code{//lib/examples:ex\_mem\_replay\_test}
+elaborates it and rejects four copies of the model: a write that lands
+one address off, a reset that clears the memory, a read that sees the
+edge's own write, and a first word that no edge reads or writes, which
+only the comparison of every word catches.
+\code{ex\_with --lean-replay} replays the table of \code{ex\_with},
+registers and a memory together, through a reset with a write under
+it; \code{//lib/examples:ex\_with\_replay\_test} rejects a copy whose
+reset keeps the registers too. A memory's first words other than nought
+are in the golden \code{mem\_init} and in no replay.
+
+Each replay establishes that the model agrees with its run on that
+run's inputs and resets, in its registers, its memories' words, its
 outputs, its checks and its assumptions. The Verilog is simulated
 against runs of the same unit already, so the model and the Verilog
 agree on the inputs those runs share, and on nothing more.
