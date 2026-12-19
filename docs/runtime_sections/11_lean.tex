@@ -75,11 +75,16 @@ small unit per construct to a model of its own in the same directory.
 Every model there is elaborated by Lean 4.36.0 in the build:
 \code{//lib:lean\_models\_test} passes when Lean accepts each with no
 error, no \code{sorry} and no warning. The Lean is the official
-release, fetched by Bazel by its checksum (\code{//third\_party/lean}),
-and \code{lean\_check} in \code{//tools/lean} runs it; its own test
-gives it a type error, a \code{sorry} and an unused variable, and
-passes only when each is rejected. The model binds only the registers
-and inputs its step reads, so that Lean's linter finds nothing unused.
+release for Linux x86-64, the one platform it is fetched for, by Bazel
+by its checksum (\code{//third\_party/lean}); of the host it uses only
+the dynamic loader and the C library. \code{lean\_check} in
+\code{//tools/lean} runs it, and fails a test given no file. Its own
+test gives it a type error, a \code{sorry} and an unused variable,
+each of which must fail with its own message, and one file that must
+elaborate, so that a Lean that cannot run fails it. The model binds
+only the registers and inputs its step reads, and a declared
+\code{rst}, which its reset reads, so that Lean's linter finds nothing
+unused.
 
 What the table establishes is a shape: a unit it admits is built only
 of forms a golden shows. It does not establish that the printed model

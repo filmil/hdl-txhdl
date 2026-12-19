@@ -1,8 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-# Lean 4.36.0, the official release, fetched by checksum (`@lean4` in
-# MODULE.bazel, issue 2105), for `lean_check` in //tools/lean, which
-# elaborates the models under lib/lean. `LICENSE` beside this file is
-# the release's own; Lean 4 is Apache-2.0.
+# Lean 4.36.0, the official release for Linux x86-64 only, fetched by
+# checksum (`@lean4` in MODULE.bazel, issue 2105), for `lean_check` in
+# //tools/lean, which elaborates the models under lib/lean. `LICENSE`
+# and `LICENSES` beside this file are the release's own: Lean 4 is
+# Apache-2.0, and LICENSES gives the licenses of the libraries the
+# release bundles. Of the host, Lean uses only its dynamic loader and C
+# library; `toolchain` is what it reads, BUILD.lean says which part.
 package(default_visibility = ["//visibility:public"])
 
 exports_files(["BUILD.lean"])
