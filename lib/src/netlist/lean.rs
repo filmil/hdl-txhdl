@@ -466,8 +466,42 @@ pub(super) fn admitted(
         return Err("wires that form a loop".to_string());
     }
     let (procs, wires, temps) = l.hoisted();
-    let rows = gate(&l, &procs, &wires, temps.len())?;
+    // After the passes, which still need to know a channel for one.
+    let channels = l
+        .ports
+        .iter()
+        .any(|(_, k, ..)| matches!(k, Kind::Tx | Kind::Rx));
+    let l = channel_parts(&l);
+    let mut rows = gate(&l, &procs, &wires, temps.len())?;
+    if channels {
+        rows.push("channel");
+    }
     Ok((l, procs, wires, rows))
+}
+
+/// The unit with each channel port as the three plain ports the Verilog
+/// writer declares for it, `_data`, `_valid` and `_ready`, which are
+/// the names the process reads and drives. A sending end drives its
+/// data and valid and reads its ready; a receiving end the reverse.
+/// The handshake between two units is not modelled: each part is a
+/// value per edge, like any port.
+fn channel_parts(l: &Lowered) -> Lowered {
+    let mut out = l.clone();
+    out.ports = Vec::new();
+    for (n, k, w, c) in &l.ports {
+        let (data, ready) = match k {
+            Kind::Tx => (Kind::Out, Kind::In),
+            Kind::Rx => (Kind::In, Kind::Out),
+            _ => {
+                out.ports.push((n.clone(), *k, *w, *c));
+                continue;
+            }
+        };
+        out.ports.push((format!("{n}_data"), data, *w, *c));
+        out.ports.push((format!("{n}_valid"), data, 1, *c));
+        out.ports.push((format!("{n}_ready"), ready, 1, *c));
+    }
+    out
 }
 
 /// Whether the wires, by name, form a loop.
@@ -639,7 +673,7 @@ fn gate(
     }
     for (n, k, w, c) in &l.ports {
         if !matches!(k, Kind::In | Kind::Out) {
-            return Err(format!("a channel or pad port `{n}`"));
+            return Err(format!("a pad port `{n}`"));
         }
         if *c != clock {
             return Err(format!("a port `{n}` on another clock, `{c}`"));
