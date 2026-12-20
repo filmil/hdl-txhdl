@@ -464,6 +464,50 @@ fn a_senders_data_is_compared_under_its_recorded_valid() {
     ));
 }
 
+/// The forms of a unit of several waits, as `ex_hold`'s lowering prints
+/// them: a phase register compared inside `&&`, a chain of choices whose
+/// branches are literals, a choice on `&&`, and bitwise operators over
+/// comparisons and `~`.
+fn g_forms() -> Lowered {
+    let eq = |a: &str, k: u128| bin("==", n(a), num(k));
+    let bits = |b: &str| Expr::Bits(b.len(), b.into());
+    let cond = |c: Expr, a: Expr, b: Expr| {
+        Expr::Cond(Box::new(c), Box::new(a), Box::new(b))
+    };
+    let not = |x: Expr| Expr::Not(Box::new(x));
+    unit(
+        "forms",
+        &[("at", 2), ("held", 8), ("ph", 2)],
+        &[("v", 1), ("go", 1), ("d", 8)],
+        &[("p", 2), ("b", 1), ("q", 1)],
+        vec![("first", bin("&&", eq("at", 0), n("v")))],
+        vec![
+            Stmt::When(
+                n("first"),
+                vec![
+                    (Target::Name("held".into()), n("d")),
+                    (Target::Name("at".into()), num(1)),
+                    (Target::Name("ph".into()), bits("01")),
+                ],
+                Vec::new(),
+            ),
+            drive(
+                "p",
+                cond(
+                    n("first"),
+                    bits("01"),
+                    cond(eq("at", 1), bits("10"), n("ph")),
+                ),
+            ),
+            drive(
+                "b",
+                cond(bin("&&", eq("at", 2), n("go")), bits("0"), bits("1")),
+            ),
+            drive("q", bin("&", bin("&", n("v"), not(n("go"))), eq("at", 2))),
+        ],
+    )
+}
+
 /// A memory in a unit that declares `rst`: a write at a number on
 /// every edge, a second under an enable after it, a read at an address,
 /// and a read widened into a wider output.
@@ -879,6 +923,7 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         g_chan_parts,
         include_str!("../../../lean/chan_parts.lean"),
     ),
+    ("forms", g_forms, include_str!("../../../lean/forms.lean")),
 ];
 
 /// Each golden unit prints the model checked in for it, and is admitted.
@@ -931,6 +976,10 @@ fn every_row_of_the_gate_has_a_golden() {
         "mem_read",
         "mem_write",
         "channel",
+        "logic_nested",
+        "cond_logic",
+        "cond_nested",
+        "bitwise_nested",
     ] {
         assert!(rows.contains(&r), "no golden shows the row `{r}`");
     }
@@ -1546,6 +1595,35 @@ refused!(
         u.ports.push(("req_data".to_string(), Kind::Out, 8, "clk"));
     })
 );
+refused!(
+    arithmetic_as_an_operand_of_logic,
+    "as an operand of `&&` or `||`",
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 1, "clk"));
+        push(
+            u,
+            drive("q", bin("&&", bin("+", n("count"), num(1)), n("step"))),
+        )
+    })
+);
+refused!(
+    arithmetic_as_an_operand_of_a_nested_bitwise,
+    "as an operand of a bitwise operator",
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 4, "clk"));
+        push(
+            u,
+            drive(
+                "q",
+                bin(
+                    "&",
+                    bin("+", n("count"), num(1)),
+                    bin("==", n("count"), num(2)),
+                ),
+            ),
+        )
+    })
+);
 
 /// A memory of more than 64 words raises Lean's recursion depth for its
 /// starting words, before their doc comment; a small one does not.
@@ -2002,7 +2080,7 @@ refused!(
 );
 refused!(
     a_choice_on_arithmetic,
-    "a choice's condition",
+    "`+` as a condition",
     drives_count(Expr::Cond(
         Box::new(bin("+", n("count"), num(1))),
         Box::new(n("count")),

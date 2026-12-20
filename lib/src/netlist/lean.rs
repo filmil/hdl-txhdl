@@ -1019,11 +1019,7 @@ impl<'a> Gate<'a> {
         match c {
             Expr::Name(n) => self.name(n),
             Expr::Bin(op, a, b) if Self::compare_op(op) => self.compare(a, b),
-            Expr::Bin("&&" | "||", a, b) => {
-                self.named(a)?;
-                self.named(b)?;
-                self.row("logic")
-            }
+            Expr::Bin("&&" | "||", a, b) => self.logic(a, b),
             Expr::Not(a) => match &**a {
                 Expr::Bin(op, x, y) if Self::compare_op(op) => {
                     self.compare(x, y)?;
@@ -1032,6 +1028,59 @@ impl<'a> Gate<'a> {
                 _ => Err(format!("`!` of {}", kind(a))),
             },
             c => Err(format!("{} as a condition", kind(c))),
+        }
+    }
+
+    /// `&&` or `||` of two operands: names, which is the row `logic`, or
+    /// conditions themselves, comparisons, `!` of one, or `&&` and `||`
+    /// again, which is `logic_nested`. The Verilog writer prints each as
+    /// Verilog's logical operator, a one-bit value, and so does the model.
+    fn logic(&mut self, a: &Expr, b: &Expr) -> Result<(), String> {
+        let named = |x: &Expr| matches!(x, Expr::Name(_));
+        if named(a) && named(b) {
+            self.named(a)?;
+            self.named(b)?;
+            return self.row("logic");
+        }
+        for x in [a, b] {
+            match x {
+                Expr::Name(n) => self.name(n),
+                Expr::Bin(op, p, q) if Self::compare_op(op) => {
+                    self.compare(p, q)
+                }
+                Expr::Bin("&&" | "||", p, q) => self.logic(p, q),
+                Expr::Not(y)
+                    if matches!(&**y,
+                    Expr::Bin(op, ..) if Self::compare_op(op)) =>
+                {
+                    self.cond(x)
+                }
+                x => Err(format!("{} as an operand of `&&` or `||`", kind(x))),
+            }?;
+        }
+        self.row("logic_nested")
+    }
+
+    /// An operand of a bitwise operator inside another, `bitwise_nested`:
+    /// a name, a number, an extension, `~` of a name or a literal, a
+    /// comparison, or a bitwise operator again. Each is a value at the
+    /// widths the writer gives it, which the model follows.
+    fn bit_operand(&mut self, x: &Expr) -> Result<(), String> {
+        match x {
+            Expr::Name(n) => self.name(n),
+            Expr::Num(k) => self.num(*k),
+            Expr::Sext(..) | Expr::Zext(..) => self.value(x, 0, false),
+            Expr::Not(y) if matches!(&**y, Expr::Name(_) | Expr::Bits(..)) => {
+                self.value(y, 0, false)
+            }
+            Expr::Bin(op, p, q) if Self::compare_op(op) => self.compare(p, q),
+            Expr::Bin("&" | "|" | "^", p, q) => {
+                self.bit_operand(p)?;
+                self.bit_operand(q)
+            }
+            x => {
+                Err(format!("{} as an operand of a bitwise operator", kind(x)))
+            }
         }
     }
 
@@ -1067,20 +1116,27 @@ impl<'a> Gate<'a> {
                 a,
                 b,
             ) if !(num(a) && num(b)) => {
+                let bitwise = matches!(*op, "&" | "|" | "^");
+                let plain = |x: &Expr| {
+                    matches!(
+                        x,
+                        Expr::Name(_)
+                            | Expr::Num(_)
+                            | Expr::Sext(..)
+                            | Expr::Zext(..)
+                    )
+                };
+                if bitwise && !(plain(a) && plain(b)) {
+                    self.bit_operand(a)?;
+                    self.bit_operand(b)?;
+                    return self.row("bitwise_nested");
+                }
                 self.operand(a)?;
                 self.operand(b)?;
-                self.row(if matches!(*op, "&" | "|" | "^") {
-                    "bitwise"
-                } else {
-                    "arith"
-                })
+                self.row(if bitwise { "bitwise" } else { "arith" })
             }
             Expr::Bin(op, a, b) if Self::compare_op(op) => self.compare(a, b),
-            Expr::Bin("&&" | "||", a, b) => {
-                self.named(a)?;
-                self.named(b)?;
-                self.row("logic")
-            }
+            Expr::Bin("&&" | "||", a, b) => self.logic(a, b),
             Expr::Bin("<<" | ">>", a, b) => {
                 self.named(a)?;
                 match &**b {
@@ -1125,7 +1181,9 @@ impl<'a> Gate<'a> {
                     Expr::Bin(op, x, y) if Self::compare_op(op) => {
                         self.compare(x, y)
                     }
-                    c => Err(format!("{} as a choice's condition", kind(c))),
+                    // Any other condition the gate admits, `&&` of
+                    // comparisons among them.
+                    c => self.cond(c).and_then(|_| self.row("cond_logic")),
                 }?;
                 for x in [a, b] {
                     match &**x {
@@ -1134,6 +1192,11 @@ impl<'a> Gate<'a> {
                         Expr::Bin("+" | "-" | "*" | "/" | "%", ..) => {
                             self.value(x, w, false)
                         }
+                        // A literal, or a choice again: the writer's
+                        // chain of `?:`, which the model nests as `if`.
+                        Expr::Bits(..) | Expr::Cond(..) => self
+                            .value(x, w, false)
+                            .and_then(|_| self.row("cond_nested")),
                         x => Err(format!("{} as a choice's branch", kind(x))),
                     }?;
                 }
