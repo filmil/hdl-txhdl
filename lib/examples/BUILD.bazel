@@ -1369,6 +1369,36 @@ lean_check(
 # edges where its valid is high, the only edges its data is compared on.
 # A copy's genrule fails when its patch changed nothing.
 # example, the patch, the words of the statement it breaks.
+# The lane's handshake: copies of its replay whose recorded sender's
+# valid, or receiver's ready, is flipped from 1 to 0, which the replay
+# compares on every edge and must reject (issue 2112).
+_LANE_HANDSHAKE = [
+    (
+        "valid",
+        "/^def replayExpected/,/^]/s/«right_valid» := 1#1/«right_valid» := 0#1/",
+    ),
+    (
+        "ready",
+        "/^def replayExpected/,/^]/s/«left_ready» := 1#1/«left_ready» := 0#1/",
+    ),
+]
+
+[genrule(
+    name = "ex_lanes_replay_no_" + part,
+    srcs = [":ex_lanes_replay"],
+    outs = ["ex_lanes_replay_no_%s.lean" % part],
+    cmd = "sed \"%s\" $< > $@ && ! cmp -s $< $@" % patch,
+) for part, patch in _LANE_HANDSHAKE]
+
+lean_check(
+    name = "ex_lanes_handshake_test",
+    srcs = [":ex_lanes_replay"],
+    rejects = {
+        ":ex_lanes_replay_no_" + part: "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected"
+        for part, _ in _LANE_HANDSHAKE
+    },
+)
+
 # The ring of ex_cast, admitted by the Lean gate and not replayed, since
 # deciding a replay of its 256 words takes minutes: its model alone is
 # elaborated, so that what the printer makes of it is at least well

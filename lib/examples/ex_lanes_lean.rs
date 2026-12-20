@@ -8,16 +8,20 @@
 //! and the lane's sender meets a low `ready`.
 //!
 //! Each value is read where the Verilog testbench, `//tools/fst2tb`,
-//! reads it, from the run's own trace probes. A plain input is set
-//! before the edge, and a register and a plain output are read after
-//! it. A channel's inputs, the head of the buffer on the receiving side
-//! and the room on the sending side, are the channel's state as the
-//! edge before left it, so they are read before the edge. A `valid` and
-//! a `ready` are pulses of the step they are asserted in, so they are
-//! read from the trace kept in memory, `trace::keep`, at the step of the
-//! rising edge itself, where a waveform samples them. A
-//! sender's data is compared only where its recorded `valid` is high,
-//! as the testbench compares it.
+//! reads it. The plain input `x` is the value set before the edge; the
+//! register `got` and the plain output `y`, which only this rising-edge
+//! process drives, are read after the cycle. A channel's inputs, the
+//! head of the buffer on the receiving side and the room on the sending
+//! side, are levels, the channel's state as the edge before left it, so
+//! their probes are read before the edge. What the lane drives on a
+//! channel, the sender's `valid` and data and the receiver's `ready`,
+//! are pulses of the step they are asserted in, so they are read from
+//! the trace kept in memory, `trace::keep`, at the step of the rising
+//! edge itself, where a waveform samples them. A sender's data is
+//! compared only where its recorded `valid` is high, as the testbench
+//! compares it, and the run is checked to reach what it is for: a
+//! sender that meets a low `ready`, and offers on some edges and not on
+//! others.
 #[path = "ex_lanes.rs"]
 #[allow(dead_code)]
 mod lanes;
@@ -115,6 +119,30 @@ fn main() {
         });
     }
     stop();
+    // The run reaches what it is for, or the replay would not show it.
+    let of = |n: &str| -> Vec<u128> {
+        cycles
+            .iter()
+            .map(|c| {
+                c.inputs
+                    .iter()
+                    .chain(&c.outputs)
+                    .find(|(m, _)| *m == n)
+                    .unwrap()
+                    .1
+            })
+            .collect()
+    };
+    assert!(
+        of("right_ready").contains(&0),
+        "the sender never meets a low ready"
+    );
+    let offers = of("right_valid");
+    assert!(
+        offers.contains(&1) && offers.contains(&0),
+        "the sender always or never offers"
+    );
+    assert!(of("left_ready").contains(&1), "the lane never takes");
     let net = Lane::lowered("lane");
     print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
 }
