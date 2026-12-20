@@ -27,6 +27,7 @@ use txhdl::comp::{
     mux, now, set_reset, signal, Clock, DefaultClock, In, Out, Reg, Running,
     Unit,
 };
+use txhdl::netlist::lean::{lean, lean_replay, Cycle};
 use txhdl::types::{Bit, U};
 use txhdl::{check, lower, Trace};
 
@@ -55,7 +56,51 @@ impl Unit<(In<Bit>, In<Bit>), Out<U<8>>> for Decade {
 }
 // end{unit}
 
+/// The run for `--lean-replay`: the edges of `main`, four counting, three
+/// in reset, fourteen counting past a wrap, and one more with no tick,
+/// with the count after every edge. The unit declares `rst`, so the
+/// reset is an input of its model, and its check holds out of reset
+/// only. It prints the model with the run replayed in it (issue 2112).
+fn lean_replay_run() {
+    let (rst_out, rst) = signal::<Bit, DefaultClock>();
+    let (tick_out, tick) = signal::<Bit, DefaultClock>();
+    let (shown_out, shown) = signal::<U<8>, DefaultClock>();
+    let mut decade = Decade::default();
+    let count = decade.count;
+    let init = vec![("count", count.get().raw())];
+    let mut sim = Running::new(decade.run((rst, tick), shown_out));
+    let steps = [(false, true); 4]
+        .into_iter()
+        .chain([(true, true); 3])
+        .chain([(false, true); 14])
+        .chain([(false, false)]);
+    let mut cycles = Vec::new();
+    for (on, t) in steps {
+        set_reset(on);
+        rst_out.set(Bit::from_bool(on));
+        tick_out.set(Bit::from_bool(t));
+        sim.cycle();
+        cycles.push(Cycle {
+            inputs: vec![("rst", u128::from(on)), ("tick", u128::from(t))],
+            reset: on,
+            state: vec![("count", count.get().raw())],
+            words: vec![],
+            outputs: vec![("shown", shown.get().raw())],
+        });
+    }
+    set_reset(false);
+    stop();
+    let net = Decade::lowered("decade");
+    print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
+}
+
 fn main() {
+    // With --lean-replay, the unit's Lean model and a run replayed in it
+    // (issue 2112).
+    if std::env::args().any(|a| a == "--lean-replay") {
+        lean_replay_run();
+        return;
+    }
     let (rst_out, rst) = signal::<Bit, DefaultClock>();
     let (tick_out, tick) = signal::<Bit, DefaultClock>();
     let (shown_out, shown) = signal::<U<8>, DefaultClock>();

@@ -14,6 +14,7 @@
 //! netlist is checked against the run under nvc and Verilator.
 use txhdl::comp::trace::{stop, Wave};
 use txhdl::comp::{signal, Clock, DefaultClock, In, Out, Reg, Running, Unit};
+use txhdl::netlist::lean::{lean, lean_replay, Cycle};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, select, with, Trace};
 
@@ -78,7 +79,54 @@ fn class(b: u8) -> u8 {
     }
 }
 
+/// The run for `--lean-replay`: each byte of `main` for one edge, every
+/// edge of each range and a byte either side of it, with the registers
+/// after every edge. It prints the unit's Lean model with the run
+/// replayed in it (issue 2112).
+fn lean_replay_run() {
+    let (c_out, c) = signal::<U<8>, DefaultClock>();
+    let (s_out, s) = signal::<U<2>, DefaultClock>();
+    let (m_out, m) = signal::<U<2>, DefaultClock>();
+    let (d_out, d) = signal::<Bit, DefaultClock>();
+    let mut unit = Class::default();
+    let (bs, bm, dg) = (unit.by_select, unit.by_match, unit.digit);
+    let regs = || {
+        vec![
+            ("by_select", bs.get().raw()),
+            ("by_match", bm.get().raw()),
+            ("digit", u128::from(dg.get().to_bool())),
+        ]
+    };
+    let init = regs();
+    let mut sim = Running::new(unit.run(c, (s_out, m_out, d_out)));
+    let mut cycles = Vec::new();
+    for &b in b"/09:@AZ[`az{ 5Qq~".iter() {
+        c_out.set(U::from(b));
+        sim.cycle();
+        cycles.push(Cycle {
+            inputs: vec![("c", u128::from(b))],
+            reset: false,
+            state: regs(),
+            words: vec![],
+            outputs: vec![
+                ("s", s.get().raw()),
+                ("m", m.get().raw()),
+                ("d", u128::from(d.get().to_bool())),
+            ],
+        });
+    }
+    stop();
+    let net = Class::lowered("classify");
+    print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
+}
+
 fn main() {
+    // With --lean-replay, the unit's Lean model and a run replayed in it
+    // (issue 2112).
+    if std::env::args().any(|a| a == "--lean-replay") {
+        lean_replay_run();
+        return;
+    }
     let (c_out, c) = signal::<U<8>, DefaultClock>();
     let (s_out, s) = signal::<U<2>, DefaultClock>();
     let (m_out, m) = signal::<U<2>, DefaultClock>();

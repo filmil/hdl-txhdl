@@ -22,6 +22,7 @@ use txhdl::comp::trace::{stop, Wave};
 use txhdl::comp::{
     mux, set_reset, signal, Clock, DefaultClock, In, Out, Reg, Running, Unit,
 };
+use txhdl::netlist::lean::{lean, lean_replay, Cycle};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, Trace};
 
@@ -46,7 +47,43 @@ impl Unit for Fetch {
 }
 // end{unit}
 
+/// The run for `--lean-replay`: the edges of `main`, three counted, one
+/// in reset and two out of it, with the address after every edge. The
+/// unit declares `rst`, so the reset is an input of its model like any
+/// other. It prints the model with the run replayed in it (issue 2112).
+fn lean_replay_run() {
+    let (rst_o, rst) = signal::<Bit, DefaultClock>();
+    let (pc_o, pc) = signal::<U<8>, DefaultClock>();
+    let mut fetch = Fetch::default();
+    let at = fetch.pc;
+    let init = vec![("pc", at.get().raw())];
+    let mut sim = Running::new(fetch.run(rst, pc_o));
+    let mut cycles = Vec::new();
+    for on in [false, false, false, true, false, false] {
+        set_reset(on);
+        rst_o.set(Bit::from_bool(on));
+        sim.cycle();
+        cycles.push(Cycle {
+            inputs: vec![("rst", u128::from(on))],
+            reset: on,
+            state: vec![("pc", at.get().raw())],
+            words: vec![],
+            outputs: vec![("pc_out", pc.get().raw())],
+        });
+    }
+    set_reset(false);
+    stop();
+    let net = Fetch::lowered("fetch");
+    print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
+}
+
 fn main() {
+    // With --lean-replay, the unit's Lean model and a run replayed in it
+    // (issue 2112).
+    if std::env::args().any(|a| a == "--lean-replay") {
+        lean_replay_run();
+        return;
+    }
     let (rst_o, rst) = signal::<Bit, DefaultClock>();
     let (pc_o, pc) = signal::<U<8>, DefaultClock>();
     let mut fetch = Fetch::default();

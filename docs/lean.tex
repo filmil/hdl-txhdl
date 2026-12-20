@@ -163,13 +163,13 @@ not cover, and never with a wrong model.
 
 There are 55 examples with one process and no foreign module. Of them,
 50 lower 77 units between them, four lower none, and one,
-\code{ex\_clock}, is not built as a program. The gate admits 12 of the
+\code{ex\_clock}, is not built as a program. The gate admits 17 of the
 77 units, listed in
-Table~\ref{tab:l-admitted}, and refuses 65, grouped by reason in
+Table~\ref{tab:l-admitted}, and refuses 60, grouped by reason in
 Table~\ref{tab:l-refused}. Both tables are rendered from
 \code{docs/lean\_units.tsv}, which records the gate's verdict on every
 one of those units as measured with the gate of commit
-\code{68160d42}, the channel ports of issue~2112.
+\code{20c5f9b3}, the expression forms of issue~2112.
 
 \begin{table}[t]
 \centering
@@ -227,13 +227,29 @@ two units: that is a matter of the two units together, and the model
 is of one. A replay reads each part from the run's trace where the
 Verilog testbench reads it, and compares a sender's data only on the
 edges where the run recorded its \code{valid} high, as that testbench
-does; the \code{valid} itself is compared on every edge. The three
-lanes of \code{ex\_lanes} are one unit, replayed once as a lane alone
-between a source and a sink.
+does; the \code{valid} itself is compared on every edge. A unit receives
+without blocking, by \code{recv\_if}, so its \code{ready} is the
+condition it takes on and the \code{valid}, an output computed on
+every edge like any other: the subtractor of \code{ex\_ports}, replayed
+alone between a source and a sink, has edges where an operand is
+missing and nothing is taken. A blocking receive would put the rest of
+a body under its channel's \code{valid}, but no single-process example
+has one, so the gate still refuses it. The three lanes of
+\code{ex\_lanes} are one unit, replayed once as a lane alone between a
+source and a sink.
 
-Most refusals now are of two kinds: expression forms outside the gate's
-table, which keep most of the units with channels out, and child
-units, which would need their models joined. Widening the gate for
+A unit of several waits is lowered to a phase register and conditions
+on it. The gate now admits most of the forms those conditions take:
+comparisons inside \code{\&\&} and \code{||}, a choice on any
+condition, a literal or a choice as a choice's branch, and bitwise
+operators over one-bit operands and comparisons. Most such units are
+still refused, for the one form left: a comparison with a literal, such
+as \code{at\_wait == 2'b01}, which the next piece of issue~2112 takes.
+
+Most refusals now are of two kinds: expression forms still outside the
+gate's table, a literal in a comparison and a bitwise condition among
+them, which keep most of the units with channels out, and child units,
+which would need their models joined. Widening the gate for
 them is issue~2112. Units of several processes and units with a
 foreign module are outside the survey altogether.
 

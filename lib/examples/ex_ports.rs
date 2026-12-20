@@ -7,10 +7,12 @@
 //! `interface!`, and passes them to `Diff` in a struct literal whose
 //! fields are joined by name. The netlist of the top is checked
 //! against this run under both simulators, at its ports.
-use txhdl::comp::trace::{stop, Wave};
+use txhdl::comp::trace::{collect, keep, stop, Probe, Wave};
 use txhdl::comp::{
-    chan, signal, Chan, Clock, DefaultClock, Out, Reg, Running, Rx, Tx, Unit,
+    chan, join2, now, signal, Chan, Clock, DefaultClock, Out, Reg, Running, Rx,
+    Tx, Unit,
 };
+use txhdl::netlist::lean::{lean, lean_replay, Cycle};
 use txhdl::types::{Bit, U};
 use txhdl::{interface, lower, with, Trace};
 
@@ -96,7 +98,117 @@ impl Unit for Top {
 const PAIRS: [(u8, u8); 6] =
     [(9, 4), (3, 7), (200, 56), (0, 1), (15, 15), (128, 1)];
 
+/// The value a probe holds now, as a number.
+fn value(probes: &[Probe], path: &str) -> u128 {
+    let p = probes.iter().find(|p| p.path == path).expect(path);
+    u128::from_str_radix(&(p.sample)(), 2).expect("a probe's bits")
+}
+
+/// The run for `--lean-replay`: the subtractor alone, between a source
+/// that sends a minuend on every edge and a subtrahend on every other,
+/// and a sink that takes nothing on three edges, as `main` drives it.
+/// Each value is read where the Verilog testbench reads it: a channel's
+/// inputs, the buffer's head and the room, before the edge; a `valid`
+/// and a `ready`, which are pulses of their step, at the rising edge
+/// from the trace kept in memory; the borrow, a plain output, after the
+/// edge. It prints the subtractor's Lean model with the run replayed in
+/// it, so that its receives, by `recv_if`, are seen on edges where an
+/// operand is missing and nothing is taken (issue 2112).
+fn lean_replay_run() {
+    let (min_tx, min_rx) = chan::<U<8>, DefaultClock>();
+    let (sub_tx, sub_rx) = chan::<U<8>, DefaultClock>();
+    let (res_tx, res_rx) = chan::<U<8>, DefaultClock>();
+    let (borrow_out, borrow) = signal::<Bit, DefaultClock>();
+    let (mi, su, re) = (
+        collect("minuend", &min_rx),
+        collect("subtrahend", &sub_rx),
+        collect("out_diff", &res_rx),
+    );
+    let mut probes = collect("minuend", &min_rx);
+    probes.extend(collect("subtrahend", &sub_rx));
+    probes.extend(collect("out_diff", &res_rx));
+    let kept = keep(probes);
+    let pulse = |t: u64, path: &str| {
+        let bits = kept.at(t, path).expect("a step the trace kept");
+        u128::from_str_radix(&bits, 2).expect("a probe's bits")
+    };
+    let mut diff = Diff::<8>::default();
+    let count = diff.count;
+    let init = vec![("count", count.get().raw())];
+    let edges = 16;
+    let source = async move {
+        let (mut m, mut s) = (0, 0);
+        for t in 0..edges {
+            DefaultClock::rising().await;
+            if m < PAIRS.len() && min_tx.ready().to_bool() {
+                min_tx.send(U::<8>::from(PAIRS[m].0));
+                m += 1;
+            }
+            if s < PAIRS.len() && t % 2 == 0 && sub_tx.ready().to_bool() {
+                sub_tx.send(U::<8>::from(PAIRS[s].1));
+                s += 1;
+            }
+        }
+        loop {
+            DefaultClock::rising().await;
+        }
+    };
+    let sink = async move {
+        for t in 0..edges {
+            DefaultClock::rising().await;
+            let _ = res_rx.recv_if(Bit::from_bool(!(6..9).contains(&t)));
+        }
+        loop {
+            DefaultClock::rising().await;
+        }
+    };
+    let ins = DiffIn {
+        minuend: min_rx,
+        subtrahend: sub_rx,
+    };
+    let outs = DiffOut {
+        diff: res_tx,
+        borrow: borrow_out,
+    };
+    let run = diff.run(ins, outs);
+    let mut sim = Running::new(join2(run, join2(source, sink)));
+    let mut cycles = Vec::new();
+    for _ in 0..edges {
+        let inputs = vec![
+            ("minuend_data", value(&mi, "minuend.rx_data")),
+            ("minuend_valid", value(&mi, "minuend.rx_valid")),
+            ("subtrahend_data", value(&su, "subtrahend.rx_data")),
+            ("subtrahend_valid", value(&su, "subtrahend.rx_valid")),
+            ("out_diff_ready", value(&re, "out_diff.tx_ready")),
+        ];
+        let edge = now();
+        sim.cycle();
+        cycles.push(Cycle {
+            inputs,
+            reset: false,
+            state: vec![("count", count.get().raw())],
+            words: vec![],
+            outputs: vec![
+                ("minuend_ready", pulse(edge, "minuend.rx_ready")),
+                ("subtrahend_ready", pulse(edge, "subtrahend.rx_ready")),
+                ("out_diff_data", pulse(edge, "out_diff.tx_data")),
+                ("out_diff_valid", pulse(edge, "out_diff.tx_valid")),
+                ("out_borrow", u128::from(borrow.get().to_bool())),
+            ],
+        });
+    }
+    stop();
+    let net = Diff::<8>::lowered("ports_diff");
+    print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
+}
+
 fn main() {
+    // With --lean-replay, the subtractor's Lean model and a run replayed
+    // in it (issue 2112).
+    if std::env::args().any(|a| a == "--lean-replay") {
+        lean_replay_run();
+        return;
+    }
     let (source, sink) = Operands::new();
     let (res_tx, res_rx) = chan::<U<8>, DefaultClock>();
     let (borrow_out, borrow) = signal::<Bit, DefaultClock>();

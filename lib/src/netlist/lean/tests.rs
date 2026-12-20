@@ -464,6 +464,70 @@ fn a_senders_data_is_compared_under_its_recorded_valid() {
     ));
 }
 
+/// The forms of a unit of several waits, as `ex_hold`'s lowering prints
+/// them, with numbers where its Verilog compares against literals (a
+/// literal in a comparison is a later row): a phase register compared
+/// inside `&&` and `||`, `!` of a comparison, a chain of choices whose
+/// branches are literals, a choice nested in a `then` branch with
+/// arithmetic in it, a choice on `||`, and bitwise operators over
+/// one-bit names, `~` of a literal, and comparisons.
+fn g_forms() -> Lowered {
+    let eq = |a: &str, k: u128| bin("==", n(a), num(k));
+    let bits = |b: &str| Expr::Bits(b.len(), b.into());
+    let cond = |c: Expr, a: Expr, b: Expr| {
+        Expr::Cond(Box::new(c), Box::new(a), Box::new(b))
+    };
+    let not = |x: Expr| Expr::Not(Box::new(x));
+    unit(
+        "forms",
+        &[("at", 2), ("held", 8), ("ph", 2)],
+        &[("v", 1), ("go", 1), ("d", 8)],
+        &[("p", 2), ("b", 1), ("q", 1), ("o", 1), ("l", 1), ("h", 8)],
+        vec![("first", bin("&&", eq("at", 0), n("v")))],
+        vec![
+            Stmt::When(
+                n("first"),
+                vec![
+                    (Target::Name("held".into()), n("d")),
+                    (Target::Name("at".into()), num(1)),
+                    (Target::Name("ph".into()), bits("01")),
+                ],
+                Vec::new(),
+            ),
+            drive(
+                "p",
+                cond(
+                    n("first"),
+                    bits("01"),
+                    cond(eq("at", 1), bits("10"), n("ph")),
+                ),
+            ),
+            drive(
+                "b",
+                cond(bin("&&", eq("at", 2), n("go")), bits("0"), bits("1")),
+            ),
+            drive("q", bin("&", bin("&", n("v"), not(n("go"))), eq("at", 2))),
+            drive("o", bin("^", bin("|", n("v"), not(bits("1"))), n("go"))),
+            drive(
+                "l",
+                cond(
+                    bin("||", eq("at", 1), not(eq("at", 2))),
+                    bits("1"),
+                    bits("0"),
+                ),
+            ),
+            drive(
+                "h",
+                cond(
+                    n("first"),
+                    cond(n("go"), bin("+", n("held"), num(1)), n("held")),
+                    n("d"),
+                ),
+            ),
+        ],
+    )
+}
+
 /// A memory in a unit that declares `rst`: a write at a number on
 /// every edge, a second under an enable after it, a read at an address,
 /// and a read widened into a wider output.
@@ -879,6 +943,7 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         g_chan_parts,
         include_str!("../../../lean/chan_parts.lean"),
     ),
+    ("forms", g_forms, include_str!("../../../lean/forms.lean")),
 ];
 
 /// Each golden unit prints the model checked in for it, and is admitted.
@@ -931,6 +996,10 @@ fn every_row_of_the_gate_has_a_golden() {
         "mem_read",
         "mem_write",
         "channel",
+        "logic_nested",
+        "cond_logic",
+        "cond_nested",
+        "bitwise_nested",
     ] {
         assert!(rows.contains(&r), "no golden shows the row `{r}`");
     }
@@ -1480,6 +1549,73 @@ macro_rules! refused {
     };
 }
 
+refused!(
+    a_bare_literal_in_a_nested_bitwise,
+    "a literal as an operand of a nested bitwise operator",
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 1, "clk"));
+        push(
+            u,
+            drive(
+                "q",
+                bin(
+                    "&",
+                    Expr::Bits(1, "1".into()),
+                    bin("==", n("count"), num(2)),
+                ),
+            ),
+        )
+    })
+);
+
+refused!(
+    a_wide_operand_of_a_nested_bitwise,
+    "takes one bit",
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 4, "clk"));
+        push(
+            u,
+            drive("q", bin("&", n("count"), bin("==", n("count"), num(2)))),
+        )
+    })
+);
+refused!(
+    a_wide_literal_in_a_nested_bitwise,
+    "a literal as an operand of a nested bitwise operator",
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 4, "clk"));
+        push(
+            u,
+            drive(
+                "q",
+                bin(
+                    "&",
+                    Expr::Bits(4, "0011".into()),
+                    bin("==", n("count"), num(2)),
+                ),
+            ),
+        )
+    })
+);
+refused!(
+    logic_inside_a_nested_bitwise,
+    "takes one bit",
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 1, "clk"));
+        push(
+            u,
+            drive(
+                "q",
+                bin(
+                    "&",
+                    bin("&&", n("step"), n("step")),
+                    bin("==", n("count"), num(2)),
+                ),
+            ),
+        )
+    })
+);
+
 /// A unit with a receiving end alone: a register loaded from its data,
 /// its ready driven.
 fn rx_only() -> Lowered {
@@ -1544,6 +1680,35 @@ refused!(
     with(|u| {
         u.ports.push(("req".to_string(), Kind::Tx, 8, "clk"));
         u.ports.push(("req_data".to_string(), Kind::Out, 8, "clk"));
+    })
+);
+refused!(
+    arithmetic_as_an_operand_of_logic,
+    "as an operand of `&&` or `||`",
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 1, "clk"));
+        push(
+            u,
+            drive("q", bin("&&", bin("+", n("count"), num(1)), n("step"))),
+        )
+    })
+);
+refused!(
+    arithmetic_as_an_operand_of_a_nested_bitwise,
+    "as an operand of a nested bitwise operator",
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 4, "clk"));
+        push(
+            u,
+            drive(
+                "q",
+                bin(
+                    "&",
+                    bin("+", n("count"), num(1)),
+                    bin("==", n("count"), num(2)),
+                ),
+            ),
+        )
     })
 );
 
@@ -2002,7 +2167,7 @@ refused!(
 );
 refused!(
     a_choice_on_arithmetic,
-    "a choice's condition",
+    "`+` as a condition",
     drives_count(Expr::Cond(
         Box::new(bin("+", n("count"), num(1))),
         Box::new(n("count")),
