@@ -1363,10 +1363,42 @@ lean_check(
 # reset that keeps the count, for the two with a reset in their run, and
 # a different start, for the child whose start `Default` gives; a field
 # taken one bit off its place, for the unit whose fields come from a
-# struct port; and, for the wide accumulator, a recorded sum that differs only above bit 128, so that
-# the high limbs are seen to be compared. A copy's genrule fails when
-# its patch changed nothing.
+# struct port; for the wide accumulator, a recorded sum that differs only
+# above bit 128, so that the high limbs are seen to be compared; and,
+# for the lane of ex_lanes, a sender's recorded data changed on the
+# edges where its valid is high, the only edges its data is compared on.
+# A copy's genrule fails when its patch changed nothing.
 # example, the patch, the words of the statement it breaks.
+# The lane's handshake: copies of its replay whose recorded sender's
+# valid, or receiver's ready, is flipped from 1 to 0, which the replay
+# compares on every edge and must reject (issue 2112).
+_LANE_HANDSHAKE = [
+    (
+        "valid",
+        "/^def replayExpected/,/^]/s/«right_valid» := 1#1/«right_valid» := 0#1/",
+    ),
+    (
+        "ready",
+        "/^def replayExpected/,/^]/s/«left_ready» := 1#1/«left_ready» := 0#1/",
+    ),
+]
+
+[genrule(
+    name = "ex_lanes_replay_no_" + part,
+    srcs = [":ex_lanes_replay"],
+    outs = ["ex_lanes_replay_no_%s.lean" % part],
+    cmd = "sed \"%s\" $< > $@ && ! cmp -s $< $@" % patch,
+) for part, patch in _LANE_HANDSHAKE]
+
+lean_check(
+    name = "ex_lanes_handshake_test",
+    srcs = [":ex_lanes_replay"],
+    rejects = {
+        ":ex_lanes_replay_no_" + part: "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected"
+        for part, _ in _LANE_HANDSHAKE
+    },
+)
+
 # The ring of ex_cast, admitted by the Lean gate and not replayed, since
 # deciding a replay of its 256 words takes minutes: its model alone is
 # elaborated, so that what the printer makes of it is at least well
@@ -1386,7 +1418,10 @@ lean_check(
 # The binary that prints an example's replay, where it is not the
 # example's own: ex_cheat.rs is shown whole in the tutorial and the cheat
 # sheet, so its run for the replay is in a binary of its own.
-_REPLAY_BIN = {"ex_cheat": "ex_cheat_lean"}
+_REPLAY_BIN = {
+    "ex_cheat": "ex_cheat_lean",
+    "ex_lanes": "ex_lanes_lean",
+}
 
 _MORE_REPLAYS = [
     (
@@ -1408,6 +1443,11 @@ _MORE_REPLAYS = [
         "ex_subfield",
         "s/«p».extractLsb' 17 8/«p».extractLsb' 16 8/",
         "proved that the proposition && runStates init replayInputs = replayExpected",
+    ),
+    (
+        "ex_lanes",
+        "/^def replayExpected/,/^]/s/«right_data» := [0-9]*#8, «right_valid» := 1#1/«right_data» := 255#8, «right_valid» := 1#1/",
+        "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected",
     ),
     (
         "ex_wide",
@@ -1810,6 +1850,21 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# A lane of ex_lanes with a run replayed in its Lean model (issue 2112):
+# ex_lanes.rs read in unchanged as a module, one lane run here between a
+# source and a sink, its channels read from the run's trace probes.
+rust_binary(
+    name = "ex_lanes_lean",
+    srcs = [
+        "ex_lanes.rs",
+        "ex_lanes_lean.rs",
+    ],
+    crate_root = "ex_lanes_lean.rs",
+    edition = "2021",
+    deps = ["//lib:txhdl"],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # Arrays of ports inside a struct of ports, and field paths in an array
 # passed to a child (issue 1636):
 #   bazel run //lib/examples:ex_port_arrays
@@ -1882,6 +1937,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_packet.rs",
         "ex_cheat.rs",
         "ex_cheat_lean.rs",
+        "ex_lanes_lean.rs",
         "ex_group.rs",
         "ex_port_arrays.rs",
         "ex_value_arrays.rs",

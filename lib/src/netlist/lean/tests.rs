@@ -400,6 +400,70 @@ fn g_mem_init() -> Lowered {
     u
 }
 
+/// A channel at each end, without a guard: a register loaded from the
+/// receiving end's data when it is valid, whose ready is driven; and a
+/// sending end whose data is the register and whose valid is set,
+/// reading its ready. Each part is a plain port of the model.
+fn g_chan_parts() -> Lowered {
+    let mut u = unit(
+        "chan_parts",
+        &[("r", 8)],
+        &[],
+        &[],
+        Vec::new(),
+        vec![
+            Stmt::When(
+                bin("&&", n("inp_valid"), n("out_ready")),
+                vec![(Target::Name("r".into()), n("inp_data"))],
+                Vec::new(),
+            ),
+            drive("inp_ready", n("out_ready")),
+            drive("out_data", n("r")),
+            drive("out_valid", Expr::Bits(1, "1".into())),
+        ],
+    );
+    u.ports.push(("inp".to_string(), Kind::Rx, 8, "clk"));
+    u.ports.push(("out".to_string(), Kind::Tx, 8, "clk"));
+    u
+}
+
+/// A replay of a unit with a sending end compares the sender's data only
+/// where the run recorded its valid high, and every other output, the
+/// valid among them, on every edge.
+#[test]
+fn a_senders_data_is_compared_under_its_recorded_valid() {
+    let e = Cycle {
+        inputs: vec![("inp_data", 3), ("inp_valid", 1), ("out_ready", 1)],
+        reset: false,
+        state: vec![("r", 3)],
+        words: vec![],
+        outputs: vec![("inp_ready", 1), ("out_data", 0), ("out_valid", 1)],
+    };
+    let m = lean_replay(&g_chan_parts(), &[("r", 0)], &[], &[e]);
+    let (lq, rq) = ("\u{ab}", "\u{bb}");
+    let f = |x: &str, n: &str| format!("{x}.2.1.{lq}{n}{rq}");
+    assert!(m.contains(&format!(
+        "({} != 1#1 || {} == {})",
+        f("e", "out_valid"),
+        f("m", "out_data"),
+        f("e", "out_data")
+    )));
+    assert!(m.contains(&format!(
+        "{} == {}",
+        f("m", "out_valid"),
+        f("e", "out_valid")
+    )));
+    assert!(m.contains(&format!(
+        "{} == {}",
+        f("m", "inp_ready"),
+        f("e", "inp_ready")
+    )));
+    assert!(m.contains(
+        "theorem replay : rowsAgree (runStates init replayInputs) \
+         replayExpected = true"
+    ));
+}
+
 /// A memory in a unit that declares `rst`: a write at a number on
 /// every edge, a second under an enable after it, a read at an address,
 /// and a read widened into a wider output.
@@ -810,6 +874,11 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         g_mem_paths,
         include_str!("../../../lean/mem_paths.lean"),
     ),
+    (
+        "chan_parts",
+        g_chan_parts,
+        include_str!("../../../lean/chan_parts.lean"),
+    ),
 ];
 
 /// Each golden unit prints the model checked in for it, and is admitted.
@@ -861,6 +930,7 @@ fn every_row_of_the_gate_has_a_golden() {
         "zext",
         "mem_read",
         "mem_write",
+        "channel",
     ] {
         assert!(rows.contains(&r), "no golden shows the row `{r}`");
     }
@@ -1410,6 +1480,73 @@ macro_rules! refused {
     };
 }
 
+/// A unit with a receiving end alone: a register loaded from its data,
+/// its ready driven.
+fn rx_only() -> Lowered {
+    let mut u = unit(
+        "rx_only",
+        &[("r", 8)],
+        &[],
+        &[],
+        Vec::new(),
+        vec![
+            drive("r", n("inp_data")),
+            drive("inp_ready", Expr::Bits(1, "1".into())),
+        ],
+    );
+    u.ports.push(("inp".to_string(), Kind::Rx, 8, "clk"));
+    u
+}
+
+/// With no sending end, a replay keeps its plain equality of rows.
+#[test]
+fn a_receiver_alone_keeps_the_plain_replay() {
+    let e = Cycle {
+        inputs: vec![("inp_data", 3), ("inp_valid", 1)],
+        reset: false,
+        state: vec![("r", 3)],
+        words: vec![],
+        outputs: vec![("inp_ready", 1)],
+    };
+    let m = lean_replay(&rx_only(), &[("r", 0)], &[], &[e]);
+    assert!(m.contains(
+        "theorem replay : runStates init replayInputs = replayExpected"
+    ));
+    assert!(!m.contains("rowsAgree"));
+}
+
+/// A replay in which a sender never offers would compare its data on no
+/// edge, and is refused.
+#[test]
+#[should_panic(expected = "the sender `out` never offers")]
+fn a_sender_that_never_offers_is_refused() {
+    let e = Cycle {
+        inputs: vec![("inp_data", 3), ("inp_valid", 1), ("out_ready", 1)],
+        reset: false,
+        state: vec![("r", 3)],
+        words: vec![],
+        outputs: vec![("inp_ready", 1), ("out_data", 0), ("out_valid", 0)],
+    };
+    lean_replay(&g_chan_parts(), &[("r", 0)], &[], &[e]);
+}
+
+refused!(
+    a_sender_whose_valid_is_not_driven,
+    "an output `out_valid` that is never driven",
+    with(|u| {
+        u.ports.push(("out".to_string(), Kind::Tx, 4, "clk"));
+        push(u, drive("out_data", n("count")))
+    })
+);
+refused!(
+    a_channel_part_named_as_another_port,
+    "a port `req_data` declared twice",
+    with(|u| {
+        u.ports.push(("req".to_string(), Kind::Tx, 8, "clk"));
+        u.ports.push(("req_data".to_string(), Kind::Out, 8, "clk"));
+    })
+);
+
 /// A memory of more than 64 words raises Lean's recursion depth for its
 /// starting words, before their doc comment; a small one does not.
 #[test]
@@ -1623,9 +1760,14 @@ refused!(
     with(|u| u.axi_ports.push("value"))
 );
 refused!(
-    a_channel_port,
-    "a channel or pad port `req`",
+    a_channel_part_never_driven,
+    "an output `req_data` that is never driven",
     with(|u| u.ports.push(("req".to_string(), Kind::Tx, 8, "clk")))
+);
+refused!(
+    a_pad_port,
+    "a pad port `pin`",
+    with(|u| u.ports.push(("pin".to_string(), Kind::Pad, 1, "clk")))
 );
 refused!(
     a_port_on_another_clock,

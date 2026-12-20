@@ -44,6 +44,12 @@
 //! `ex_cast`'s ring, a memory of 256 words, is admitted and not
 //! replayed, since its replay is minutes of Lean's kernel.
 //!
+//! A channel port is held as the three plain ports the Verilog writer
+//! declares for it, `_data`, `_valid` and `_ready`, each a value per
+//! edge; the handshake between two units is not modelled. A replay of a
+//! unit with a sending end compares the sender's data only where the
+//! run recorded its valid high, as the Verilog testbench does.
+//!
 //! A memory is a `Vector` of its words in `State`, starting at the words
 //! `Mem::with` gave it, given once, and nought after them, as the
 //! writer's `initial` loop has it. It is read and written only at an
@@ -403,12 +409,80 @@ pub fn lean_replay<V: ReplayValue>(
          let r := step s i\n    \
          (r.state, r.out, r.asserts, r.assumes) :: runStates r.state is\n"
     );
-    let _ = writeln!(
-        o,
-        "{opt}/-- The model does what the run did, on every edge of it. \
-         -/\ntheorem replay : runStates init replayInputs = \
-         replayExpected := by\n  decide\n"
-    );
+    // A sender's data is compared only where the run recorded its valid
+    // high, as the Verilog testbench compares it: under a low valid the
+    // run holds its last offer and the Verilog's assign computes the
+    // wire anyway. The condition is the run's valid, and the model's
+    // valid is compared on every edge, so nothing is assumed of it.
+    let senders: Vec<&str> = unit
+        .ports
+        .iter()
+        .filter(|(_, k, _, _)| *k == Kind::Tx)
+        .map(|(n, _, _, _)| n.as_str())
+        .collect();
+    // A sender whose recorded valid is never high has its data compared
+    // on no edge, so a replay of it says nothing of its data: refused.
+    for s in &senders {
+        let v = format!("{s}_valid");
+        assert!(
+            cycles.iter().any(|c| c
+                .outputs
+                .iter()
+                .any(|(n, x)| *n == v && x.limbs().iter().any(|l| *l != 0))),
+            "lean: the sender `{s}` never offers in the run, so its data \
+             would be compared on no edge"
+        );
+    }
+    if senders.is_empty() {
+        let _ = writeln!(
+            o,
+            "{opt}/-- The model does what the run did, on every edge of \
+             it. -/\ntheorem replay : runStates init replayInputs = \
+             replayExpected := by\n  decide\n"
+        );
+    } else {
+        let mut parts = vec!["m.1 == e.1".to_string(), "m.2.2 == e.2.2".into()];
+        for (n, _) in &outs {
+            let f = |x: &str| format!("{x}.2.1.{}", id(n));
+            match senders.iter().find(|s| *n == format!("{s}_data")) {
+                Some(s) => {
+                    let v = |x: &str| {
+                        format!("{x}.2.1.{}", id(&format!("{s}_valid")))
+                    };
+                    parts.push(format!(
+                        "({} != 1#1 || {} == {})",
+                        v("e"),
+                        f("m"),
+                        f("e")
+                    ));
+                }
+                None => parts.push(format!("{} == {}", f("m"), f("e"))),
+            }
+        }
+        let _ = writeln!(
+            o,
+            "/-- An edge of the model agrees with the run's: every \
+             register,\n    output, check and assumption equal, except \
+             that a sender's data\n    is compared only where the run \
+             recorded its valid high. -/\n\
+             def rowAgrees (m e : {row}) : Bool :=\n  {}\n",
+            parts.join("\n  && ")
+        );
+        let _ = writeln!(
+            o,
+            "/-- The model's rows and the run's agree, edge by edge. -/\n\
+             def rowsAgree : List ({row}) -> List ({row}) -> Bool\n  \
+             | [], [] => true\n  \
+             | m :: ms, e :: es => rowAgrees m e && rowsAgree ms es\n  \
+             | _, _ => false\n"
+        );
+        let _ = writeln!(
+            o,
+            "{opt}/-- The model does what the run did, on every edge of \
+             it. -/\ntheorem replay : rowsAgree (runStates init \
+             replayInputs) replayExpected = true := by\n  decide\n"
+        );
+    }
     let _ = writeln!(o, "end {}", id(&ns));
     o
 }
@@ -466,8 +540,52 @@ pub(super) fn admitted(
         return Err("wires that form a loop".to_string());
     }
     let (procs, wires, temps) = l.hoisted();
-    let rows = gate(&l, &procs, &wires, temps.len())?;
+    // After the passes, which still need to know a channel for one.
+    let channels = l
+        .ports
+        .iter()
+        .any(|(_, k, ..)| matches!(k, Kind::Tx | Kind::Rx));
+    let l = channel_parts(&l);
+    // A part's name is its channel's and a suffix, which another port, or
+    // another channel's part, may already have: the model would declare
+    // one field twice.
+    for (k, (n, ..)) in l.ports.iter().enumerate() {
+        if l.ports[..k].iter().any(|(m, ..)| m == n) {
+            return Err(format!(
+                "a port `{n}` declared twice, a channel's part among them"
+            ));
+        }
+    }
+    let mut rows = gate(&l, &procs, &wires, temps.len())?;
+    if channels {
+        rows.push("channel");
+    }
     Ok((l, procs, wires, rows))
+}
+
+/// The unit with each channel port as the three plain ports the Verilog
+/// writer declares for it, `_data`, `_valid` and `_ready`, which are
+/// the names the process reads and drives. A sending end drives its
+/// data and valid and reads its ready; a receiving end the reverse.
+/// The handshake between two units is not modelled: each part is a
+/// value per edge, like any port.
+fn channel_parts(l: &Lowered) -> Lowered {
+    let mut out = l.clone();
+    out.ports = Vec::new();
+    for (n, k, w, c) in &l.ports {
+        let (data, ready) = match k {
+            Kind::Tx => (Kind::Out, Kind::In),
+            Kind::Rx => (Kind::In, Kind::Out),
+            _ => {
+                out.ports.push((n.clone(), *k, *w, *c));
+                continue;
+            }
+        };
+        out.ports.push((format!("{n}_data"), data, *w, *c));
+        out.ports.push((format!("{n}_valid"), data, 1, *c));
+        out.ports.push((format!("{n}_ready"), ready, 1, *c));
+    }
+    out
 }
 
 /// Whether the wires, by name, form a loop.
@@ -638,8 +756,10 @@ fn gate(
         names.push(n);
     }
     for (n, k, w, c) in &l.ports {
-        if !matches!(k, Kind::In | Kind::Out) {
-            return Err(format!("a channel or pad port `{n}`"));
+        match k {
+            Kind::In | Kind::Out => {}
+            Kind::Pad => return Err(format!("a pad port `{n}`")),
+            k => return Err(format!("a port `{n}` of kind {k:?}")),
         }
         if *c != clock {
             return Err(format!("a port `{n}` on another clock, `{c}`"));

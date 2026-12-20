@@ -1,7 +1,8 @@
 # The Lean gate's verdict on every unit of the single-process examples
-# (no join, no foreign module), measured on main 923a8376 by lowering
-# each and asking the gate (issue 2105). Columns: example, unit, group,
-# and for an admitted unit its replay, else the gate's reason.
+# (no join, no foreign module), measured with the gate of commit
+# 68160d42 (issue 2112, channel ports) by lowering each and asking the
+# gate. Columns: example, unit, group, and for an admitted unit its
+# replay, else the gate's reason.
 ex_alu	alu	an expression form outside the table	a literal of 4 bits where a name is required
 ex_arith	arith	an expression form outside the table	! or ~ as an operand of arithmetic
 ex_blinky	blinky	a field neither a register nor a memory	a field _c that is neither a register nor a memory
@@ -13,64 +14,64 @@ ex_cast	ring	admitted	model elaborated; not replayed: minutes and 15 GB (#2112)
 ex_cheat	counter	admitted	replayed; a reset that keeps the count
 ex_fn	gray	an expression form outside the table	>> as an operand of arithmetic
 ex_formal	digit	admitted	replayed; three planted copies, and the proofs
-ex_frame	framer	a channel or pad port	a channel or pad port bytes
+ex_frame	framer	an expression form outside the table	== where a name is required
 ex_helpers	coder	an expression form outside the table	a slice where a name is required, in the wire q
-ex_hold	hold	a channel or pad port	a channel or pad port words
-ex_if	pulser	a channel or pad port	a channel or pad port done
+ex_hold	hold	an expression form outside the table	== where a name is required
+ex_if	pulser	an if with an else if	an if with no condition, or with an else if
 ex_imm	decoder	an expression form outside the table	an extension of a slice that does not widen it, in the wire imm_i
 ex_inplace	window	an if with an else if	an if with no condition, or with an else if
 ex_lanes	lanes	child units	children
-ex_lanes	lanes_lanes_0	a channel or pad port	a channel or pad port left
-ex_lanes	lanes_lanes_1	a channel or pad port	a channel or pad port left
-ex_lanes	lanes_lanes_2	a channel or pad port	a channel or pad port left
+ex_lanes	lanes_lanes_0	admitted	replayed as one lane alone; a sender's data changed where it offers
+ex_lanes	lanes_lanes_1	admitted	replayed as one lane alone; a sender's data changed where it offers
+ex_lanes	lanes_lanes_2	admitted	replayed as one lane alone; a sender's data changed where it offers
 ex_litfn	crc7	an expression form outside the table	<< as an operand of arithmetic, in the wire first
-ex_loop	merge5	a channel or pad port	a channel or pad port ins_0
-ex_loop	merge	a channel or pad port	a channel or pad port ins_0
+ex_loop	merge5	an expression form outside the table	& as an operand of arithmetic, in the wire mine_l0
+ex_loop	merge	an expression form outside the table	& as an operand of arithmetic, in the wire mine_l0
 ex_map	decode	a field neither a register nor a memory	a field map_rw that is neither a register nor a memory
 ex_mem	scratch	admitted	replayed; four planted copies
 ex_mems	ways	a synchroniser or an array of registers	a synchroniser's registers or an array of registers
 ex_mesh	mesh	child units	children
 ex_mesh	mesh_nodes_0	child units	children
-ex_mesh	mesh_nodes_0_req	a channel or pad port	a channel or pad port n_in
-ex_mesh	mesh_nodes_0_rsp	a channel or pad port	a channel or pad port n_in
+ex_mesh	mesh_nodes_0_req	an expression form outside the table	a literal of 3 bits as a choice's branch, in the wire dn
+ex_mesh	mesh_nodes_0_rsp	an expression form outside the table	a literal of 3 bits as a choice's branch, in the wire dn
 ex_mesh	mesh_nodes_1	child units	children
-ex_mesh	mesh_nodes_1_req	a channel or pad port	a channel or pad port n_in
-ex_mesh	mesh_nodes_1_rsp	a channel or pad port	a channel or pad port n_in
+ex_mesh	mesh_nodes_1_req	an expression form outside the table	a literal of 3 bits as a choice's branch, in the wire dn
+ex_mesh	mesh_nodes_1_rsp	an expression form outside the table	a literal of 3 bits as a choice's branch, in the wire dn
 ex_mesh	mesh_nodes_2	child units	children
-ex_mesh	mesh_nodes_2_req	a channel or pad port	a channel or pad port n_in
-ex_mesh	mesh_nodes_2_rsp	a channel or pad port	a channel or pad port n_in
+ex_mesh	mesh_nodes_2_req	an expression form outside the table	a literal of 3 bits as a choice's branch, in the wire dn
+ex_mesh	mesh_nodes_2_rsp	an expression form outside the table	a literal of 3 bits as a choice's branch, in the wire dn
 ex_mesh	mesh_nodes_3	child units	children
-ex_mesh	mesh_nodes_3_req	a channel or pad port	a channel or pad port n_in
-ex_mesh	mesh_nodes_3_rsp	a channel or pad port	a channel or pad port n_in
+ex_mesh	mesh_nodes_3_req	an expression form outside the table	a literal of 3 bits as a choice's branch, in the wire dn
+ex_mesh	mesh_nodes_3_rsp	an expression form outside the table	a literal of 3 bits as a choice's branch, in the wire dn
 ex_mesh	mesh_nodes_4	child units	children
-ex_mesh	mesh_nodes_4_req	a channel or pad port	a channel or pad port n_in
-ex_mesh	mesh_nodes_4_rsp	a channel or pad port	a channel or pad port n_in
+ex_mesh	mesh_nodes_4_req	an expression form outside the table	a literal of 3 bits as a choice's branch, in the wire dn
+ex_mesh	mesh_nodes_4_rsp	an expression form outside the table	a literal of 3 bits as a choice's branch, in the wire dn
 ex_mesh	mesh_nodes_5	child units	children
-ex_mesh	mesh_nodes_5_req	a channel or pad port	a channel or pad port n_in
-ex_mesh	mesh_nodes_5_rsp	a channel or pad port	a channel or pad port n_in
+ex_mesh	mesh_nodes_5_req	an expression form outside the table	a literal of 3 bits as a choice's branch, in the wire dn
+ex_mesh	mesh_nodes_5_rsp	an expression form outside the table	a literal of 3 bits as a choice's branch, in the wire dn
 ex_mul	mac	an expression form outside the table	an extension of a zero extension that does not widen it, in the wire product
 ex_names	names	an expression form outside the table	a slice where a name is required
 ex_ops	ops	a value hoisted into a temporary	a value the netlist hoists into a temporary
 ex_ownrst	fetch	an expression form outside the table	a literal of 8 bits as a choice's branch
 ex_ports	ports	child units	children
-ex_ports	ports_diff	a channel or pad port	a channel or pad port minuend
-ex_queue	queue4	a channel or pad port	a channel or pad port inp
+ex_ports	ports_diff	an expression form outside the table	& as an operand of arithmetic, in the wire fire
+ex_queue	queue4	an expression form outside the table	== as an operand of arithmetic, in the wire empty
 ex_range	classify	an expression form outside the table	&& as a choice's condition, in the wire by_select_w
 ex_regs	tallies	a synchroniser or an array of registers	a synchroniser's registers or an array of registers
 ex_rename	queue	an expression form outside the table	< as an operand of arithmetic, in the wire taking
-ex_repeat	repeater	a channel or pad port	a channel or pad port jobs
+ex_repeat	repeater	an expression form outside the table	== where a name is required
 ex_reserved	latch	a port traced under another name	a port traced or written under another name
 ex_reset	ticker	admitted	replayed; a reset that keeps the count
 ex_rstcheck	decade	an expression form outside the table	a literal of 8 bits as a choice's branch, in the wire blank
 ex_rstmemown	wipe	an expression form outside the table	a literal of 8 bits as a choice's branch, in the wire word
-ex_seq_reset	stepper_r	a channel or pad port	a channel or pad port words
-ex_seq	stepper	a channel or pad port	a channel or pad port words
-ex_serial	serial	a channel or pad port	a channel or pad port bytes
+ex_seq_reset	stepper_r	an expression form outside the table	== where a name is required
+ex_seq	stepper	an expression form outside the table	== where a name is required
+ex_serial	serial	an expression form outside the table	== where a name is required
 ex_smul	smul	a value hoisted into a temporary	a value the netlist hoists into a temporary
 ex_sorted	sorted	a synchroniser or an array of registers	a synchroniser's registers or an array of registers
 ex_start	shell	child units	children
 ex_start	shell_ticker	admitted	replayed; a different start
-ex_stream_alu	stream_alu	a channel or pad port	a channel or pad port inp
+ex_stream_alu	stream_alu	an expression form outside the table	& as an operand of arithmetic, in the wire take
 ex_subfield	subfield	admitted	replayed; a field one bit off its place
 ex_tie	stepped_acc	an expression form outside the table	+ as an operand of arithmetic
 ex_tie	stepped	child units	children
