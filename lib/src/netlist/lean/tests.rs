@@ -427,6 +427,43 @@ fn g_chan_parts() -> Lowered {
     u
 }
 
+/// A replay of a unit with a sending end compares the sender's data only
+/// where the run recorded its valid high, and every other output, the
+/// valid among them, on every edge.
+#[test]
+fn a_senders_data_is_compared_under_its_recorded_valid() {
+    let e = Cycle {
+        inputs: vec![("inp_data", 3), ("inp_valid", 1), ("out_ready", 1)],
+        reset: false,
+        state: vec![("r", 3)],
+        words: vec![],
+        outputs: vec![("inp_ready", 1), ("out_data", 0), ("out_valid", 1)],
+    };
+    let m = lean_replay(&g_chan_parts(), &[("r", 0)], &[], &[e]);
+    let (lq, rq) = ("\u{ab}", "\u{bb}");
+    let f = |x: &str, n: &str| format!("{x}.2.1.{lq}{n}{rq}");
+    assert!(m.contains(&format!(
+        "({} != 1#1 || {} == {})",
+        f("e", "out_valid"),
+        f("m", "out_data"),
+        f("e", "out_data")
+    )));
+    assert!(m.contains(&format!(
+        "{} == {}",
+        f("m", "out_valid"),
+        f("e", "out_valid")
+    )));
+    assert!(m.contains(&format!(
+        "{} == {}",
+        f("m", "inp_ready"),
+        f("e", "inp_ready")
+    )));
+    assert!(m.contains(
+        "theorem replay : rowsAgree (runStates init replayInputs) \
+         replayExpected = true"
+    ));
+}
+
 /// A memory in a unit that declares `rst`: a write at a number on
 /// every edge, a second under an enable after it, a read at an address,
 /// and a read widened into a wider output.

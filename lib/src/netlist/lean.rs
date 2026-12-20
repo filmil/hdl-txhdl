@@ -403,12 +403,67 @@ pub fn lean_replay<V: ReplayValue>(
          let r := step s i\n    \
          (r.state, r.out, r.asserts, r.assumes) :: runStates r.state is\n"
     );
-    let _ = writeln!(
-        o,
-        "{opt}/-- The model does what the run did, on every edge of it. \
-         -/\ntheorem replay : runStates init replayInputs = \
-         replayExpected := by\n  decide\n"
-    );
+    // A sender's data is compared only where the run recorded its valid
+    // high, as the Verilog testbench compares it: under a low valid the
+    // run holds its last offer and the Verilog's assign computes the
+    // wire anyway. The condition is the run's valid, and the model's
+    // valid is compared on every edge, so nothing is assumed of it.
+    let senders: Vec<&str> = unit
+        .ports
+        .iter()
+        .filter(|(_, k, _, _)| *k == Kind::Tx)
+        .map(|(n, _, _, _)| n.as_str())
+        .collect();
+    if senders.is_empty() {
+        let _ = writeln!(
+            o,
+            "{opt}/-- The model does what the run did, on every edge of \
+             it. -/\ntheorem replay : runStates init replayInputs = \
+             replayExpected := by\n  decide\n"
+        );
+    } else {
+        let mut parts = vec!["m.1 == e.1".to_string(), "m.2.2 == e.2.2".into()];
+        for (n, _) in &outs {
+            let f = |x: &str| format!("{x}.2.1.{}", id(n));
+            match senders.iter().find(|s| *n == format!("{s}_data")) {
+                Some(s) => {
+                    let v = |x: &str| {
+                        format!("{x}.2.1.{}", id(&format!("{s}_valid")))
+                    };
+                    parts.push(format!(
+                        "({} != 1#1 || {} == {})",
+                        v("e"),
+                        f("m"),
+                        f("e")
+                    ));
+                }
+                None => parts.push(format!("{} == {}", f("m"), f("e"))),
+            }
+        }
+        let _ = writeln!(
+            o,
+            "/-- An edge of the model agrees with the run's: every \
+             register,\n    output, check and assumption equal, except \
+             that a sender's data\n    is compared only where the run \
+             recorded its valid high. -/\n\
+             def rowAgrees (m e : {row}) : Bool :=\n  {}\n",
+            parts.join("\n  && ")
+        );
+        let _ = writeln!(
+            o,
+            "/-- The model's rows and the run's agree, edge by edge. -/\n\
+             def rowsAgree : List ({row}) -> List ({row}) -> Bool\n  \
+             | [], [] => true\n  \
+             | m :: ms, e :: es => rowAgrees m e && rowsAgree ms es\n  \
+             | _, _ => false\n"
+        );
+        let _ = writeln!(
+            o,
+            "{opt}/-- The model does what the run did, on every edge of \
+             it. -/\ntheorem replay : rowsAgree (runStates init \
+             replayInputs) replayExpected = true := by\n  decide\n"
+        );
+    }
     let _ = writeln!(o, "end {}", id(&ns));
     o
 }
