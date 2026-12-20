@@ -3176,11 +3176,14 @@ pub mod trace {
     /// A trace kept in memory, for a test or a replay that compares a
     /// run against something else: the probes given, sampled at the end
     /// of every step, where and when a VCD samples them (issue 2112).
-    /// A channel's `valid` and `ready` are pulses of the step they are
+    /// What a sender drives, `tx_valid` and `tx_data`, and what a
+    /// receiver drives, `rx_ready`, are pulses of the step they are
     /// asserted in, and only the trace sink sees them there: a read
-    /// after the step has returned is already the next step's. It takes
-    /// the place of a waveform, which is the one other sink, and `stop`
-    /// ends it as it ends one.
+    /// after the step has returned is already the next step's. The
+    /// buffer's own state, `rx_valid`, `rx_data` and `tx_ready`, is a
+    /// level, which a probe read between steps gives as well. It is the
+    /// one trace sink, as a waveform is, so it refuses to start while
+    /// another is recording, and `stop` ends it as it ends one.
     pub struct Kept(Rc<RefCell<Vec<(u64, Vec<String>)>>>, Vec<String>);
 
     impl Kept {
@@ -3190,7 +3193,8 @@ pub mod trace {
         pub fn at(&self, t: u64, path: &str) -> Option<String> {
             let i = self.1.iter().position(|p| p == path)?;
             let steps = self.0.borrow();
-            let (_, row) = steps.iter().find(|(s, _)| *s == t)?;
+            // The last sample of the step, as a waveform keeps it.
+            let (_, row) = steps.iter().rfind(|(s, _)| *s == t)?;
             Some(row[i].clone())
         }
     }
@@ -3203,6 +3207,10 @@ pub mod trace {
         let paths = probes.iter().map(|p| p.path.clone()).collect();
         let sink = steps.clone();
         clock::TRACER.with(|tr| {
+            assert!(
+                tr.borrow().is_none(),
+                "a trace is already recording; `stop` it before `keep`"
+            );
             *tr.borrow_mut() = Some(Box::new(move |t: u64| {
                 if t != u64::MAX {
                     let row = probes.iter().map(|p| (p.sample)()).collect();
@@ -3959,11 +3967,16 @@ mod unregistered_tests {
 #[cfg(test)]
 mod keep_tests {
     use super::trace::{collect, keep, stop};
-    use super::{chan, now, Clock, DefaultClock, Running};
-    use crate::types::U;
+    use super::{chan, join2, now, Clock, DefaultClock, Running};
+    use crate::types::{Bit, U};
 
+    /// A sender offers at the first rising edge and a receiver takes at
+    /// the second: the pulses, `tx_valid` and `rx_ready`, are high at
+    /// their own edge's step and low at the next, and the buffer's
+    /// level, `rx_valid`, is high from the offer to the take. Nothing
+    /// is kept once `stop` has ended the trace.
     #[test]
-    fn a_pulse_is_kept_at_its_step() {
+    fn pulses_are_kept_at_their_step_and_levels_hold() {
         let (tx, rx) = chan::<U<8>, DefaultClock>();
         let kept = keep(collect("c", &rx));
         let sender = async move {
@@ -3973,13 +3986,41 @@ mod keep_tests {
                 DefaultClock::rising().await;
             }
         };
-        let mut sim = Running::new(sender);
-        let edge = now();
+        let receiver = async move {
+            DefaultClock::rising().await;
+            DefaultClock::rising().await;
+            let _ = rx.recv_if(Bit::One);
+            loop {
+                DefaultClock::rising().await;
+            }
+        };
+        let mut sim = Running::new(join2(sender, receiver));
+        let first = now();
+        // The test's own thread starts its clock at step 0, a rising edge.
+        assert_eq!(first % DefaultClock::PERIOD, DefaultClock::PHASE);
+        sim.cycle();
+        let second = now();
         sim.cycle();
         stop();
-        assert_eq!(kept.at(edge, "c.tx_valid").as_deref(), Some("1"));
-        assert_eq!(kept.at(edge, "c.tx_data").as_deref(), Some("00000111"));
-        assert_eq!(kept.at(edge + 1, "c.tx_valid").as_deref(), Some("0"));
-        assert_eq!(kept.at(edge, "c.nothing"), None);
+        let at = |t: u64, p: &str| kept.at(t, p);
+        assert_eq!(at(first, "c.tx_valid").as_deref(), Some("1"));
+        assert_eq!(at(first, "c.tx_data").as_deref(), Some("00000111"));
+        assert_eq!(at(first + 1, "c.tx_valid").as_deref(), Some("0"));
+        assert_eq!(at(first, "c.rx_valid").as_deref(), Some("1"));
+        assert_eq!(at(second, "c.rx_ready").as_deref(), Some("1"));
+        assert_eq!(at(second + 1, "c.rx_ready").as_deref(), Some("0"));
+        assert_eq!(at(second, "c.rx_valid").as_deref(), Some("0"));
+        assert_eq!(at(first, "c.nothing"), None);
+        sim.cycle();
+        assert_eq!(at(second + 2, "c.tx_valid"), None, "kept after stop");
+    }
+
+    /// The trace has one sink: `keep` does not take it from another.
+    #[test]
+    #[should_panic(expected = "a trace is already recording")]
+    fn keep_refuses_while_another_trace_records() {
+        let (_tx, rx) = chan::<U<8>, DefaultClock>();
+        let _first = keep(collect("c", &rx));
+        let _second = keep(collect("c", &rx));
     }
 }
