@@ -1365,8 +1365,11 @@ lean_check(
 # taken one bit off its place, for the unit whose fields come from a
 # struct port; for the wide accumulator, a recorded sum that differs only
 # above bit 128, so that the high limbs are seen to be compared; and,
-# for the lane of ex_lanes, a sender's recorded data changed on the
-# edges where its valid is high, the only edges its data is compared on.
+# for the lane of ex_lanes and ex_ports' subtractor, a sender's recorded
+# data changed on the edges where its valid is high, the only edges its
+# data is compared on; for ex_buffer, the head's full flag set by `&`
+# rather than `|`; for ex_ownrst and ex_range, the reset vector and a
+# range's end one off; and for ex_rstcheck, a check counted in reset.
 # A copy's genrule fails when its patch changed nothing.
 # example, the patch, the words of the statement it breaks.
 # The lane's handshake: copies of its replay whose recorded sender's
@@ -1447,6 +1450,31 @@ _MORE_REPLAYS = [
     (
         "ex_lanes",
         "/^def replayExpected/,/^]/s/«right_data» := [0-9]*#8, «right_valid» := 1#1/«right_data» := 255#8, «right_valid» := 1#1/",
+        "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected",
+    ),
+    (
+        "ex_buffer",
+        "s/(«head_full1» ||| «to_head»)/(«head_full1» \\&\\&\\& «to_head»)/",
+        "proved that the proposition && runStates init replayInputs = replayExpected",
+    ),
+    (
+        "ex_ownrst",
+        "/^def step/,/^  return/s/0b10000000#8/0b10000001#8/",
+        "proved that the proposition && runStates init replayInputs = replayExpected",
+    ),
+    (
+        "ex_range",
+        "/^def step/,/^  return/s/57#8/56#8/",
+        "proved that the proposition && runStates init replayInputs = replayExpected",
+    ),
+    (
+        "ex_rstcheck",
+        "s/^    asserts' := true$$/    asserts' := asserts'/",
+        "proved that the proposition && runStates init replayInputs = replayExpected",
+    ),
+    (
+        "ex_ports",
+        "/^def replayExpected/,/^]/s/«out_diff_data» := [0-9]*#8, «out_diff_valid» := 1#1/«out_diff_data» := 255#8, «out_diff_valid» := 1#1/",
         "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected",
     ),
     (

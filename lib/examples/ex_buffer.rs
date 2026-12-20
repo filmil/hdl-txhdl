@@ -9,11 +9,79 @@
 //! the loop: a channel between two lowered units on a board behaves as
 //! the channel between the two units in the run did.
 use txhdl::comp::trace::{stop, Wave};
-use txhdl::comp::{chan, now, signal, DefaultClock, Running, Unit};
+use txhdl::comp::{chan, now, set_reset, signal, DefaultClock, Running, Unit};
+use txhdl::netlist::lean::{lean, lean_replay, Cycle};
 use txhdl::types::{Bit, U};
 use txhdl_parts::buffer::Buffer;
 
+/// The buffer's run for `--lean-replay`: the offers and takes of `main`,
+/// with a reset on the tenth edge, and the four registers after every
+/// edge. It prints the buffer's Lean model with the run replayed in it
+/// (issue 2112).
+fn lean_replay_run() {
+    let (tx_data_o, tx_data) = signal::<U<8>, DefaultClock>();
+    let (tx_valid_o, tx_valid) = signal::<Bit, DefaultClock>();
+    let (tx_ready_o, tx_ready) = signal::<Bit, DefaultClock>();
+    let (rx_data_o, rx_data) = signal::<U<8>, DefaultClock>();
+    let (rx_valid_o, rx_valid) = signal::<Bit, DefaultClock>();
+    let (rx_ready_o, rx_ready) = signal::<Bit, DefaultClock>();
+    let mut buffer = Buffer::<8>::default();
+    let (head, head_full, tail, tail_full) =
+        (buffer.head, buffer.head_full, buffer.tail, buffer.tail_full);
+    let bit = |b: Bit| u128::from(b.to_bool());
+    let regs = || {
+        vec![
+            ("head", head.get().raw()),
+            ("head_full", bit(head_full.get())),
+            ("tail", tail.get().raw()),
+            ("tail_full", bit(tail_full.get())),
+        ]
+    };
+    let init = regs();
+    let mut sim = Running::new(buffer.run(
+        (tx_data, tx_valid, rx_ready),
+        (tx_ready_o, rx_data_o, rx_valid_o),
+    ));
+    let pattern: [u8; 14] = [1, 1, 1, 1, 3, 2, 2, 2, 3, 3, 1, 0, 2, 2];
+    let mut cycles = Vec::new();
+    for (i, &p) in pattern.iter().enumerate() {
+        let (offer, take, reset) = (p & 1 == 1, p & 2 == 2, i == 9);
+        let room = !tail_full.get().to_bool();
+        let word = 10 + i as u8;
+        set_reset(reset);
+        tx_data_o.set(U::<8>::from(word));
+        tx_valid_o.set(Bit::from_bool(offer && room));
+        rx_ready_o.set(Bit::from_bool(take));
+        sim.cycle();
+        cycles.push(Cycle {
+            inputs: vec![
+                ("tx_data", u128::from(word)),
+                ("tx_valid", u128::from(offer && room)),
+                ("rx_ready", u128::from(take)),
+            ],
+            reset,
+            state: regs(),
+            words: vec![],
+            outputs: vec![
+                ("tx_ready", bit(tx_ready.get())),
+                ("rx_data", rx_data.get().raw()),
+                ("rx_valid", bit(rx_valid.get())),
+            ],
+        });
+    }
+    set_reset(false);
+    stop();
+    let net = Buffer::<8>::lowered("buffer8");
+    print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
+}
+
 fn main() {
+    // With --lean-replay, the buffer's Lean model and a run replayed in
+    // it (issue 2112).
+    if std::env::args().any(|a| a == "--lean-replay") {
+        lean_replay_run();
+        return;
+    }
     let (tx_data_o, tx_data) = signal::<U<8>, DefaultClock>();
     let (tx_valid_o, tx_valid) = signal::<Bit, DefaultClock>();
     let (tx_ready_o, tx_ready) = signal::<Bit, DefaultClock>();
