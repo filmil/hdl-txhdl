@@ -163,13 +163,12 @@ not cover, and never with a wrong model.
 
 There are 55 examples with one process and no foreign module. Of them,
 50 lower 77 units between them, four lower none, and one,
-\code{ex\_clock}, is not built as a program. The gate admits 9 of the
+\code{ex\_clock}, is not built as a program. The gate admits 12 of the
 77 units, listed in
-Table~\ref{tab:l-admitted}, and refuses 68, grouped by reason in
+Table~\ref{tab:l-admitted}, and refuses 65, grouped by reason in
 Table~\ref{tab:l-refused}. Both tables are rendered from
 \code{docs/lean\_units.tsv}, which records the gate's verdict on every
-one of those units as measured on the main branch at commit
-\code{923a8376}.
+one of those units as measured with the channel ports of issue~2112.
 
 \begin{table}[t]
 \centering
@@ -220,12 +219,22 @@ Reason & Units & Examples, with their count where above one \\
 \end{tabular}
 \end{table}
 
-Most refusals are of two kinds that the model was never meant to hold
-in this first part: channel ports, which carry a handshake rather than
-a value per edge, and child units, which would need their models
-joined. Widening the gate for them, and for the expression forms
-outside its table, is issue~2112. Units of several processes and units
-with a foreign module are outside the survey altogether.
+A channel port is held as the three plain ports the Verilog writer
+declares for it, its \code{\_data}, \code{\_valid} and \code{\_ready},
+each a value per edge. The model says nothing of the handshake between
+two units: that is a matter of the two units together, and the model
+is of one. A replay reads each part from the run's trace where the
+Verilog testbench reads it, and compares a sender's data only on the
+edges where the run recorded its \code{valid} high, as that testbench
+does; the \code{valid} itself is compared on every edge. The three
+lanes of \code{ex\_lanes} are one unit, replayed once as a lane alone
+between a source and a sink.
+
+Most refusals now are of two kinds: expression forms outside the gate's
+table, which keep most of the units with channels out, and child
+units, which would need their models joined. Widening the gate for
+them is issue~2112. Units of several processes and units with a
+foreign module are outside the survey altogether.
 
 \section{Where the Model Stops}
 \label{sec:l-limits}

@@ -171,6 +171,19 @@ recursion depth. Lean's threshold for powers of two is raised to
 the widest value anywhere in the unit, its wires and the parts of its
 expressions included, where that is past 256 bits.
 
+A channel port is expanded, after the netlist's passes, into the three
+plain ports the Verilog writer declares for it, \code{\_data},
+\code{\_valid} and \code{\_ready}, which are the names the process
+reads and drives: a sending end drives its data and valid and reads
+its ready, a receiving end the reverse. A replay of a unit with a
+sending end states its agreement per edge, \code{rowsAgree}, which
+compares the sender's data only where the run recorded its valid high,
+as \code{//tools/fst2tb} compares it, and the valid itself on every
+edge. A run's channel parts come from its trace probes, and a
+\code{valid} or \code{ready}, which is a pulse of the step it is
+asserted in, from \code{trace::keep}, the trace kept in memory at the
+end of every step, where a waveform samples it.
+
 What the model establishes and what it trusts, which units of the
 examples the gate admits and refuses and why, and which are not
 replayed, are stated for a reader in \code{//docs:lean}. This section

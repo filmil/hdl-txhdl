@@ -44,6 +44,12 @@
 //! `ex_cast`'s ring, a memory of 256 words, is admitted and not
 //! replayed, since its replay is minutes of Lean's kernel.
 //!
+//! A channel port is held as the three plain ports the Verilog writer
+//! declares for it, `_data`, `_valid` and `_ready`, each a value per
+//! edge; the handshake between two units is not modelled. A replay of a
+//! unit with a sending end compares the sender's data only where the
+//! run recorded its valid high, as the Verilog testbench does.
+//!
 //! A memory is a `Vector` of its words in `State`, starting at the words
 //! `Mem::with` gave it, given once, and nought after them, as the
 //! writer's `initial` loop has it. It is read and written only at an
