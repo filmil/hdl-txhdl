@@ -420,6 +420,19 @@ pub fn lean_replay<V: ReplayValue>(
         .filter(|(_, k, _, _)| *k == Kind::Tx)
         .map(|(n, _, _, _)| n.as_str())
         .collect();
+    // A sender whose recorded valid is never high has its data compared
+    // on no edge, so a replay of it says nothing of its data: refused.
+    for s in &senders {
+        let v = format!("{s}_valid");
+        assert!(
+            cycles.iter().any(|c| c
+                .outputs
+                .iter()
+                .any(|(n, x)| *n == v && x.limbs().iter().any(|l| *l != 0))),
+            "lean: the sender `{s}` never offers in the run, so its data \
+             would be compared on no edge"
+        );
+    }
     if senders.is_empty() {
         let _ = writeln!(
             o,
@@ -533,6 +546,16 @@ pub(super) fn admitted(
         .iter()
         .any(|(_, k, ..)| matches!(k, Kind::Tx | Kind::Rx));
     let l = channel_parts(&l);
+    // A part's name is its channel's and a suffix, which another port, or
+    // another channel's part, may already have: the model would declare
+    // one field twice.
+    for (k, (n, ..)) in l.ports.iter().enumerate() {
+        if l.ports[..k].iter().any(|(m, ..)| m == n) {
+            return Err(format!(
+                "a port `{n}` declared twice, a channel's part among them"
+            ));
+        }
+    }
     let mut rows = gate(&l, &procs, &wires, temps.len())?;
     if channels {
         rows.push("channel");
@@ -733,8 +756,10 @@ fn gate(
         names.push(n);
     }
     for (n, k, w, c) in &l.ports {
-        if !matches!(k, Kind::In | Kind::Out) {
-            return Err(format!("a pad port `{n}`"));
+        match k {
+            Kind::In | Kind::Out => {}
+            Kind::Pad => return Err(format!("a pad port `{n}`")),
+            k => return Err(format!("a port `{n}` of kind {k:?}")),
         }
         if *c != clock {
             return Err(format!("a port `{n}` on another clock, `{c}`"));

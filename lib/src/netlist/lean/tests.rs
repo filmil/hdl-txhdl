@@ -1480,6 +1480,73 @@ macro_rules! refused {
     };
 }
 
+/// A unit with a receiving end alone: a register loaded from its data,
+/// its ready driven.
+fn rx_only() -> Lowered {
+    let mut u = unit(
+        "rx_only",
+        &[("r", 8)],
+        &[],
+        &[],
+        Vec::new(),
+        vec![
+            drive("r", n("inp_data")),
+            drive("inp_ready", Expr::Bits(1, "1".into())),
+        ],
+    );
+    u.ports.push(("inp".to_string(), Kind::Rx, 8, "clk"));
+    u
+}
+
+/// With no sending end, a replay keeps its plain equality of rows.
+#[test]
+fn a_receiver_alone_keeps_the_plain_replay() {
+    let e = Cycle {
+        inputs: vec![("inp_data", 3), ("inp_valid", 1)],
+        reset: false,
+        state: vec![("r", 3)],
+        words: vec![],
+        outputs: vec![("inp_ready", 1)],
+    };
+    let m = lean_replay(&rx_only(), &[("r", 0)], &[], &[e]);
+    assert!(m.contains(
+        "theorem replay : runStates init replayInputs = replayExpected"
+    ));
+    assert!(!m.contains("rowsAgree"));
+}
+
+/// A replay in which a sender never offers would compare its data on no
+/// edge, and is refused.
+#[test]
+#[should_panic(expected = "the sender `out` never offers")]
+fn a_sender_that_never_offers_is_refused() {
+    let e = Cycle {
+        inputs: vec![("inp_data", 3), ("inp_valid", 1), ("out_ready", 1)],
+        reset: false,
+        state: vec![("r", 3)],
+        words: vec![],
+        outputs: vec![("inp_ready", 1), ("out_data", 0), ("out_valid", 0)],
+    };
+    lean_replay(&g_chan_parts(), &[("r", 0)], &[], &[e]);
+}
+
+refused!(
+    a_sender_whose_valid_is_not_driven,
+    "an output `out_valid` that is never driven",
+    with(|u| {
+        u.ports.push(("out".to_string(), Kind::Tx, 4, "clk"));
+        push(u, drive("out_data", n("count")))
+    })
+);
+refused!(
+    a_channel_part_named_as_another_port,
+    "a port `req_data` declared twice",
+    with(|u| {
+        u.ports.push(("req".to_string(), Kind::Tx, 8, "clk"));
+        u.ports.push(("req_data".to_string(), Kind::Out, 8, "clk"));
+    })
+);
+
 /// A memory of more than 64 words raises Lean's recursion depth for its
 /// starting words, before their doc comment; a small one does not.
 #[test]
