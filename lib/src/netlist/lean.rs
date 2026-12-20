@@ -38,7 +38,11 @@
 //! included, it gives the run's registers, memories' words and outputs
 //! and its checks and assumptions hold; Lean proves it. It says nothing
 //! of inputs the run did not take. So far `ex_formal`'s digit,
-//! `ex_mem`'s scratchpad and `ex_with`'s table are replayed.
+//! `ex_mem`'s scratchpad, `ex_with`'s table, `ex_cheat`'s counter,
+//! `ex_reset`'s ticker, the ticker inside `ex_start`'s shell,
+//! `ex_subfield`'s unit and `ex_wide`'s accumulator are replayed.
+//! `ex_cast`'s ring, a memory of 256 words, is admitted and not
+//! replayed, since its replay is minutes of Lean's kernel.
 //!
 //! A memory is a `Vector` of its words in `State`, starting at the words
 //! `Mem::with` gave it, given once, and nought after them, as the
@@ -86,20 +90,127 @@ pub fn lean(unit: &Lowered) -> String {
     m.print(&procs[0], &comb)
 }
 
+/// A value in a replay: a `u128`, or, for a value wider than 128 bits,
+/// its limbs, low first, as `U::limbs` gives them.
+pub trait ReplayValue {
+    /// The value's limbs, low first.
+    fn limbs(&self) -> Vec<u128>;
+}
+
+impl ReplayValue for u128 {
+    fn limbs(&self) -> Vec<u128> {
+        vec![*self]
+    }
+}
+
+impl ReplayValue for Vec<u128> {
+    fn limbs(&self) -> Vec<u128> {
+        self.clone()
+    }
+}
+
+/// The widest value in an expression, its own or any part's, at the
+/// widths the model gives them, for Lean's threshold for powers of two.
+fn widest_in(l: &Lowered, e: &Expr) -> usize {
+    let parts: Vec<&Expr> = match e {
+        Expr::Name(_) | Expr::Num(_) | Expr::Bits(..) => vec![],
+        Expr::Not(a)
+        | Expr::Slice(a, ..)
+        | Expr::Sext(a, _)
+        | Expr::Zext(a, _)
+        | Expr::Cast(a, _) => vec![a],
+        Expr::Bin(_, a, b) | Expr::Index(a, b) | Expr::Cat(a, b) => {
+            vec![a, b]
+        }
+        Expr::Cond(a, b, c) => vec![a, b, c],
+    };
+    parts
+        .into_iter()
+        .map(|p| widest_in(l, p))
+        .fold(l.ewidth(e), usize::max)
+}
+
+/// The widest value a statement reads or writes, in all of its parts.
+fn widest_at(l: &Lowered, s: &Stmt) -> usize {
+    let drive = |(t, e): &(Target, Expr)| {
+        let at = match t {
+            Target::Word(_, a) => widest_in(l, a),
+            _ => 0,
+        };
+        at.max(widest_in(l, e))
+    };
+    match s {
+        Stmt::Drive(Target::Word(_, a), e) => {
+            widest_in(l, a).max(widest_in(l, e))
+        }
+        Stmt::Drive(_, e) => widest_in(l, e),
+        Stmt::When(c, a, b) => a
+            .iter()
+            .chain(b)
+            .map(drive)
+            .fold(widest_in(l, c), usize::max),
+        Stmt::Case(arms) => arms
+            .iter()
+            .map(|(c, ds)| {
+                ds.iter().map(drive).fold(widest_in(l, c), usize::max)
+            })
+            .max()
+            .unwrap_or(0),
+        Stmt::If(arms, els) => arms
+            .iter()
+            .map(|(c, ss)| {
+                ss.iter()
+                    .map(|s| widest_at(l, s))
+                    .fold(widest_in(l, c), usize::max)
+            })
+            .chain(els.iter().map(|s| widest_at(l, s)))
+            .max()
+            .unwrap_or(0),
+        Stmt::Check(_, c, _) | Stmt::Guard(c) => widest_in(l, c),
+    }
+}
+
+/// Whether limbs, low first, hold no bit at or above `w`.
+fn fits(ls: &[u128], w: usize) -> bool {
+    ls.iter().enumerate().all(|(i, v)| {
+        let lo = 128 * i;
+        if lo >= w {
+            *v == 0
+        } else {
+            w - lo >= 128 || v >> (w - lo) == 0
+        }
+    })
+}
+
+/// Limbs, low first, as a Lean number: in decimal when the value fits
+/// one limb, as a `u128` has always been printed, and in hex past it.
+fn nat(ls: &[u128]) -> String {
+    let top = ls.iter().rposition(|v| *v != 0).unwrap_or(0);
+    if top == 0 {
+        return format!("{}", ls.first().copied().unwrap_or(0));
+    }
+    let mut s = format!("0x{:x}", ls[top]);
+    for v in ls[..top].iter().rev() {
+        s.push_str(&format!("{v:032x}"));
+    }
+    s
+}
+
 /// One edge of a run, for [`lean_replay`], by name. A name is the
-/// unit's own, as the model prints it.
-pub struct Cycle {
+/// unit's own, as the model prints it. A value is a `u128`, or for a
+/// unit with a value wider than 128 bits, every value is limbs.
+pub struct Cycle<V: ReplayValue = u128> {
     /// Each input's value at the edge. A unit that declares `rst` has
     /// it here; a unit the netlist adds the reset to has not.
-    pub inputs: Vec<(&'static str, u128)>,
+    pub inputs: Vec<(&'static str, V)>,
     /// Whether the reset was asserted at the edge.
     pub reset: bool,
     /// Each register's value after the edge.
-    pub state: Vec<(&'static str, u128)>,
+    pub state: Vec<(&'static str, V)>,
     /// Each memory's words after the edge, all of them, in order.
     pub words: Vec<(&'static str, Vec<u128>)>,
     /// Each output's value the edge drove.
-    pub outputs: Vec<(&'static str, u128)>,
+    pub outputs: Vec<(&'static str, V)>,
 }
 
 /// The replay of a run in Lean (issue 2105). Printed after the unit's
@@ -122,13 +233,13 @@ pub struct Cycle {
 /// name the unit has not, a name given twice and a name left out; on a
 /// value wider than its port or register; and, for a unit that declares
 /// `rst`, on an edge whose `reset` is not its `rst` input.
-pub fn lean_replay(
+pub fn lean_replay<V: ReplayValue>(
     unit: &Lowered,
-    init: &[(&'static str, u128)],
+    init: &[(&'static str, V)],
     init_words: &[(&'static str, Vec<u128>)],
-    cycles: &[Cycle],
+    cycles: &[Cycle<V>],
 ) -> String {
-    let (l, ..) = admitted(unit)
+    let (l, procs, wires, _) = admitted(unit)
         .unwrap_or_else(|why| panic!("lean: unit `{}` has {why}", unit.name));
     assert!(!cycles.is_empty(), "lean: a replay of no edges");
     let reset = crate::comp::RESET_NAME;
@@ -153,6 +264,12 @@ pub fn lean_replay(
         }
         let mut parts = Vec::new();
         for (n, w, d) in &mems {
+            // A word is a u128, so a memory of wider words is not taken.
+            assert!(
+                *w <= 128,
+                "lean: the memory `{n}` has words of {w} bits, and a \
+                 replay takes words of at most 128"
+            );
             let ws = vs.iter().find(|(m, _)| m == n).map(|(_, ws)| ws);
             let ws = ws.unwrap_or_else(|| {
                 panic!("lean: a cycle has no words for the memory `{n}`")
@@ -178,8 +295,27 @@ pub fn lean_replay(
             .collect()
     };
     let (ins, outs) = (of(Kind::In), of(Kind::Out));
+    // Lean leaves a power of two above 2^256 unevaluated, with a warning,
+    // unless told otherwise; a unit wider than that raises the threshold
+    // to its widest value for the two theorems, and no other unit does.
+    // The option goes before a theorem's doc comment, which must stand
+    // right before the theorem.
+    let widest = l
+        .ports
+        .iter()
+        .map(|(_, _, w, _)| *w)
+        .chain(l.fields.iter().map(|(_, _, w, _)| *w))
+        .chain(wires.iter().map(|(_, e)| widest_in(&l, e)))
+        .chain(procs.iter().flat_map(|p| &p.body).map(|s| widest_at(&l, s)))
+        .max()
+        .unwrap_or(0);
+    let opt = if widest > 256 {
+        format!("set_option exponentiation.threshold {widest} in\n")
+    } else {
+        String::new()
+    };
     // A record literal of every field, each given once, at its width.
-    let lit = |what: &str, fs: &[(&str, usize)], vs: &[(&str, u128)]| {
+    let lit = |what: &str, fs: &[(&str, usize)], vs: &[(&str, V)]| {
         for (k, (m, _)) in vs.iter().enumerate() {
             assert!(
                 fs.iter().any(|(n, _)| n == m),
@@ -192,15 +328,16 @@ pub fn lean_replay(
         }
         let mut parts = Vec::new();
         for (n, w) in fs {
-            let v = vs.iter().find(|(m, _)| m == n).map(|(_, v)| *v);
+            let v = vs.iter().find(|(m, _)| m == n).map(|(_, v)| v.limbs());
             let v = v.unwrap_or_else(|| {
                 panic!("lean: a cycle has no value for the {what} `{n}`")
             });
+            let shown = nat(&v);
             assert!(
-                *w >= 128 || v >> *w == 0,
-                "lean: {v} is wider than the {what} `{n}` of {w} bits"
+                fits(&v, *w),
+                "lean: {shown} is wider than the {what} `{n}` of {w} bits"
             );
-            parts.push(format!("{} := {v}#{w}", id(n)));
+            parts.push(format!("{} := {shown}#{w}", id(n)));
         }
         parts
     };
@@ -217,7 +354,7 @@ pub fn lean_replay(
     let _ = writeln!(o, "namespace {}\n", id(&ns));
     let _ = writeln!(
         o,
-        "/-- The model starts where the run started. -/\n\
+        "{opt}/-- The model starts where the run started. -/\n\
          theorem replay_init : init = {{ {} }} := by\n  decide\n",
         [lit("register", &regs, init), words(init_words)]
             .concat()
@@ -229,7 +366,8 @@ pub fn lean_replay(
         if declared {
             let v = c.inputs.iter().find(|(n, _)| *n == reset);
             assert!(
-                v.map(|(_, v)| *v != 0) == Some(c.reset),
+                v.map(|(_, v)| v.limbs().iter().any(|l| *l != 0))
+                    == Some(c.reset),
                 "lean: edge {k}'s reset is not its `{reset}` input"
             );
         } else {
@@ -267,9 +405,9 @@ pub fn lean_replay(
     );
     let _ = writeln!(
         o,
-        "/-- The model does what the run did, on every edge of it. -/\n\
-         theorem replay : runStates init replayInputs = replayExpected := \
-         by\n  decide\n"
+        "{opt}/-- The model does what the run did, on every edge of it. \
+         -/\ntheorem replay : runStates init replayInputs = \
+         replayExpected := by\n  decide\n"
     );
     let _ = writeln!(o, "end {}", id(&ns));
     o
@@ -1407,6 +1545,18 @@ impl Model<'_> {
         structure(&mut o, "State", &regs, &mem_types);
         structure(&mut o, "Inputs", &ins, added_rst);
         structure(&mut o, "Outputs", &outs, &[]);
+        // A memory's words are one vector literal, which Lean elaborates
+        // past its default recursion depth when it is long; the depth is
+        // raised for `init` alone, before its doc comment, as a memory
+        // of more than 64 words needs.
+        let deepest = mems.iter().map(|(_, _, d)| *d).max().unwrap_or(0);
+        if deepest > 64 {
+            let _ = writeln!(
+                o,
+                "set_option maxRecDepth {} in",
+                (8 * deepest).max(512)
+            );
+        }
         if mems.is_empty() {
             let _ = writeln!(o, "/-- The registers before the first edge. -/");
         } else {

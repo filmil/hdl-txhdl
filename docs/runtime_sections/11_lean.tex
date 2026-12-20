@@ -97,7 +97,9 @@ and on the exhaustive test, which shows only that every unit it
 admits prints. Lean elaborating a model shows that it is well formed,
 not that it means what the Verilog means. The check of meaning is the
 replay of a unit's trace in Lean, so far for \code{ex\_formal}'s digit,
-\code{ex\_mem}'s scratchpad and \code{ex\_with}'s table.
+\code{ex\_mem}'s scratchpad, \code{ex\_with}'s table, \code{ex\_cheat}'s
+counter, \code{ex\_reset}'s ticker, the ticker inside \code{ex\_start}'s
+shell, \code{ex\_subfield}'s unit and \code{ex\_wide}'s accumulator.
 
 A memory is a \code{Vector} of its words in the model's
 \code{State}, starting at the words \code{Mem::with} gave it and nought
@@ -140,6 +142,39 @@ registers and a memory together, through a reset with a write under
 it; \code{//lib/examples:ex\_with\_replay\_test} rejects a copy whose
 reset keeps the registers too. A memory's first words other than nought
 are in the golden \code{mem\_init} and in no replay.
+
+Five more units have a replay of their own, each run as its example's
+\code{main} runs it, with a reset added in two of them, and each test
+rejects one planted copy aimed at what its example shows. For
+\code{ex\_cheat}'s counter, with a reset added, and \code{ex\_reset}'s
+ticker, the copy is a reset that keeps the count; \code{ex\_cheat.rs} is
+shown whole in the tutorial, so its replay is printed by a binary of its
+own, \code{ex\_cheat\_lean}, which reads the example in unchanged. For
+the ticker inside \code{ex\_start}'s shell, the child module whose
+start \code{Default} gives, the copy is a different start. For
+\code{ex\_subfield}'s unit, whose input is a struct given as the bits
+of its port, it is a field taken one bit off its place. For
+\code{ex\_wide}'s accumulator, of 256 bits with outputs of up to 300
+and a reset added, it is a recorded sum that differs only above bit
+128. A planted copy must fail by \code{decide}'s verdict on the
+statement it names, not by an error that mentions it.
+
+A unit with a value wider than 128 bits gives every value of its
+replay, of any width, as limbs, low first, as \code{U::limbs} gives
+them; any other unit gives each as a \code{u128}. A value below
+$2^{128}$ is printed in decimal and a larger one in hex. A memory's
+words are each a \code{u128}, so a replay refuses a memory of words
+wider than 128 bits. A memory of more than 64 words has its starting
+words printed after \code{set\_option maxRecDepth} at eight times its
+depth, since Lean elaborates a long vector literal past its default
+recursion depth. Lean's threshold for powers of two is raised to
+the widest value anywhere in the unit, its wires and the parts of its
+expressions included, where that is past 256 bits.
+
+What the model establishes and what it trusts, which units of the
+examples the gate admits and refuses and why, and which are not
+replayed, are stated for a reader in \code{//docs:lean}. This section
+keeps to the mechanics.
 
 Each replay establishes that the model agrees with its run on that
 run's inputs and resets, in its registers, its memories' words, its

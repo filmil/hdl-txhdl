@@ -8,7 +8,10 @@
 # and a warning, such as the linter's for a variable never used, each
 # fail it. A file given as --reject MESSAGE FILE passes only when Lean
 # fails on it and prints MESSAGE, so a Lean that cannot run at all does
-# not pass it. Every file is tried and named, and the test fails when it
+# not pass it. A MESSAGE of several parts joined by " && " passes only
+# when Lean prints every part, so that a planted copy can be required to
+# fail by `decide` and on the statement named, rather than by an error
+# that merely mentions it. Every file is tried and named, and the test fails when it
 # is given no file to accept, so a list that expands to nothing fails.
 #
 # Usage: check.sh <lean> --accept FILE... [--reject MESSAGE FILE]...
@@ -25,6 +28,17 @@ run() {
   rc=$?
   [ -n "$out" ] && printf '%s\n' "$out"
 }
+# Whether Lean's output holds every part of a message, the parts
+# joined by " && ".
+all_in() {
+  local rest=$1 part
+  while :; do
+    part=${rest%% && *}
+    printf '%s' "$out" | grep -qiF -- "$part" || return 1
+    [ "$part" = "$rest" ] && return 0
+    rest=${rest#* && }
+  done
+}
 mode=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -37,7 +51,7 @@ while [ $# -gt 0 ]; do
       if [ "$rc" -eq 0 ] && ! printf '%s' "$out" | grep -q "warning:"; then
         echo "lean_check: $src elaborates, but it should be rejected"
         bad=1
-      elif ! printf '%s' "$out" | grep -qiF -- "$msg"; then
+      elif ! all_in "$msg"; then
         echo "lean_check: $src fails, but not with \"$msg\""
         bad=1
       else

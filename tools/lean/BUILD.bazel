@@ -17,5 +17,6 @@ lean_check(
         "testdata/type_error.lean": "type mismatch",
         "testdata/unused.lean": "is not explicitly referenced",
         "testdata/uses_sorry.lean": "declaration uses",
+        "testdata/decided_false.lean": "proved that the proposition && 1 + 1 = 3",
     },
 )

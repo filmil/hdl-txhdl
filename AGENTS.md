@@ -15,7 +15,7 @@ exact prompt appended to every commit message.
 # What this repository holds
 
 TxHDL is a hardware description language embedded in Rust.
-The language is a library, `//lib`, and twenty-five documents describe it,
+The language is a library, `//lib`, and twenty-six documents describe it,
 all under `//docs`:
 
 * `//docs:cover` names every document and says which to read for what.
@@ -73,6 +73,14 @@ all under `//docs`:
   `tools/formal/defs.bzl`; the tools are `//third_party/sby` and
   `//third_party/z3`. The proofs take a second each, so they run in
   `bazel test //...` and the document is released with the rest.
+* `//docs:lean` is the Lean 4 model of a lowered unit, for a reader:
+  what Lean checks (every model elaborates, runs of the simulator are
+  replayed in the models, the digit's properties hold for every input)
+  and what it trusts (the printer, Lean's kernel, the pinned
+  toolchain); the units the gate admits and refuses, in two tables
+  rendered from `docs/lean_units.tsv`; and where the model stops. The
+  mechanics are in the runtime document's section on
+  `lib/src/netlist/lean.rs`.
 * `//docs:station` is the tutorial on the reservation station part:
   its rule read cycle by cycle on the example's run, the stations of
   two to ten inputs, the FIFO behind them, and the netlist.

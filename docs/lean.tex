@@ -1,0 +1,292 @@
+% SPDX-License-Identifier: Apache-2.0
+%
+% The Lean model of TxHDL units: what it means, what it covers and what
+% it trusts, for a reader rather than an implementer (issue 2105). Built
+% by //docs:lean. The tables are rendered at build time from
+% docs/lean_units.tsv, and the mechanics are in the runtime document.
+\documentclass[journal,9pt]{IEEEtran}
+
+\newcommand{\listingsize}{\fontsize{6}{7}\selectfont}
+\input{housestyle}
+
+% Rows read inside a tabular take the primitive \input: LaTeX's own
+% leaves a token behind that a rule after the rows cannot follow.
+\makeatletter
+\newcommand{\rowsfrom}[1]{\@@input #1 }
+\makeatother
+
+\InputIfFileExists{buildstamp.tex}{}{}
+\providecommand{\buildstamp}{Draft build (outside the Bazel flow).}
+
+\title{A Lean Model of TxHDL Units}
+
+\author{Filip Filmar and Dragiša Janković%
+\thanks{Both authors are independent. Filip Filmar is the
+corresponding author, at f@hdlfactory.com; Dragiša Janković is
+reached at linkedin.com/in/dragisa-jankovic.}%
+\thanks{This report is for a reader who wants to know what the Lean
+model of a TxHDL unit establishes and what it leaves to trust. The
+mechanics, the gate's table and the printer, are in the runtime
+document~\cite{runtime}; the formal verification of the same digit with
+SymbiYosys is in~\cite{prove}; the project index~\cite{cover} lists
+every document. The tables here are rendered at build time from data
+in the repository \code{HDL/txhdl}.}%
+\thanks{The authors used a large language model, Claude, as an
+assistant in exploring concepts and in drafting and constructing
+the documents and implementations; every repository commit documents
+this collaboration and includes the prompt sequence verbatim.}%
+\thanks{\buildstamp}}
+
+\markboth{A Lean Model of TxHDL Units}{Filmar and Janković: A Lean Model of TxHDL Units}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+TxHDL prints a model of a lowered unit in Lean~4: a state of registers
+and memories, the unit's inputs and outputs, a starting state and a
+step function for one clock edge, over bit vectors of the widths the
+netlist writers use. Lean checks that every golden model and the model
+of every admitted example is well formed, that the model reproduces a run of the
+Rust simulator edge by edge for each unit that has a replay, and,
+for one unit, properties
+that hold for every input. This report states what those checks
+establish and what they leave to trust, which units the model covers,
+and where it stops.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Lean~4, formal model, trace replay, hardware description language,
+TxHDL.
+\end{IEEEkeywords}
+
+\section{What Lean Checks, and What It Trusts}
+\label{sec:l-trust}
+
+Three kinds of check run in every build, and each establishes less
+than the next one might suggest.
+
+\textbf{A model elaborates.} Lean~4.36.0 reads each golden model, one
+per construct the gate admits, and the model of each admitted unit of
+the examples, and accepts it with no error, no \code{sorry} and no
+warning. This shows
+that the model is well formed Lean. It does not show that the model
+means what the Verilog means.
+
+\textbf{A replay holds.} For a unit with a replay, the example runs
+in the Rust simulator, and the run's inputs, resets, registers,
+memory words and outputs are printed after the model, edge by edge.
+Two theorems state that the model starts where the run started and
+that the model's step reproduces every edge of the run, its checks and
+its assumptions holding as they held. Lean proves both with
+\code{decide}, which evaluates the run in its kernel. A replay
+establishes that the model agrees with that run on that run's inputs,
+and nothing about any other input.
+
+\textbf{A proof holds for every input.} For the digit of
+\code{ex\_formal}, a separate file proves that both of its checks hold
+on every edge of every run that meets its assumption, and that its
+count is the sum of its steps modulo ten. Each case is decided over
+all states and inputs, and the statements about runs of any length
+are inductions closed by \code{omega}.
+
+What all of this trusts is short, and it is the boundary of the
+claims above:
+\begin{itemize}
+\item \textbf{The lowering.} The model is printed from the unit's
+  lowering, the same one the Verilog and VHDL writers read. That the
+  lowering does what the Rust unit does is not proved; it is checked by
+  simulating the netlists against the unit's runs and, for a replayed
+  unit, by its replay.
+\item \textbf{The printer.} That the printed model means what the
+  Verilog means is not proved, and neither are the statements a replay
+  prints around its run. It rests on the gate, which admits only the
+  constructs in its table and refuses everything else by name; on the
+  golden models, one per construct; and on the replays, which compare
+  the model with runs of the simulator the Verilog is also simulated
+  against. A replay's run is its example's, with a reset added in two
+  of them, so the model and the Verilog agree on the inputs those runs
+  share, and no more.
+\item \textbf{Lean's kernel.} Every proof is \code{decide} or an
+  induction checked by the kernel. No proof uses \code{native\_decide}
+  or \code{bv\_decide}, so none trusts Lean's compiler.
+\item \textbf{The toolchain.} Lean is the official 4.36.0 release
+  archive, fetched by Bazel and checked against its sha256. Only
+  Lean's core library is used.
+\end{itemize}
+
+Figure~\ref{fig:l-path} shows where each claim comes from.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    node distance=3.2mm,
+    box/.style={draw, rounded corners=1pt, align=center,
+      font=\scriptsize, minimum height=6mm, inner sep=2pt,
+      text width=27mm},
+    note/.style={font=\scriptsize\itshape, align=left,
+      text width=27mm},
+    arr/.style={-{Stealth[length=1.6mm]}}]
+\node[box] (unit) {a unit under \code{\#[lower]}};
+\node[box, below=of unit] (low) {lowering: \code{Lowered}};
+\node[box, below=of low] (gate) {the gate: admitted, or refused by name};
+\node[box, below=of gate] (print) {the printer: \code{State}, \code{step}};
+\node[box, below=of print] (elab) {Lean: the model elaborates};
+\node[box, below=of elab] (replay) {Lean: a run replayed, by \code{decide}};
+\node[box, below=of replay] (proof) {Lean: proofs for every input};
+\foreach \a/\b in {unit/low, low/gate, gate/print, print/elab,
+    elab/replay, replay/proof}
+  \draw[arr] (\a) -- (\b);
+\node[note, right=4mm of low] {trusted: netlist simulations, replays};
+\node[note, right=4mm of gate] {checked by tests of the gate};
+\node[note, right=4mm of print] {trusted: goldens, replays};
+\node[note, right=4mm of elab] {checked: well formed};
+\node[note, right=4mm of replay] {checked: agrees with one run};
+\node[note, right=4mm of proof] {checked: \code{ex\_formal}'s digit};
+\end{tikzpicture}
+\caption{From a unit to its checked model. Each step on the left is a
+stage of the build; the note beside it says what the build checks
+there, or what is trusted.}
+\label{fig:l-path}
+\end{figure}
+
+\section{What Is Covered}
+\label{sec:l-covered}
+
+The model covers a unit of one process on one rising edge, with no
+children, foreign module or port group, whose fields are registers and
+memories and whose ports are plain inputs and outputs on the process's
+clock. Its statements are the drives, \code{when!}, \code{case!},
+one-armed \code{if} and checks the gate's table lists. A unit outside
+the table fails with a message that names the first construct it does
+not cover, and never with a wrong model.
+
+There are 55 examples with one process and no foreign module. Of them,
+50 lower 77 units between them, four lower none, and one,
+\code{ex\_clock}, is not built as a program. The gate admits 9 of the
+77 units, listed in
+Table~\ref{tab:l-admitted}, and refuses 68, grouped by reason in
+Table~\ref{tab:l-refused}. Both tables are rendered from
+\code{docs/lean\_units.tsv}, which records the gate's verdict on every
+one of those units as measured on the main branch at commit
+\code{923a8376}.
+
+\begin{table}[t]
+\centering
+\caption{The units the gate admits, and their replays}
+\label{tab:l-admitted}
+\scriptsize
+\begin{tabular}{@{}l l >{\raggedright\arraybackslash}p{40mm}@{}}
+\toprule
+Example & Unit & Replay, and the planted copy it rejects \\
+\midrule
+\rowsfrom{lean_admitted.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+Each replay has at least one planted copy that its test must reject: a
+copy changed in one place, aimed at what its example shows. Most change
+the model, such as a reset that keeps a count it should clear, a
+different starting value, a field taken one bit off its place, or a
+write that lands one address off; a few change the run's record
+instead, such as the wide accumulator's sum, altered only above bit
+128, which shows that the high bits are compared. A copy must fail by
+\code{decide}'s verdict on the statement it names, and a copy whose
+change did not apply fails its own build, so a test cannot pass by
+rejecting an unchanged model or one that does not elaborate.
+
+The ring of \code{ex\_cast}, a memory of 256 words, is admitted and
+not replayed. A replay states every word of every memory after every
+edge, and deciding a replay of 16 edges took Lean's kernel about four
+minutes and 15\,GB, which is too much for a test that runs in every
+build. Its model alone is elaborated, by
+\code{//lib/examples:ex\_cast\_lean\_test}, in about half a second; the
+printer raises Lean's recursion depth for the 256-word literal of its
+starting words. A replay that states a memory's changes per edge
+instead is tracked in issue~2112.
+
+\begin{table}[t]
+\centering
+\caption{The units the gate refuses, by reason}
+\label{tab:l-refused}
+\scriptsize
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{20mm} r >{\raggedright\arraybackslash}p{45mm}@{}}
+\toprule
+Reason & Units & Examples, with their count where above one \\
+\midrule
+\rowsfrom{lean_refused.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+Most refusals are of two kinds that the model was never meant to hold
+in this first part: channel ports, which carry a handshake rather than
+a value per edge, and child units, which would need their models
+joined. Widening the gate for them, and for the expression forms
+outside its table, is issue~2112. Units of several processes and units
+with a foreign module are outside the survey altogether.
+
+\section{Where the Model Stops}
+\label{sec:l-limits}
+
+Where the model and the Verilog could differ, the gate refuses. A read
+of a memory outside its words is \code{x} in Verilog, so a memory is
+read and written only at an address that cannot fall outside it. The
+one difference left is division: a division or remainder by nought is
+\code{x} in Verilog and a number in Lean's bit vectors.
+
+A replay is evidence about one run. It shows that the model and the
+simulator agree on every edge of that run, in every register, memory
+word, output, check and assumption, and it says nothing of inputs the
+run did not take. Only the digit of \code{ex\_formal} has properties
+proved for every input.
+
+A unit with a value wider than 128 bits gives every value of its replay
+as limbs, and a value of $2^{128}$ or more is printed in hex. A memory's
+words must fit 128 bits. For a unit with any value wider than 256 bits,
+its wires and the parts of its expressions included, the replay raises
+Lean's threshold for powers of two to that width. Without that,
+Lean leaves a power such as $2^{300}$ unevaluated and warns, and a
+warning fails the check.
+
+\section{Reproducing the Checks}
+\label{sec:l-repro}
+
+Every claim above is a Bazel test, and \code{bazel test //...} runs
+them all:
+\begin{itemize}
+\item \code{//lib:lean\_models\_test} elaborates every golden model;
+\item each \code{//lib/examples:ex\_<name>\_replay\_test} elaborates
+  a replay and rejects its planted copies;
+\item \code{//lib/examples:ex\_cast\_lean\_test} elaborates the
+  ring's model, which has no replay;
+\item \code{//lib:lean\_digit\_proofs\_test} checks the digit's
+  proofs;
+\item \code{//tools/lean:rejects\_test} checks the rule that rejects
+  a planted copy.
+\end{itemize}
+
+The survey behind the tables is not a test. It was measured by
+lowering every unit of the single-process examples with a probe that
+asks the gate for its verdict and is not part of the tree. A change to
+the gate is expected to measure it again and update
+\code{docs/lean\_units.tsv}.
+
+\begin{thebibliography}{9}
+
+\bibitem{runtime}
+F.~Filmar and D.~Janković, ``The TxHDL runtime,'' project repository
+\code{HDL/txhdl}, \code{//docs:runtime}, 2026.
+
+\bibitem{prove}
+F.~Filmar and D.~Janković, ``Formal verification in TxHDL,'' project
+repository \code{HDL/txhdl}, \code{//docs:prove}, 2026.
+
+\bibitem{cover}
+F.~Filmar and D.~Janković, ``TxHDL documents,'' project repository
+\code{HDL/txhdl}, \code{//docs:cover}, 2026.
+
+\end{thebibliography}
+
+\end{document}

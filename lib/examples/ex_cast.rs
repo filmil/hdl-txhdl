@@ -19,6 +19,7 @@ use txhdl::comp::trace::{stop, Wave};
 use txhdl::comp::{
     signal, Clock, DefaultClock, In, Mem, Out, Reg, Running, Unit,
 };
+use txhdl::netlist::lean::lean;
 use txhdl::types::{Bit, U};
 use txhdl::{lower, when, Trace};
 
@@ -56,6 +57,13 @@ impl Unit for Ring {
 // end{unit}
 
 fn main() {
+    // With --lean, the ring's Lean model alone: the gate admits it, and
+    // a replay of its 256 words is too costly for every build (issue
+    // 2105), so the model is checked as Lean and not replayed.
+    if std::env::args().any(|a| a == "--lean") {
+        print!("{}", lean(&Ring::lowered("ring")));
+        return;
+    }
     let (put_out, put) = signal::<Bit, DefaultClock>();
     let (take_out, take) = signal::<Bit, DefaultClock>();
     let (d_out, d) = signal::<U<8>, DefaultClock>();
