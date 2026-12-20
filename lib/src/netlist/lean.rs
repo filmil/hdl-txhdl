@@ -1062,25 +1062,41 @@ impl<'a> Gate<'a> {
     }
 
     /// An operand of a bitwise operator inside another, `bitwise_nested`:
-    /// a name, a number, an extension, `~` of a name or a literal, a
-    /// comparison, or a bitwise operator again. Each is a value at the
-    /// widths the writer gives it, which the model follows.
+    /// one bit wide, as the flags of a handshake are, so that Verilog's
+    /// widening of an operand to its context, and `!` against `~`, cannot
+    /// differ from the model's. It is a one-bit name, `~` of a one-bit
+    /// name or literal, a comparison, or a bitwise operator again of such
+    /// operands, two numbers alone excepted, as at the top.
     fn bit_operand(&mut self, x: &Expr) -> Result<(), String> {
+        let l = self.l;
+        let one = |x: &Expr| l.ewidth(x) == 1;
         match x {
-            Expr::Name(n) => self.name(n),
-            Expr::Num(k) => self.num(*k),
-            Expr::Sext(..) | Expr::Zext(..) => self.value(x, 0, false),
-            Expr::Not(y) if matches!(&**y, Expr::Name(_) | Expr::Bits(..)) => {
-                self.value(y, 0, false)
+            Expr::Name(n) if one(x) => self.name(n),
+            // A literal alone is a later row (issue 2112), with the replays
+            // of the units it would admit.
+            Expr::Bits(..) => {
+                Err("a literal as an operand of a nested bitwise \
+                                   operator"
+                    .into())
+            }
+            Expr::Not(y)
+                if one(y)
+                    && matches!(&**y, Expr::Name(_) | Expr::Bits(1, _)) =>
+            {
+                self.value(y, 1, false)
             }
             Expr::Bin(op, p, q) if Self::compare_op(op) => self.compare(p, q),
-            Expr::Bin("&" | "|" | "^", p, q) => {
+            Expr::Bin("&" | "|" | "^", p, q)
+                if !matches!((&**p, &**q), (Expr::Num(_), Expr::Num(_))) =>
+            {
                 self.bit_operand(p)?;
                 self.bit_operand(q)
             }
-            x => {
-                Err(format!("{} as an operand of a bitwise operator", kind(x)))
-            }
+            x => Err(format!(
+                "{} as an operand of a nested bitwise operator, which takes \
+                 one bit",
+                kind(x)
+            )),
         }
     }
 

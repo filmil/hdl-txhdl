@@ -465,9 +465,12 @@ fn a_senders_data_is_compared_under_its_recorded_valid() {
 }
 
 /// The forms of a unit of several waits, as `ex_hold`'s lowering prints
-/// them: a phase register compared inside `&&`, a chain of choices whose
-/// branches are literals, a choice on `&&`, and bitwise operators over
-/// comparisons and `~`.
+/// them, with numbers where its Verilog compares against literals (a
+/// literal in a comparison is a later row): a phase register compared
+/// inside `&&` and `||`, `!` of a comparison, a chain of choices whose
+/// branches are literals, a choice nested in a `then` branch with
+/// arithmetic in it, a choice on `||`, and bitwise operators over
+/// one-bit names, `~` of a literal, and comparisons.
 fn g_forms() -> Lowered {
     let eq = |a: &str, k: u128| bin("==", n(a), num(k));
     let bits = |b: &str| Expr::Bits(b.len(), b.into());
@@ -479,7 +482,7 @@ fn g_forms() -> Lowered {
         "forms",
         &[("at", 2), ("held", 8), ("ph", 2)],
         &[("v", 1), ("go", 1), ("d", 8)],
-        &[("p", 2), ("b", 1), ("q", 1)],
+        &[("p", 2), ("b", 1), ("q", 1), ("o", 1), ("l", 1), ("h", 8)],
         vec![("first", bin("&&", eq("at", 0), n("v")))],
         vec![
             Stmt::When(
@@ -504,6 +507,23 @@ fn g_forms() -> Lowered {
                 cond(bin("&&", eq("at", 2), n("go")), bits("0"), bits("1")),
             ),
             drive("q", bin("&", bin("&", n("v"), not(n("go"))), eq("at", 2))),
+            drive("o", bin("^", bin("|", n("v"), not(bits("1"))), n("go"))),
+            drive(
+                "l",
+                cond(
+                    bin("||", eq("at", 1), not(eq("at", 2))),
+                    bits("1"),
+                    bits("0"),
+                ),
+            ),
+            drive(
+                "h",
+                cond(
+                    n("first"),
+                    cond(n("go"), bin("+", n("held"), num(1)), n("held")),
+                    n("d"),
+                ),
+            ),
         ],
     )
 }
@@ -1529,6 +1549,73 @@ macro_rules! refused {
     };
 }
 
+refused!(
+    a_bare_literal_in_a_nested_bitwise,
+    "a literal as an operand of a nested bitwise operator",
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 1, "clk"));
+        push(
+            u,
+            drive(
+                "q",
+                bin(
+                    "&",
+                    Expr::Bits(1, "1".into()),
+                    bin("==", n("count"), num(2)),
+                ),
+            ),
+        )
+    })
+);
+
+refused!(
+    a_wide_operand_of_a_nested_bitwise,
+    "takes one bit",
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 4, "clk"));
+        push(
+            u,
+            drive("q", bin("&", n("count"), bin("==", n("count"), num(2)))),
+        )
+    })
+);
+refused!(
+    a_wide_literal_in_a_nested_bitwise,
+    "a literal as an operand of a nested bitwise operator",
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 4, "clk"));
+        push(
+            u,
+            drive(
+                "q",
+                bin(
+                    "&",
+                    Expr::Bits(4, "0011".into()),
+                    bin("==", n("count"), num(2)),
+                ),
+            ),
+        )
+    })
+);
+refused!(
+    logic_inside_a_nested_bitwise,
+    "takes one bit",
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 1, "clk"));
+        push(
+            u,
+            drive(
+                "q",
+                bin(
+                    "&",
+                    bin("&&", n("step"), n("step")),
+                    bin("==", n("count"), num(2)),
+                ),
+            ),
+        )
+    })
+);
+
 /// A unit with a receiving end alone: a register loaded from its data,
 /// its ready driven.
 fn rx_only() -> Lowered {
@@ -1608,7 +1695,7 @@ refused!(
 );
 refused!(
     arithmetic_as_an_operand_of_a_nested_bitwise,
-    "as an operand of a bitwise operator",
+    "as an operand of a nested bitwise operator",
     with(|u| {
         u.ports.push(("q".to_string(), Kind::Out, 4, "clk"));
         push(
