@@ -4,9 +4,13 @@
 # one clock edge (issue 2106). The tool reads the text `write_rtlil`
 # prints after `proc -noopt`; the theorem that the function agrees with
 # the unit's Lean model (issue 2105) is a file of its own that Lean checks.
+load("//tools/lean:defs.bzl", "lean_check")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 
-exports_files(["rtlil.sh"])
+exports_files([
+    "digit_agrees.lean",
+    "rtlil.sh",
+])
 
 package(default_visibility = ["//visibility:public"])
 
@@ -49,4 +53,91 @@ genrule(
     outs = ["digit_net.lean"],
     cmd = "$(location :netlist_lean) Digit $(location :digit.il) --bool-input rst > $@",
     tools = [":netlist_lean"],
+)
+
+# Digit's model, its netlist's function of one edge and the theorem that
+# they agree, one file that Lean elaborates: the netlist and the model
+# give the same state and the same outputs for every state, step and reset
+# (issue 2106). The netlist is what Yosys reads from the Verilog the
+# writer printed; the model is what the runtime prints for the same
+# unit (issue 2105). What is trusted: Lean's kernel, Yosys's reading of
+# the Verilog, and this tool's reading of the cells it prints.
+genrule(
+    name = "digit_agrees",
+    srcs = [
+        "//lib:lean/ex_formal.lean",
+        ":digit_net.lean",
+        ":digit_agrees.lean",
+    ],
+    outs = ["digit_net_agrees.lean"],
+    cmd = "cat $(location //lib:lean/ex_formal.lean) " +
+          "$(location :digit_net.lean) " +
+          "$(location :digit_agrees.lean) > $@",
+)
+
+# The Verilog writer's bugs, planted: each sed changes the Verilog the
+# way its name says, and Lean must find that the netlist and the model
+# no longer agree. A planted copy's genrule fails when its patch changed
+# nothing, so the test cannot pass on an unchanged unit.
+# name, the patch of the Verilog.
+_DIGIT_PLANTED = [
+    ("wrap9", "s/(sum - 4'ha)/(sum - 4'h9)/"),
+    ("cmp10", "s/(sum > 4'h9)/(sum >= 4'h9)/"),
+    ("reset1", "s/count <= 0;/count <= 1;/"),
+    ("value_next", "s/assign value = count;/assign value = next_w;/"),
+]
+
+[genrule(
+    name = "digit_planted_%s_v" % name,
+    srcs = ["//docs:formal.v"],
+    outs = ["digit_planted_%s.v" % name],
+    cmd = "sed \"%s\" $< > $@ && ! cmp -s $< $@" % patch,
+) for name, patch in _DIGIT_PLANTED]
+
+[genrule(
+    name = "digit_planted_%s_il" % name,
+    srcs = [":digit_planted_%s.v" % name],
+    outs = ["digit_planted_%s.il" % name],
+    cmd = "$(location :rtlil.sh) $< digit $@",
+    tools = [
+        ":rtlil.sh",
+        "//third_party/yosys:tree",
+    ],
+) for name, _ in _DIGIT_PLANTED]
+
+[genrule(
+    name = "digit_planted_%s_net" % name,
+    srcs = [":digit_planted_%s.il" % name],
+    outs = ["digit_planted_%s_net.lean" % name],
+    cmd = "$(location :netlist_lean) Digit $< --bool-input rst > $@",
+    tools = [":netlist_lean"],
+) for name, _ in _DIGIT_PLANTED]
+
+[genrule(
+    name = "digit_planted_%s" % name,
+    srcs = [
+        "//lib:lean/ex_formal.lean",
+        ":digit_planted_%s_net.lean" % name,
+        ":digit_agrees.lean",
+    ],
+    outs = ["digit_planted_%s.lean" % name],
+    cmd = "cat $(location //lib:lean/ex_formal.lean) " +
+          "$(location :digit_planted_%s_net.lean) " % name +
+          "$(location :digit_agrees.lean) > $@",
+) for name, _ in _DIGIT_PLANTED]
+
+# A planted copy must be rejected for the right reason: by `decide`, which
+# found the theorem's statement false. Lean prints that verdict and the
+# statement on different lines, so the message has two parts, and Lean
+# must print both: the verdict, and a line of the statement that only this
+# theorem has. A copy that fails for another reason, such as an unknown
+# name from the netlist, prints neither.
+lean_check(
+    name = "digit_agrees_test",
+    srcs = [":digit_agrees"],
+    rejects = {
+        ":digit_planted_" + name: "Tactic `decide` proved that the proposition && " +
+                                  "Net.edge { count := c } { step := st, rst := r } ="
+        for name, _ in _DIGIT_PLANTED
+    },
 )
