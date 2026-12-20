@@ -128,10 +128,34 @@ sysroot)
     LIBCC="$rtdir/libclang_rt.builtins.a" >/dev/null)
   make -s -C "$work/musl" install-headers DESTDIR="$sys"
 
-  # The kernel's interface headers, which BusyBox includes.
+  # The kernel's interface headers, which BusyBox includes. `make
+  # headers_install` copies them with rsync, which the runner's container
+  # has not (issue 2108), so `make headers` writes them into usr/include
+  # of the object tree, and the headers are copied from there with find
+  # and cp, as rsync -m does: the .h files, and no directory left empty.
+  # They go into a tree of their own first, where the check can compare
+  # lists: the sysroot holds musl's headers by now.
   make -s -C "$linux" O="$work/kheaders" ARCH=riscv LLVM=1 \
-    HOSTCC="$host_cc" HOSTLDFLAGS="-fuse-ld=lld" \
-    headers_install INSTALL_HDR_PATH="$sys"
+    HOSTCC="$host_cc" HOSTLDFLAGS="-fuse-ld=lld" headers
+  khdr=$work/khdr
+  rm -rf "$khdr" && mkdir -p "$khdr"
+  (cd "$work/kheaders/usr" && find include \! -type d -name '*.h' -print0 |
+    while IFS= read -r -d '' f; do
+      mkdir -p "$khdr/${f%/*}"
+      cp -P "$f" "$khdr/$f"
+    done)
+  # The copy is exactly the headers that were generated: one lost on the
+  # way fails the build, and so does an empty list.
+  want=$(cd "$work/kheaders/usr" && find include \! -type d -name '*.h' |
+    LC_ALL=C sort)
+  got=$(cd "$khdr" && find include \! -type d -name '*.h' | LC_ALL=C sort)
+  if [ -z "$want" ] || [ "$want" != "$got" ]; then
+    echo "userspace.sh: the kernel headers copied are not the headers" \
+      "generated: $(printf '%s\n' "$want" | wc -l) generated," \
+      "$(printf '%s\n' "$got" | wc -l) copied" >&2
+    exit 1
+  fi
+  cp -R "$khdr/include/." "$sys/include/"
 
   # compiler-rt's builtins for the width: the sources its build lists for
   # the target, with the flags it gives them, software int128 included.
