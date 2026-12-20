@@ -1,7 +1,8 @@
 # The Lean gate's verdict on every unit of the single-process examples
-# (no join, no foreign module), measured with the channel ports of issue
-# 2112 by lowering each and asking the gate. Columns: example, unit,
-# group, and for an admitted unit its replay, else the gate's reason.
+# (no join, no foreign module), measured with the gate of commit
+# 68160d42 (issue 2112, channel ports) by lowering each and asking the
+# gate. Columns: example, unit, group, and for an admitted unit its
+# replay, else the gate's reason.
 ex_alu	alu	an expression form outside the table	a literal of 4 bits where a name is required
 ex_arith	arith	an expression form outside the table	! or ~ as an operand of arithmetic
 ex_blinky	blinky	a field neither a register nor a memory	a field _c that is neither a register nor a memory

@@ -272,10 +272,14 @@ the project's first external dependency, pinned by lockfile through
 by the environment, \code{TXHDL\_FST} or \code{TXHDL\_VCD}, and
 \code{stop} finishes the file. \code{keep} is a third sink, for tests
 and replays: the same probes, sampled at the same point, kept in memory
-step by step and read back with \code{Kept::at}. A channel's
-\code{valid} and \code{ready} are pulses of the step they are asserted
-in, and a sink sees them there, before time moves on, where a read
-after the step has returned no longer can. A compound value is one
+step by step and read back with \code{Kept::at}. What a sender drives,
+\code{tx\_valid} and its data, and what a receiver drives,
+\code{rx\_ready}, are pulses of the step they are asserted in, and a
+sink sees them there, before time moves on, where a read after the
+step has returned no longer can; the buffer's own state,
+\code{rx\_valid}, \code{rx\_data} and \code{tx\_ready}, is a level. A
+sink is the only one: \code{keep} refuses to start while another
+records. A compound value is one
 bit vector and one signal per field beside it, from
 \code{Value::parts}; the writer has no string variables, so a value
 keeps its bits.

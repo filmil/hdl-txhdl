@@ -179,10 +179,14 @@ its ready, a receiving end the reverse. A replay of a unit with a
 sending end states its agreement per edge, \code{rowsAgree}, which
 compares the sender's data only where the run recorded its valid high,
 as \code{//tools/fst2tb} compares it, and the valid itself on every
-edge. A run's channel parts come from its trace probes, and a
-\code{valid} or \code{ready}, which is a pulse of the step it is
-asserted in, from \code{trace::keep}, the trace kept in memory at the
-end of every step, where a waveform samples it.
+edge, and refuses a run in which a sender never offers, where its
+data would be compared on no edge. A run's channel parts come from its
+trace probes: the buffer's state, a level, read before the edge, and
+what the unit drives, a sender's valid and data and a receiver's ready,
+which are pulses of the step they are asserted in, from
+\code{trace::keep}, the trace kept in memory at the end of every step,
+where a waveform samples them. A part whose name another port already
+has is refused, since the model would declare it twice.
 
 What the model establishes and what it trusts, which units of the
 examples the gate admits and refuses and why, and which are not
