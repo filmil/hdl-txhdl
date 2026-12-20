@@ -239,9 +239,12 @@ has one, so the gate still refuses it. The three lanes of
 source and a sink.
 
 A unit of several waits is lowered to a phase register and conditions
-on it, which the gate now admits: comparisons inside \code{\&\&} and
-\code{||}, a choice on any condition, a literal or a choice as a
-choice's branch, and bitwise operators over comparisons.
+on it. The gate now admits most of the forms those conditions take:
+comparisons inside \code{\&\&} and \code{||}, a choice on any
+condition, a literal or a choice as a choice's branch, and bitwise
+operators over one-bit operands and comparisons. Most such units are
+still refused, for the one form left: a comparison with a literal, such
+as \code{at\_wait == 2'b01}, which the next piece of issue~2112 takes.
 
 Most refusals now are of two kinds: expression forms still outside the
 gate's table, a literal in a comparison and a bitwise condition among
