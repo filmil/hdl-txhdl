@@ -188,6 +188,15 @@ which are pulses of the step they are asserted in, from
 where a waveform samples them. A part whose name another port already
 has is refused, since the model would declare it twice.
 
+The gate's rows for a unit of several waits, whose lowering is a phase
+register and conditions on it, are \code{logic\_nested}, an operand of
+\code{\&\&} or \code{||} that is itself a condition;
+\code{cond\_logic}, a choice on any condition; \code{cond\_nested}, a
+literal or a choice as a choice's branch; and \code{bitwise\_nested},
+an operand of a bitwise operator that is a comparison, \code{\~{}} of a
+name or literal, or a bitwise operator again. The printer renders each
+at the widths the writer gives it, as it renders the rest.
+
 What the model establishes and what it trusts, which units of the
 examples the gate admits and refuses and why, and which are not
 replayed, are stated for a reader in \code{//docs:lean}. This section
