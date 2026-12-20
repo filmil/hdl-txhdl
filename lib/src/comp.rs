@@ -3173,6 +3173,46 @@ pub mod trace {
         }
     }
 
+    /// A trace kept in memory, for a test or a replay that compares a
+    /// run against something else: the probes given, sampled at the end
+    /// of every step, where and when a VCD samples them (issue 2112).
+    /// A channel's `valid` and `ready` are pulses of the step they are
+    /// asserted in, and only the trace sink sees them there: a read
+    /// after the step has returned is already the next step's. It takes
+    /// the place of a waveform, which is the one other sink, and `stop`
+    /// ends it as it ends one.
+    pub struct Kept(Rc<RefCell<Vec<(u64, Vec<String>)>>>, Vec<String>);
+
+    impl Kept {
+        /// The bits the probe at `path` held at the end of step `t`, in
+        /// VCD's alphabet, or `None` before that step or for a path no
+        /// probe has.
+        pub fn at(&self, t: u64, path: &str) -> Option<String> {
+            let i = self.1.iter().position(|p| p == path)?;
+            let steps = self.0.borrow();
+            let (_, row) = steps.iter().find(|(s, _)| *s == t)?;
+            Some(row[i].clone())
+        }
+    }
+
+    /// Keep `probes` in memory from now on: every step's end, each
+    /// probe's bits. For tests and replays; a run writing a waveform
+    /// cannot keep one too, since both are the one trace sink.
+    pub fn keep(probes: Vec<Probe>) -> Kept {
+        let steps = Rc::new(RefCell::new(Vec::new()));
+        let paths = probes.iter().map(|p| p.path.clone()).collect();
+        let sink = steps.clone();
+        clock::TRACER.with(|tr| {
+            *tr.borrow_mut() = Some(Box::new(move |t: u64| {
+                if t != u64::MAX {
+                    let row = probes.iter().map(|p| (p.sample)()).collect();
+                    sink.borrow_mut().push((t, row));
+                }
+            }))
+        });
+        Kept(steps, paths)
+    }
+
     /// Stop recording, so the sink is finished and flushed. The sink is
     /// called with `u64::MAX` whatever its format: an FST writes its tail
     /// then, and a VCD writes it as its last time stamp,
@@ -3910,5 +3950,36 @@ mod unregistered_tests {
         assert_eq!(rx.peek(), None);
         settle();
         assert_eq!(rx.recv().map(|v| v.raw()), Some(3));
+    }
+}
+
+/// A trace kept in memory sees a channel's `valid` at the step it is
+/// asserted in and low at the next, and holds the data offered with it
+/// (issue 2112).
+#[cfg(test)]
+mod keep_tests {
+    use super::trace::{collect, keep, stop};
+    use super::{chan, now, Clock, DefaultClock, Running};
+    use crate::types::U;
+
+    #[test]
+    fn a_pulse_is_kept_at_its_step() {
+        let (tx, rx) = chan::<U<8>, DefaultClock>();
+        let kept = keep(collect("c", &rx));
+        let sender = async move {
+            DefaultClock::rising().await;
+            tx.send(U::<8>::from(7u8));
+            loop {
+                DefaultClock::rising().await;
+            }
+        };
+        let mut sim = Running::new(sender);
+        let edge = now();
+        sim.cycle();
+        stop();
+        assert_eq!(kept.at(edge, "c.tx_valid").as_deref(), Some("1"));
+        assert_eq!(kept.at(edge, "c.tx_data").as_deref(), Some("00000111"));
+        assert_eq!(kept.at(edge + 1, "c.tx_valid").as_deref(), Some("0"));
+        assert_eq!(kept.at(edge, "c.nothing"), None);
     }
 }
