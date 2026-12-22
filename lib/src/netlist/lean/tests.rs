@@ -489,6 +489,7 @@ fn g_forms() -> Lowered {
             ("o", 1),
             ("k", 1),
             ("m", 1),
+            ("cb", 1),
             ("l", 1),
             ("h", 8),
         ],
@@ -519,6 +520,10 @@ fn g_forms() -> Lowered {
             drive("o", bin("^", bin("|", n("v"), not(bits("1"))), n("go"))),
             drive("k", bin("|", bits("0"), bin("&", n("v"), n("go")))),
             drive("m", bin("==", n("ph"), bits("01"))),
+            drive(
+                "cb",
+                cond(bin("&", n("v"), not(n("go"))), bits("1"), bits("0")),
+            ),
             drive(
                 "l",
                 cond(
@@ -1013,6 +1018,7 @@ fn every_row_of_the_gate_has_a_golden() {
         "bitwise_nested",
         "bitwise_bits",
         "compare_bits",
+        "cond_bitwise",
     ] {
         assert!(rows.contains(&r), "no golden shows the row `{r}`");
     }
@@ -2150,6 +2156,20 @@ refused!(
     an_operand_of_arithmetic,
     "as an operand of arithmetic",
     drives_count(bin("+", Expr::Not(Box::new(n("count"))), n("count")))
+);
+refused!(
+    a_wide_bitwise_condition,
+    "takes one bit",
+    with(|u| {
+        push(
+            u,
+            Stmt::When(
+                bin("&", n("count"), n("count")),
+                vec![pair("count", num(0))],
+                Vec::new(),
+            ),
+        )
+    })
 );
 refused!(
     a_condition_of_arithmetic,
