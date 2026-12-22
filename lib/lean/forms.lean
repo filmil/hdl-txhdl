@@ -21,6 +21,7 @@ structure Outputs where
   «o» : BitVec 1
   «k» : BitVec 1
   «m» : BitVec 1
+  «cb» : BitVec 1
   «l» : BitVec 1
   «h» : BitVec 8
 deriving Repr, DecidableEq
@@ -48,7 +49,7 @@ def step (s' : State) (i' : Inputs) : Result := Id.run do
   let «d» := i'.«d»
   let «first» : BitVec 1 := (BitVec.ofBool (((BitVec.ofBool («at» == 0#2)) != 0#1) && («v» != 0#1)))
   let mut n' := s'
-  let mut o' : Outputs := { «p» := 0#2, «b» := 0#1, «q» := 0#1, «o» := 0#1, «k» := 0#1, «m» := 0#1, «l» := 0#1, «h» := 0#8 }
+  let mut o' : Outputs := { «p» := 0#2, «b» := 0#1, «q» := 0#1, «o» := 0#1, «k» := 0#1, «m» := 0#1, «cb» := 0#1, «l» := 0#1, «h» := 0#8 }
   let mut asserts' := true
   let mut assumes' := true
   let mut covers' : List String := []
@@ -62,6 +63,7 @@ def step (s' : State) (i' : Inputs) : Result := Id.run do
   o' := { o' with «o» := ((«v» ||| (~~~0b1#1)) ^^^ «go») }
   o' := { o' with «k» := (0#1 ||| («v» &&& «go»)) }
   o' := { o' with «m» := (BitVec.ofBool («ph» == 0b01#2)) }
+  o' := { o' with «cb» := (if ((«v» &&& (~~~«go»)) != 0#1) then 0b1#1 else 0#1) }
   o' := { o' with «l» := (if ((BitVec.ofBool (((BitVec.ofBool («at» == 1#2)) != 0#1) || ((BitVec.ofBool ((BitVec.ofBool («at» == 2#2)) == 0#1)) != 0#1))) != 0#1) then 0b1#1 else 0#1) }
   o' := { o' with «h» := (if («first» != 0#1) then (if («go» != 0#1) then («held» + 1#8) else «held») else «d») }
   if i'.«rst» then

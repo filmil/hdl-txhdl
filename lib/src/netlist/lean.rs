@@ -1017,13 +1017,20 @@ impl<'a> Gate<'a> {
         }
     }
 
-    /// A condition: a name, a comparison, `&&` or `||` of names, or `!`
-    /// of a comparison.
+    /// A condition: a name, a comparison, `&&` or `||` of names, `!`
+    /// of a comparison, or a bitwise operator over one-bit operands.
     fn cond(&mut self, c: &Expr) -> Result<(), String> {
         match c {
             Expr::Name(n) => self.name(n),
             Expr::Bin(op, a, b) if Self::compare_op(op) => self.compare(a, b),
             Expr::Bin("&&" | "||", a, b) => self.logic(a, b),
+            Expr::Bin("&" | "|" | "^", a, b)
+                if !matches!((&**a, &**b), (Expr::Num(_), Expr::Num(_))) =>
+            {
+                self.bit_operand(a)?;
+                self.bit_operand(b)?;
+                self.row("cond_bitwise")
+            }
             Expr::Not(a) => match &**a {
                 Expr::Bin(op, x, y) if Self::compare_op(op) => {
                     self.compare(x, y)?;
