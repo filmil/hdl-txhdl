@@ -1,8 +1,8 @@
 # The Lean gate's verdict on every unit of the single-process examples
-# (no join, no foreign module), measured with the gate of commit
-# 20c5f9b3 (issue 2112, the expression forms) by lowering each and asking
-# the gate. Columns: example, unit, group, and for an admitted unit its
-# replay, else the gate's reason.
+# (no join, no foreign module), measured with the gate of issue 2112
+# (piece 3a, bitwise_bits) by lowering each and asking the gate.
+# Columns: example, unit, group, and for an admitted unit its replay,
+# else the gate's reason.
 ex_alu	alu	an expression form outside the table	a literal of 4 bits where a name is required
 ex_arith	arith	an expression form outside the table	! or ~ as an operand of arithmetic
 ex_blinky	blinky	a field neither a register nor a memory	a field _c that is neither a register nor a memory
@@ -25,8 +25,8 @@ ex_lanes	lanes_lanes_0	admitted	replayed as one lane alone; a sender's data chan
 ex_lanes	lanes_lanes_1	admitted	replayed as one lane alone; a sender's data changed where it offers
 ex_lanes	lanes_lanes_2	admitted	replayed as one lane alone; a sender's data changed where it offers
 ex_litfn	crc7	an expression form outside the table	<< as an operand of a bitwise operator, in the wire first
-ex_loop	merge5	an expression form outside the table	a literal of 1 bits as an operand of a bitwise operator, in the wire found_l2
-ex_loop	merge	an expression form outside the table	a literal of 1 bits as an operand of a bitwise operator, in the wire found_l2
+ex_loop	merge5	admitted	replayed between sources and a sink; output data changed where it offers
+ex_loop	merge	admitted	replayed between sources and a sink; output data changed where it offers
 ex_map	decode	a field neither a register nor a memory	a field map_rw that is neither a register nor a memory
 ex_mem	scratch	admitted	replayed; four planted copies
 ex_mems	ways	a synchroniser or an array of registers	a synchroniser's registers or an array of registers
