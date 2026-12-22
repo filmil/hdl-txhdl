@@ -193,10 +193,11 @@ The gate's rows for the conditions of a unit of several waits are
 a name, a comparison, \code{!} of a comparison, or \code{\&\&} and
 \code{||} again; \code{cond\_logic}, a choice on any condition the
 gate admits; \code{cond\_nested}, a literal or a choice as a choice's
-branch; and \code{bitwise\_nested}, an operand of a bitwise operator
+branch; \code{bitwise\_nested}, an operand of a bitwise operator
 inside another that is one bit wide: a one-bit name, \code{\~{}} of a
-one-bit name or literal, a comparison, or a bitwise operator again; a
-bare literal there is a later row, with the units it would admit. One bit,
+one-bit name or literal, a comparison, or a bitwise operator again; and
+\code{bitwise\_bits}, a one-bit literal as an operand of a nested
+bitwise operator. Wide literals stay refused under the one-bit rule. One bit,
 so that Verilog's widening of an operand to its context, and \code{!}
 against \code{\~{}}, cannot differ from the model's; wider operands
 are refused by name. The printer renders each operand at its context's

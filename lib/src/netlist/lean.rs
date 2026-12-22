@@ -1072,11 +1072,15 @@ impl<'a> Gate<'a> {
         let one = |x: &Expr| l.ewidth(x) == 1;
         match x {
             Expr::Name(n) if one(x) => self.name(n),
-            // A literal alone is a later row (issue 2112), with the replays
-            // of the units it would admit.
+            // A one-bit literal is admitted (issue 2112, `bitwise_bits`);
+            // a wide literal stays refused under the one-bit rule.
+            Expr::Bits(1, _) => {
+                self.value(x, 1, false)?;
+                self.row("bitwise_bits")
+            }
             Expr::Bits(..) => {
-                Err("a literal as an operand of a nested bitwise \
-                                   operator"
+                Err("a wide literal as an operand of a nested bitwise \
+                 operator, which takes one bit"
                     .into())
             }
             Expr::Not(y)
