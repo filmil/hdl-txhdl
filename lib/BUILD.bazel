@@ -185,6 +185,9 @@ filegroup(
 )
 
 exports_files([
+    # The Digit model, which //tools/netlist_lean holds a netlist to
+    # (issue 2106).
+    "lean/ex_formal.lean",
     "src/types.rs",
     "src/comp.rs",
     "src/foreign.rs",

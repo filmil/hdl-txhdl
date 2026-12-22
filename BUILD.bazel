@@ -35,5 +35,6 @@ rustfmt_test(
         "//tools/datasheet",
         "//tools/denmap",
         "//tools/gantt",
+        "//tools/netlist_lean",
     ],
 )

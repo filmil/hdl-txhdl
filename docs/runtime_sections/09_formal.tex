@@ -45,4 +45,31 @@ proved: \code{formal\_test} in \code{tools/formal/defs.bzl} runs
 SymbiYosys on the pinned Yosys over a netlist, and the formal
 tutorial~\cite{prove} shows a digit proved for every input.
 
+The Verilog the writer prints is also held to the unit's Lean model
+(issue 2106). \code{//tools/netlist\_lean} reads the netlist the
+pinned Yosys makes of that Verilog, as RTLIL text after
+\code{proc -noopt}, \code{flatten} and \code{opt\_clean}, and prints
+it as a Lean function of one clock edge over the model's own state,
+input and output types. Its table of cells is closed, unsigned only:
+a cell, a width or a signed operation outside it is refused by name,
+and so is a register that is not a plain flip-flop. For the digit,
+\code{//tools/netlist\_lean:digit\_agrees\_test} has Lean's kernel decide
+that the netlist and the model give the same next state and the same
+outputs for every count, every step and both resets, in one file of
+the model, the netlist and the theorem. Four copies of the Verilog
+with a bug a writer could have, a wrong constant, a comparison that
+includes its bound, a reset to the wrong value and an output read from
+the wrong wire, must each make Lean find the statement false: the
+equality is of a pair, the next state and the outputs, so the first
+three differ in the state and the last, which changes only an output,
+in the pair's second part. The model's checks, assumptions and cover
+points are not part of the equality: the Verilog states them under
+\code{`ifdef FORMAL}, which the reading of the netlist does not
+define. What the
+result trusts: Lean's kernel and the model, which is printed from the
+same unit by another path; Yosys's reading of the Verilog; and the
+tool's reading of the cells Yosys prints. The check is of this
+netlist, not of the unit's VHDL or of what a synthesis tool makes of
+the Verilog.
+
 \lstinputlisting[caption={\code{lib/src/formal.rs}.},label={lst:r-formal}]{lib/src/formal.rs}
