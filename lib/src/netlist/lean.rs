@@ -995,13 +995,17 @@ impl<'a> Gate<'a> {
         matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=")
     }
 
-    /// A comparison of a name and a name or a number.
+    /// A comparison of a name and a name, a number, or a `Bits` literal.
     fn compare(&mut self, a: &Expr, b: &Expr) -> Result<(), String> {
         self.named(a)?;
         match b {
-            Expr::Num(k) => self.num(*k),
-            b => self.named(b),
-        }?;
+            Expr::Num(k) => self.num(*k)?,
+            Expr::Bits(..) => {
+                self.value(b, 0, false)?;
+                self.row("compare_bits")?;
+            }
+            b => self.named(b)?,
+        }
         self.row("compare")
     }
 

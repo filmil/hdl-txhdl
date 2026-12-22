@@ -488,6 +488,7 @@ fn g_forms() -> Lowered {
             ("q", 1),
             ("o", 1),
             ("k", 1),
+            ("m", 1),
             ("l", 1),
             ("h", 8),
         ],
@@ -517,6 +518,7 @@ fn g_forms() -> Lowered {
             drive("q", bin("&", bin("&", n("v"), not(n("go"))), eq("at", 2))),
             drive("o", bin("^", bin("|", n("v"), not(bits("1"))), n("go"))),
             drive("k", bin("|", bits("0"), bin("&", n("v"), n("go")))),
+            drive("m", bin("==", n("ph"), bits("01"))),
             drive(
                 "l",
                 cond(
@@ -1010,6 +1012,7 @@ fn every_row_of_the_gate_has_a_golden() {
         "cond_nested",
         "bitwise_nested",
         "bitwise_bits",
+        "compare_bits",
     ] {
         assert!(rows.contains(&r), "no golden shows the row `{r}`");
     }
@@ -2126,6 +2129,17 @@ refused!(
     a_number_beyond_31_bits,
     "beyond 31 bits",
     drives_count(num(1 << 40))
+);
+refused!(
+    a_literal_on_the_left_of_a_comparison,
+    "where a name is required",
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 1, "clk"));
+        push(
+            u,
+            drive("q", bin("==", Expr::Bits(4, "0001".into()), n("count"))),
+        )
+    })
 );
 refused!(
     an_operator_between_two_numbers,
