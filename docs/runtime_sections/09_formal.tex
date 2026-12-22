@@ -65,11 +65,17 @@ three differ in the state and the last, which changes only an output,
 in the pair's second part. The model's checks, assumptions and cover
 points are not part of the equality: the Verilog states them under
 \code{`ifdef FORMAL}, which the reading of the netlist does not
-define. What the
-result trusts: Lean's kernel and the model, which is printed from the
-same unit by another path; Yosys's reading of the Verilog; and the
-tool's reading of the cells Yosys prints. The check is of this
-netlist, not of the unit's VHDL or of what a synthesis tool makes of
-the Verilog.
+define. The check runs at two levels. \code{//tools/netlist\_lean:digit\_agrees\_test}
+reads the word-level RTLIL after \code{proc -noopt}, \code{flatten}
+and \code{opt\_clean}, checking the Verilog writer against the model.
+\code{//tools/netlist\_lean:digit\_gates\_agrees\_test} runs Yosys
+\code{synth} and \code{techmap} down to Yosys internal gate cells and
+one-bit flip-flops, checking synthesis against the model too, with a
+fifth planted copy that flips one gate in the synthesized netlist.
+What the result trusts: Lean's kernel and the model, which is printed
+from the same unit by another path; Yosys's reading of the Verilog
+(and for the word-level check alone, not synthesis); and the tool's
+reading of the cells Yosys prints. Neither check covers the unit's
+VHDL or a vendor place-and-route tool.
 
 \lstinputlisting[caption={\code{lib/src/formal.rs}.},label={lst:r-formal}]{lib/src/formal.rs}

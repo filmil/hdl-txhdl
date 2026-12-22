@@ -431,3 +431,154 @@ fn a_name_with_brackets_is_a_name_and_a_slice_follows_it_apart() {
         "{out}"
     );
 }
+
+/// A one-bit module with inputs `a`, `b`, `s`, `rst`, clock `clk`, output `y`,
+/// and register `q` driven by a `$_DFF_P_`, holding the given gate cell.
+fn one_gate(cell: &str) -> String {
+    format!(
+        "module \\m\n\
+         \x20 wire input 1 \\a\n\
+         \x20 wire input 2 \\b\n\
+         \x20 wire input 3 \\s\n\
+         \x20 wire input 4 \\clk\n\
+         \x20 wire output 5 \\y\n\
+         \x20 wire \\q\n\
+         \x20 wire $y\n\
+         {cell}\
+         \x20 cell $_DFF_P_ $r\n\
+         \x20   connect \\C \\clk\n\
+         \x20   connect \\D $y\n\
+         \x20   connect \\Q \\q\n\
+         \x20 end\n\
+         \x20 connect \\y $y\n\
+         end\n"
+    )
+}
+
+#[test]
+fn every_gate_cell_translates() {
+    let unary = [("$_BUF_", "w0"), ("$_NOT_", "~~~ w0")];
+    for (kind, want) in unary {
+        let net = one_gate(&format!(
+            "  cell {kind} $g\n    connect \\A \\a\n    connect \\Y $y\n  end\n"
+        ));
+        let out = lean(&net).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert!(out.contains(want), "{kind}:\n{out}");
+    }
+    let binary = [
+        ("$_AND_", "(w0 &&& w1)"),
+        ("$_NAND_", "(~~~ (w0 &&& w1))"),
+        ("$_OR_", "(w0 ||| w1)"),
+        ("$_NOR_", "(~~~ (w0 ||| w1))"),
+        ("$_XOR_", "(w0 ^^^ w1)"),
+        ("$_XNOR_", "(~~~ (w0 ^^^ w1))"),
+        ("$_ANDNOT_", "(w0 &&& (~~~ w1))"),
+        ("$_ORNOT_", "(w0 ||| (~~~ w1))"),
+    ];
+    for (kind, want) in binary {
+        let net = one_gate(&format!(
+            "  cell {kind} $g\n    connect \\A \\a\n    connect \\B \\b\n    connect \\Y $y\n  end\n"
+        ));
+        let out = lean(&net).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert!(out.contains(want), "{kind}:\n{out}");
+    }
+    for (kind, want) in [
+        ("$_MUX_", "(if (w2 != 0#1) then w1 else w0)"),
+        ("$_NMUX_", "(~~~ (if (w2 != 0#1) then w1 else w0))"),
+    ] {
+        let net = one_gate(&format!(
+            "  cell {kind} $g\n    connect \\A \\a\n    connect \\B \\b\n    connect \\S \\s\n    connect \\Y $y\n  end\n"
+        ));
+        let out = lean(&net).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert!(out.contains(want), "{kind}:\n{out}");
+    }
+}
+
+#[test]
+fn synchronous_reset_ffs_and_bit_driven_wires_translate() {
+    for (kind, want) in [
+        ("$_SDFF_PP0_", "if (w1 != 0#1) then 0#1 else"),
+        ("$_SDFF_PP1_", "if (w1 != 0#1) then 1#1 else"),
+        ("$_SDFF_PN0_", "if (w1 == 0#1) then 0#1 else"),
+        ("$_SDFF_PN1_", "if (w1 == 0#1) then 1#1 else"),
+    ] {
+        let net = format!(
+            "module \\m\n\
+             \x20 wire width 2 input 1 \\a\n\
+             \x20 wire input 2 \\rst\n\
+             \x20 wire input 3 \\clk\n\
+             \x20 wire width 2 output 4 \\y\n\
+             \x20 wire width 2 \\q\n\
+             \x20 wire width 4 \\tmp\n\
+             \x20 cell $_NOT_ $g0\n\
+             \x20   connect \\A \\a [0]\n\
+             \x20   connect \\Y \\tmp [0]\n\
+             \x20 end\n\
+             \x20 connect \\tmp [1] \\a [1]\n\
+             \x20 cell {kind} $r0\n\
+             \x20   connect \\C \\clk\n\
+             \x20   connect \\D \\tmp [0]\n\
+             \x20   connect \\Q \\q [0]\n\
+             \x20   connect \\R \\rst\n\
+             \x20 end\n\
+             \x20 cell {kind} $r1\n\
+             \x20   connect \\C \\clk\n\
+             \x20   connect \\D \\tmp [1]\n\
+             \x20   connect \\Q \\q [1]\n\
+             \x20   connect \\R \\rst\n\
+             \x20 end\n\
+             \x20 connect \\y \\q\n\
+             end\n"
+        );
+        let out = translate(&net, "M", &["rst".to_string()])
+            .unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert!(out.contains(want), "{kind}:\n{out}");
+        assert!(out.contains("let b5_0 : BitVec 1"), "{kind}:\n{out}");
+        assert!(out.contains("let b5_1 : BitVec 1"), "{kind}:\n{out}");
+    }
+}
+
+#[test]
+fn partly_registered_wire_and_bit_loop_are_refused() {
+    let partial = "module \\m\n\
+         \x20 wire input 1 \\a\n\
+         \x20 wire input 2 \\clk\n\
+         \x20 wire width 2 output 3 \\y\n\
+         \x20 wire width 2 \\q\n\
+         \x20 cell $_DFF_P_ $r0\n\
+         \x20   connect \\C \\clk\n\
+         \x20   connect \\D \\a\n\
+         \x20   connect \\Q \\q [0]\n\
+         \x20 end\n\
+         \x20 cell $_NOT_ $g1\n\
+         \x20   connect \\A \\a\n\
+         \x20   connect \\Y \\q [1]\n\
+         \x20 end\n\
+         \x20 connect \\y \\q\n\
+         end\n";
+    let e = lean(partial).unwrap_err();
+    assert!(e.contains("partly driven by flip-flops"), "{e}");
+
+    let bit_loop = "module \\m\n\
+         \x20 wire input 1 \\clk\n\
+         \x20 wire output 2 \\y\n\
+         \x20 wire \\q\n\
+         \x20 wire width 2 \\w\n\
+         \x20 cell $_NOT_ $g0\n\
+         \x20   connect \\A \\w [1]\n\
+         \x20   connect \\Y \\w [0]\n\
+         \x20 end\n\
+         \x20 cell $_NOT_ $g1\n\
+         \x20   connect \\A \\w [0]\n\
+         \x20   connect \\Y \\w [1]\n\
+         \x20 end\n\
+         \x20 cell $_DFF_P_ $r\n\
+         \x20   connect \\C \\clk\n\
+         \x20   connect \\D \\w [0]\n\
+         \x20   connect \\Q \\q\n\
+         \x20 end\n\
+         \x20 connect \\y \\q\n\
+         end\n";
+    let e = lean(bit_loop).unwrap_err();
+    assert!(e.contains("combinational loop"), "{e}");
+}
