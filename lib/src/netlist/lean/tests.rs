@@ -482,7 +482,15 @@ fn g_forms() -> Lowered {
         "forms",
         &[("at", 2), ("held", 8), ("ph", 2)],
         &[("v", 1), ("go", 1), ("d", 8)],
-        &[("p", 2), ("b", 1), ("q", 1), ("o", 1), ("l", 1), ("h", 8)],
+        &[
+            ("p", 2),
+            ("b", 1),
+            ("q", 1),
+            ("o", 1),
+            ("k", 1),
+            ("l", 1),
+            ("h", 8),
+        ],
         vec![("first", bin("&&", eq("at", 0), n("v")))],
         vec![
             Stmt::When(
@@ -508,6 +516,7 @@ fn g_forms() -> Lowered {
             ),
             drive("q", bin("&", bin("&", n("v"), not(n("go"))), eq("at", 2))),
             drive("o", bin("^", bin("|", n("v"), not(bits("1"))), n("go"))),
+            drive("k", bin("|", bits("0"), bin("&", n("v"), n("go")))),
             drive(
                 "l",
                 cond(
@@ -1000,6 +1009,7 @@ fn every_row_of_the_gate_has_a_golden() {
         "cond_logic",
         "cond_nested",
         "bitwise_nested",
+        "bitwise_bits",
     ] {
         assert!(rows.contains(&r), "no golden shows the row `{r}`");
     }
@@ -1550,25 +1560,6 @@ macro_rules! refused {
 }
 
 refused!(
-    a_bare_literal_in_a_nested_bitwise,
-    "a literal as an operand of a nested bitwise operator",
-    with(|u| {
-        u.ports.push(("q".to_string(), Kind::Out, 1, "clk"));
-        push(
-            u,
-            drive(
-                "q",
-                bin(
-                    "&",
-                    Expr::Bits(1, "1".into()),
-                    bin("==", n("count"), num(2)),
-                ),
-            ),
-        )
-    })
-);
-
-refused!(
     a_wide_operand_of_a_nested_bitwise,
     "takes one bit",
     with(|u| {
@@ -1581,7 +1572,7 @@ refused!(
 );
 refused!(
     a_wide_literal_in_a_nested_bitwise,
-    "a literal as an operand of a nested bitwise operator",
+    "a wide literal as an operand of a nested bitwise operator",
     with(|u| {
         u.ports.push(("q".to_string(), Kind::Out, 4, "clk"));
         push(
