@@ -46,7 +46,7 @@ use txhdl::{lower, with, Trace};
 /// `ADDR` is the address width, `DEPTH` is `1 << ADDR`, and `PTRS` is
 /// `ADDR + 1`, the width of the pointers. All three are stated because an
 /// expression in a const parameter's position needs nightly Rust,
-/// which is the same reason [`crate::fifo::Fifo`] takes both `ADDR` and
+/// which is the same reason [`crate::fifo::Fifo`] takes both `PTRS` and
 /// `DEPTH`.
 // begin{state}
 #[txhdl::named_type_params(

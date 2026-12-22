@@ -8,19 +8,19 @@ use txhdl::comp::{
 use txhdl::types::{Bit, Transaction, Value, U};
 use txhdl::{lower, with, Trace};
 
-/// A FIFO of `D` words of `T` between two channels, `D = 1 << AW`
-/// stated, since a computed width in a type needs nightly Rust. A
-/// word is taken from the input whenever there is room and the
-/// oldest word is offered on the output whenever there is one. A
-/// word taken lands in the memory at the end of its step and is
-/// offered the step after, so the latency is one cycle; `full`
-/// holds the input off, and the output's `ready` is the channel's.
-/// Written in the lowered subset, so it is a netlist too.
+/// A FIFO of `DEPTH` words of `Data` between two channels,
+/// `DEPTH = 1 << PTRS` stated, since a computed width in a type needs
+/// nightly Rust. A word is taken from the input whenever there is room
+/// and the oldest word is offered on the output whenever there is one. A
+/// word taken lands in the memory at the end of its step and is offered
+/// the step after, so the latency is one cycle; `full` holds the input
+/// off, and the output's `ready` is the channel's. Written in the
+/// lowered subset, so it is a netlist too.
 ///
-/// `Data` is what it carries, `PTRS` the width of its pointers, and
-/// `DEPTH` how many words it holds, which must be `1 << PTRS`. `D` is stated
-/// rather than computed because an expression in a const parameter's
-/// position needs nightly Rust.
+/// `Data` is the word type, `PTRS` the width of its pointers, and
+/// `DEPTH` how many words it holds, which must be `1 << PTRS`. `DEPTH`
+/// is stated rather than computed because an expression in a const
+/// parameter's position needs nightly Rust.
 #[txhdl::named_type_params(
     reuse(::txhdl::comp::named::Data),
     path = crate::fifo
