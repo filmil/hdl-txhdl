@@ -1,22 +1,22 @@
 # The Lean gate's verdict on every unit of the single-process examples
 # (no join, no foreign module), measured with the gate of issue 2112
-# (piece 3a, bitwise_bits) by lowering each and asking the gate.
+# (piece 3a-ii, compare_bits) by lowering each and asking the gate.
 # Columns: example, unit, group, and for an admitted unit its replay,
 # else the gate's reason.
-ex_alu	alu	an expression form outside the table	a literal of 4 bits where a name is required
+ex_alu	alu	an expression form outside the table	<s in a value
 ex_arith	arith	an expression form outside the table	! or ~ as an operand of arithmetic
 ex_blinky	blinky	a field neither a register nor a memory	a field _c that is neither a register nor a memory
 ex_blinky	blinky_board	a field neither a register nor a memory	a field _c that is neither a register nor a memory
 ex_blinky	blinky_sim	a field neither a register nor a memory	a field _c that is neither a register nor a memory
 ex_buffer	buffer8	admitted	replayed; the head's full flag set by & for |
-ex_case	sequencer	an expression form outside the table	a literal of 2 bits where a name is required
+ex_case	sequencer	admitted	replayed; next state swapped from Load to Run
 ex_cast	ring	admitted	model elaborated; not replayed: minutes and 15 GB (#2112)
 ex_cheat	counter	admitted	replayed; a reset that keeps the count
 ex_fn	gray	an expression form outside the table	>> as an operand of a bitwise operator
 ex_formal	digit	admitted	replayed; three planted copies, and the proofs
-ex_frame	framer	an expression form outside the table	a literal of 3 bits where a name is required
+ex_frame	framer	an expression form outside the table	a bit as a choice's branch
 ex_helpers	coder	an expression form outside the table	a slice where a name is required, in the wire q
-ex_hold	hold	an expression form outside the table	a literal of 2 bits where a name is required
+ex_hold	hold	admitted	replayed; phase_held set to 2 instead of 1
 ex_if	pulser	an if with an else if	an if with no condition, or with an else if
 ex_imm	decoder	an expression form outside the table	an extension of a slice that does not widen it, in the wire imm_i
 ex_inplace	window	an if with an else if	an if with no condition, or with an else if
@@ -59,14 +59,14 @@ ex_queue	queue4	an expression form outside the table	| as a choice's branch
 ex_range	classify	admitted	replayed; the end of the digits one off
 ex_regs	tallies	a synchroniser or an array of registers	a synchroniser's registers or an array of registers
 ex_rename	queue	an expression form outside the table	& as a condition
-ex_repeat	repeater	an expression form outside the table	a literal of 2 bits where a name is required
+ex_repeat	repeater	an expression form outside the table	the number 0 where a name is required
 ex_reserved	latch	a port traced under another name	a port traced or written under another name
 ex_reset	ticker	admitted	replayed; a reset that keeps the count
 ex_rstcheck	decade	admitted	replayed; a check counted in reset
 ex_rstmemown	wipe	an expression form outside the table	| as a condition
-ex_seq_reset	stepper_r	an expression form outside the table	a literal of 2 bits where a name is required
-ex_seq	stepper	an expression form outside the table	a literal of 2 bits where a name is required
-ex_serial	serial	an expression form outside the table	a literal of 1 bits where a name is required
+ex_seq_reset	stepper_r	admitted	replayed under reset; a reset that keeps the registers
+ex_seq	stepper	admitted	replayed; first transition jumps to phase 2
+ex_serial	serial	admitted	replayed; bit counter stops at 6 instead of 7
 ex_smul	smul	a value hoisted into a temporary	a value the netlist hoists into a temporary
 ex_sorted	sorted	a synchroniser or an array of registers	a synchroniser's registers or an array of registers
 ex_start	shell	child units	children
