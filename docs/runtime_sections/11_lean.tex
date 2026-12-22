@@ -198,8 +198,10 @@ inside another that is one bit wide: a one-bit name, \code{\~{}} of a
 one-bit name or literal, a comparison, or a bitwise operator again;
 \code{bitwise\_bits}, a one-bit literal as an operand of a nested
 bitwise operator (wide literals stay refused under the one-bit rule);
-and \code{compare\_bits}, a \code{Bits} literal on the right of a
-comparison with a name. One bit,
+\code{compare\_bits}, a \code{Bits} literal on the right of a
+comparison with a name; and \code{cond\_bitwise}, a bitwise operator
+over one-bit operands as a condition, true when not nought as Verilog's
+\code{if} has it. One bit,
 so that Verilog's widening of an operand to its context, and \code{!}
 against \code{\~{}}, cannot differ from the model's; wider operands
 are refused by name. The printer renders each operand at its context's
