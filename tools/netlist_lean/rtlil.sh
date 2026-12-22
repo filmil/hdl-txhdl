@@ -9,9 +9,18 @@
 # the writer gave them. No synthesis is run, and the `ifdef FORMAL`
 # blocks are not read.
 #
-#   rtlil.sh VERILOG TOP OUT
+#   rtlil.sh [--gates] VERILOG TOP OUT
+#
+# Without `--gates`, runs `proc -noopt; flatten; opt_clean` for a
+# word-level netlist. With `--gates`, runs `synth -top TOP; techmap;
+# opt_clean` to lower to Yosys internal gate cells.
 set -euo pipefail
 
+gates=0
+if [ "${1:-}" = "--gates" ]; then
+  gates=1
+  shift
+fi
 verilog=$1 top=$2 out=$3
 root=$PWD
 
@@ -35,7 +44,12 @@ mkdir -p "$work"
 export HOME=$work
 cp "$verilog" "$work/$top.v"
 cd "$work"
-"$tree/usr/bin/yosys" -q -p "read_verilog -sv $top.v; hierarchy -top $top; proc -noopt; flatten; opt_clean; write_rtlil $top.il" > yosys.log 2>&1 || {
+if [ "$gates" -eq 1 ]; then
+  script="read_verilog -sv $top.v; synth -top $top; techmap; opt_clean; write_rtlil $top.il"
+else
+  script="read_verilog -sv $top.v; hierarchy -top $top; proc -noopt; flatten; opt_clean; write_rtlil $top.il"
+fi
+"$tree/usr/bin/yosys" -q -p "$script" > yosys.log 2>&1 || {
   cat yosys.log >&2
   exit 1
 }

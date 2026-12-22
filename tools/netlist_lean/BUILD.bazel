@@ -141,3 +141,92 @@ lean_check(
         for name, _ in _DIGIT_PLANTED
     },
 )
+
+# Gate-level synthesis check of Digit (issue 2106): Yosys runs `synth`
+# and `techmap` down to its internal gate cells (`$_AND_`, `$_XOR_`,
+# `$_MUX_`, `$_SDFF_PP0_`, ...), and Lean decides that the synthesized
+# netlist still agrees with the model for every state and input.
+genrule(
+    name = "digit_gates_rtlil",
+    srcs = ["//docs:formal.v"],
+    outs = ["digit_gates.il"],
+    cmd = "$(location :rtlil.sh) --gates $(location //docs:formal.v) digit $@",
+    tools = [
+        ":rtlil.sh",
+        "//third_party/yosys:tree",
+    ],
+)
+
+genrule(
+    name = "digit_gates_net",
+    srcs = [":digit_gates.il"],
+    outs = ["digit_gates_net.lean"],
+    cmd = "$(location :netlist_lean) Digit $(location :digit_gates.il) --bool-input rst > $@",
+    tools = [":netlist_lean"],
+)
+
+genrule(
+    name = "digit_gates_agrees",
+    srcs = [
+        "//lib:lean/ex_formal.lean",
+        ":digit_gates_net.lean",
+        ":digit_agrees.lean",
+    ],
+    outs = ["digit_gates_net_agrees.lean"],
+    cmd = "cat $(location //lib:lean/ex_formal.lean) " +
+          "$(location :digit_gates_net.lean) " +
+          "$(location :digit_agrees.lean) > $@",
+)
+
+# The same four Verilog bugs, plus a synthesis bug planted directly in
+# the synthesized gate netlist (flipping the first `$_XOR_` to `$_XNOR_`).
+[genrule(
+    name = "digit_gates_planted_%s_il" % name,
+    srcs = [":digit_planted_%s.v" % name],
+    outs = ["digit_gates_planted_%s.il" % name],
+    cmd = "$(location :rtlil.sh) --gates $< digit $@",
+    tools = [
+        ":rtlil.sh",
+        "//third_party/yosys:tree",
+    ],
+) for name, _ in _DIGIT_PLANTED]
+
+genrule(
+    name = "digit_gates_planted_synth_il",
+    srcs = [":digit_gates.il"],
+    outs = ["digit_gates_planted_synth.il"],
+    cmd = "sed '0,/cell \\$$_XOR_ /s//cell \\$$_XNOR_ /' $< > $@ && ! cmp -s $< $@",
+)
+
+_DIGIT_GATES_PLANTED = [name for name, _ in _DIGIT_PLANTED] + ["synth"]
+
+[genrule(
+    name = "digit_gates_planted_%s_net" % name,
+    srcs = [":digit_gates_planted_%s.il" % name],
+    outs = ["digit_gates_planted_%s_net.lean" % name],
+    cmd = "$(location :netlist_lean) Digit $< --bool-input rst > $@",
+    tools = [":netlist_lean"],
+) for name in _DIGIT_GATES_PLANTED]
+
+[genrule(
+    name = "digit_gates_planted_%s" % name,
+    srcs = [
+        "//lib:lean/ex_formal.lean",
+        ":digit_gates_planted_%s_net.lean" % name,
+        ":digit_agrees.lean",
+    ],
+    outs = ["digit_gates_planted_%s.lean" % name],
+    cmd = "cat $(location //lib:lean/ex_formal.lean) " +
+          "$(location :digit_gates_planted_%s_net.lean) " % name +
+          "$(location :digit_agrees.lean) > $@",
+) for name in _DIGIT_GATES_PLANTED]
+
+lean_check(
+    name = "digit_gates_agrees_test",
+    srcs = [":digit_gates_agrees"],
+    rejects = {
+        ":digit_gates_planted_" + name: "Tactic `decide` proved that the proposition && " +
+                                        "Net.edge { count := c } { step := st, rst := r } ="
+        for name in _DIGIT_GATES_PLANTED
+    },
+)
