@@ -163,12 +163,12 @@ not cover, and never with a wrong model.
 
 There are 55 examples with one process and no foreign module. Of them,
 50 lower 77 units between them, four lower none, and one,
-\code{ex\_clock}, is not built as a program. The gate admits 19 of the
+\code{ex\_clock}, is not built as a program. The gate admits 24 of the
 77 units, listed in
-Table~\ref{tab:l-admitted}, and refuses 58, grouped by reason in
+Table~\ref{tab:l-admitted}, and refuses 53, grouped by reason in
 Table~\ref{tab:l-refused}. Both tables are rendered from
 \code{docs/lean\_units.tsv}, which records the gate's verdict on every
-one of those units with the \code{bitwise\_bits} row of issue~2112.
+one of those units with the \code{compare\_bits} row of issue~2112.
 
 \begin{table}[t]
 \centering
@@ -238,12 +238,15 @@ has one, so the gate still refuses it. The three lanes of
 source and a sink.
 
 A unit of several waits is lowered to a phase register and conditions
-on it. The gate now admits most of the forms those conditions take:
-comparisons inside \code{\&\&} and \code{||}, a choice on any
-condition, a literal or a choice as a choice's branch, and bitwise
-operators over one-bit operands and comparisons. Most such units are
-still refused, for the one form left: a comparison with a literal, such
-as \code{at\_wait == 2'b01}, which the next piece of issue~2112 takes.
+on it. The gate admits the forms those conditions take:
+comparisons inside \code{\&\&} and \code{||}, comparisons of a name
+against a literal (\code{compare\_bits}, such as
+\code{at\_wait == 2'b01}), a choice on any condition, a literal or a
+choice as a choice's branch, and bitwise operators over one-bit
+operands, one-bit literals (\code{bitwise\_bits}) and comparisons.
+The phase machines of \code{ex\_case}, \code{ex\_seq},
+\code{ex\_seq\_reset}, \code{ex\_hold} and \code{ex\_serial} are
+admitted and replayed.
 
 Most refusals now are of two kinds: expression forms still outside the
 gate's table, a literal in a comparison and a bitwise condition among

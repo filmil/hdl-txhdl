@@ -1513,6 +1513,61 @@ lean_check(
     },
 )
 
+# The five units newly admitted by `compare_bits` (issue 2112):
+# ex_case, ex_seq, ex_seq_reset, ex_hold, and ex_serial.
+_PHASE_REPLAYS = [
+    (
+        "ex_case",
+        "--case",
+        "s/0b01#2/0b10#2/",
+        "proved that the proposition && runStates init replayInputs = replayExpected",
+    ),
+    (
+        "ex_seq",
+        "--seq",
+        "s/«at_wait» := 0b01#2/«at_wait» := 0b10#2/",
+        "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected",
+    ),
+    (
+        "ex_seq_reset",
+        "--seq-reset",
+        "s/n' := «StepperR».init/n' := s'/",
+        "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected",
+    ),
+    (
+        "ex_hold",
+        "--hold",
+        "s/«phase_held» := 0b01#2/«phase_held» := 0b10#2/",
+        "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected",
+    ),
+    (
+        "ex_serial",
+        "--serial",
+        "s/«for0» != 7#3/«for0» != 6#3/",
+        "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected",
+    ),
+]
+
+[genrule(
+    name = ex + "_replay",
+    outs = [ex + "_replay.lean"],
+    cmd = "$(execpath :ex_phases_lean) %s > $@" % flag,
+    tools = [":ex_phases_lean"],
+) for ex, flag, _, _ in _PHASE_REPLAYS]
+
+[genrule(
+    name = ex + "_replay_wrong",
+    srcs = [":" + ex + "_replay"],
+    outs = [ex + "_replay_wrong.lean"],
+    cmd = "sed \"%s\" $< > $@ && ! cmp -s $< $@" % patch,
+) for ex, _, patch, _ in _PHASE_REPLAYS]
+
+[lean_check(
+    name = ex + "_replay_test",
+    srcs = [":" + ex + "_replay"],
+    rejects = {":" + ex + "_replay_wrong": words},
+) for ex, _, _, words in _PHASE_REPLAYS]
+
 [genrule(
     name = ex + "_replay",
     outs = [ex + "_replay.lean"],
@@ -1936,6 +1991,24 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# The five units newly admitted by `compare_bits` (issue 2112):
+# ex_case, ex_seq, ex_seq_reset, ex_hold, and ex_serial.
+rust_binary(
+    name = "ex_phases_lean",
+    srcs = [
+        "ex_case.rs",
+        "ex_hold.rs",
+        "ex_phases_lean.rs",
+        "ex_seq.rs",
+        "ex_seq_reset.rs",
+        "ex_serial.rs",
+    ],
+    crate_root = "ex_phases_lean.rs",
+    edition = "2021",
+    deps = ["//lib:txhdl"],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # Arrays of ports inside a struct of ports, and field paths in an array
 # passed to a child (issue 1636):
 #   bazel run //lib/examples:ex_port_arrays
@@ -2010,6 +2083,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_cheat_lean.rs",
         "ex_lanes_lean.rs",
         "ex_loop_lean.rs",
+        "ex_phases_lean.rs",
         "ex_group.rs",
         "ex_port_arrays.rs",
         "ex_value_arrays.rs",
