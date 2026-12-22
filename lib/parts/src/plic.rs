@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The platform-level interrupt controller: `Plic<N, EDGE>`, one unit
-//! for every count of sources, with `Plic1` to `Plic8` naming the
-//! counts.
+//! The platform-level interrupt controller: `Plic<SOURCES, EDGE>`, one
+//! unit for any count of sources from 1 to 31, with `Plic1` to `Plic8`
+//! as shorthand aliases for the first eight counts.
 //!
 //! It is the RISC-V PLIC with four targets, the machine mode and the
 //! supervisor mode of each of two harts (issues 1013 and 1408), an
@@ -232,8 +232,8 @@ impl<const N: usize, const EDGE: usize> Unit for Plic<N, EDGE> {
                 & bus.w.peek().is_some();
             let _ = bus.aw.recv_if(wgo);
             let _ = bus.w.recv_if(wgo);
-            let roff = arh.addr.slice::<0, 22>();
-            let woff = awh.addr.slice::<0, 22>();
+            let roff = arh.addr.slice::<0, 26>();
+            let woff = awh.addr.slice::<0, 26>();
             let wdata = wh.data;
             let wprio = wdata.slice::<0, 3>();
             let wenable = wdata & sources;
@@ -796,6 +796,45 @@ mod tests {
             cycles(3).await;
             assert_eq!(read(h, PENDING).await, 0, "only once");
             assert!(!rig.irq());
+        });
+    }
+
+    /// Offsets in the upper 60 MiB of the 64 MiB PLIC range do not
+    /// alias the registers in the first 4 MiB (issue 2072).
+    #[test]
+    fn high_offsets_in_64_mib_range_do_not_alias() {
+        run3::<0, _>(|rig| async move {
+            let h = &rig.host;
+            let stride = 0x40_0000;
+            write(h, priority(1), 5).await;
+            write(h, ENABLE, 0x2).await;
+            rig.line(1, true);
+            cycles(3).await;
+            assert!(rig.irq(), "source 1 interrupts");
+            // Reads at +4 MiB read zero and do not claim source 1.
+            assert_eq!(read(h, stride + priority(1)).await, 0);
+            assert_eq!(read(h, stride + ENABLE).await, 0);
+            assert_eq!(read(h, stride + PENDING).await, 0);
+            assert_eq!(read(h, stride + CLAIM).await, 0);
+            cycles(2).await;
+            assert_eq!(read(h, PENDING).await, 0x2, "still pending");
+            // Writes at +4 MiB are ignored.
+            write(h, stride + priority(1), 0).await;
+            write(h, stride + ENABLE, 0).await;
+            assert_eq!(read(h, priority(1)).await, 5);
+            assert_eq!(read(h, ENABLE).await, 0x2);
+            // Claim on the real offset still returns source 1.
+            assert_eq!(read(h, CLAIM).await, 1);
+            // A write to +4 MiB claim does not complete source 1.
+            rig.line(1, false);
+            write(h, stride + CLAIM, 1).await;
+            rig.line(1, true);
+            cycles(3).await;
+            assert_eq!(read(h, PENDING).await, 0, "still in service");
+            // Completing at the real offset ends service.
+            write(h, CLAIM, 1).await;
+            cycles(3).await;
+            assert_eq!(read(h, PENDING).await, 0x2, "asks again");
         });
     }
 
