@@ -588,14 +588,19 @@ impl<'a> Net<'a> {
                     _ => format!("({a} * {b})"),
                 }
             }
-            "$shl" | "$shr" => {
+            "$shl" => {
                 let a = self.at(self.port(c, "A")?, y)?;
                 let b = self.sig(self.port(c, "B")?)?;
-                if c.kind == "$shl" {
-                    format!("({a} <<< {b})")
-                } else {
-                    format!("({a} >>> {b})")
-                }
+                format!("({a} <<< {b})")
+            }
+            // Shift at max(A_WIDTH, Y_WIDTH) before cutting to Y_WIDTH,
+            // so high bits of A shift into the low Y_WIDTH bits when
+            // A_WIDTH > Y_WIDTH.
+            "$shr" => {
+                let w = a_w(self)?.max(y);
+                let a = self.at(self.port(c, "A")?, w)?;
+                let b = self.sig(self.port(c, "B")?)?;
+                format!("(({a} >>> {b}).setWidth {y})")
             }
             "$eq" | "$ne" | "$lt" | "$le" | "$gt" | "$ge" => {
                 let w = a_w(self)?.max(b_w(self)?);

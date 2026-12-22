@@ -240,6 +240,13 @@ fn each_cell_has_the_meaning_yosys_gives_it() {
             lean(&binary(kind, y)).unwrap_or_else(|e| panic!("{kind}: {e}"));
         assert!(out.contains(text), "{kind}: {out}");
     }
+    // `$shr` with A_WIDTH (4) > Y_WIDTH (2) shifts at width 4 first,
+    // then truncates to 2, so the high bits of `a` are not lost.
+    let narrow_shr = lean(&binary("$shr", 2)).unwrap();
+    assert!(
+        narrow_shr.contains("((w0.setWidth 4) >>> w1).setWidth 2"),
+        "narrow $shr:\n{narrow_shr}"
+    );
 }
 
 #[test]
