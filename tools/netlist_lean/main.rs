@@ -73,14 +73,23 @@ struct Cell {
     conns: HashMap<String, Sig>,
 }
 
+/// The target of a module-level `connect`.
+#[derive(Clone, Debug)]
+enum Target {
+    /// A whole wire.
+    Wire(String),
+    /// A single bit of a wire.
+    Bit(String, usize),
+}
+
 /// The one module of the netlist.
 #[derive(Debug, Default)]
 struct Module {
     name: String,
     wires: Vec<Wire>,
     cells: Vec<Cell>,
-    /// `connect LHS RHS` of the module: the left is a whole wire.
-    aliases: Vec<(String, Sig)>,
+    /// `connect LHS RHS` of the module: a whole wire or a single bit.
+    aliases: Vec<(Target, Sig)>,
 }
 
 /// The tokens of a line: words, with `{` and `}` apart.
@@ -325,7 +334,10 @@ fn parse(text: &str) -> Result<Module> {
                     let lhs = parse_sig(&toks, &mut pos)?;
                     let rhs = parse_sig(&toks, &mut pos)?;
                     match lhs {
-                        Sig::Wire(w) => m.aliases.push((w, rhs)),
+                        Sig::Wire(w) => m.aliases.push((Target::Wire(w), rhs)),
+                        Sig::Slice(w, hi, lo) if hi == lo => {
+                            m.aliases.push((Target::Bit(w, lo), rhs));
+                        }
                         other => {
                             return Err(format!("a module connection to a part of a wire, which the tool does not read: {other:?}"));
                         }
@@ -359,17 +371,52 @@ fn parse(text: &str) -> Result<Module> {
     Ok(m)
 }
 
+/// Whether a cell kind is a supported flip-flop.
+fn is_ff(kind: &str) -> bool {
+    matches!(
+        kind,
+        "$dff"
+            | "$_DFF_P_"
+            | "$_SDFF_PP0_"
+            | "$_SDFF_PP1_"
+            | "$_SDFF_PN0_"
+            | "$_SDFF_PN1_"
+    )
+}
+
+/// Where one bit of a wire's value comes from.
+#[derive(Clone, Debug)]
+enum BitSource {
+    /// The `Q` output of a one-bit flip-flop, by cell index.
+    Register(usize),
+    /// The `Y` output of a one-bit gate cell, by cell index.
+    Cell(usize),
+    /// A module-level `connect` to this bit.
+    Alias(Sig),
+}
+
 /// Where a wire's value comes from.
 #[derive(Clone, Debug)]
 enum Source {
     /// An input port.
     Input,
-    /// The output of a `$dff`: the state.
-    Register,
+    /// The output of a whole-wire flip-flop (`$dff`, or a one-bit FF on
+    /// a one-bit wire), by cell index.
+    Register(usize),
     /// A port `Y` of a cell, by index.
     Cell(usize),
     /// An alias of a signal.
     Alias(Sig),
+    /// Driven bit by bit, least significant bit first.
+    Bits(Vec<Option<BitSource>>),
+}
+
+/// One node of the dependency graph: a whole wire, or one bit of a
+/// bit-driven combinational wire.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum Node {
+    Wire(String),
+    Bit(String, usize),
 }
 
 /// The Lean name of a Yosys name for a port or a register: the name
@@ -411,6 +458,9 @@ struct Net<'a> {
     bool_inputs: &'a [String],
     index: HashMap<String, usize>,
     source: HashMap<String, Source>,
+    /// Wires whose bits are all driven by flip-flops (either one
+    /// whole-wire FF or one one-bit FF per bit).
+    reg_wires: HashSet<String>,
 }
 
 impl<'a> Net<'a> {
@@ -426,7 +476,10 @@ impl<'a> Net<'a> {
             }
         }
         let mut source: HashMap<String, Source> = HashMap::new();
-        let mut set = |name: &str, s: Source| -> Result<()> {
+        let set_whole = |source: &mut HashMap<String, Source>,
+                         name: &str,
+                         s: Source|
+         -> Result<()> {
             if !index.contains_key(name) {
                 return Err(format!("{name} is not a wire of the module"));
             }
@@ -435,36 +488,108 @@ impl<'a> Net<'a> {
             }
             Ok(())
         };
+        let set_bit = |source: &mut HashMap<String, Source>,
+                       name: &str,
+                       bit: usize,
+                       s: BitSource|
+         -> Result<()> {
+            let &wi = index
+                .get(name)
+                .ok_or_else(|| format!("{name} is not a wire of the module"))?;
+            let width = m.wires[wi].width;
+            if bit >= width {
+                return Err(format!("a slice past the top of {name}"));
+            }
+            let entry = source
+                .entry(name.to_string())
+                .or_insert_with(|| Source::Bits(vec![None; width]));
+            match entry {
+                Source::Bits(bs) => {
+                    if bs[bit].is_some() {
+                        return Err(format!(
+                            "{name}[{bit}] has more than one driver"
+                        ));
+                    }
+                    bs[bit] = Some(s);
+                    Ok(())
+                }
+                _ => Err(format!("{name} has more than one driver")),
+            }
+        };
         for w in &m.wires {
             if w.input {
-                set(&w.name, Source::Input)?;
+                set_whole(&mut source, &w.name, Source::Input)?;
             }
         }
         for (ci, c) in m.cells.iter().enumerate() {
-            let out = if c.kind == "$dff" { "Q" } else { "Y" };
+            let ff = is_ff(&c.kind);
+            let out = if ff { "Q" } else { "Y" };
             let conn = c
                 .conns
                 .get(out)
                 .ok_or_else(|| format!("{} {} has no {out}", c.kind, c.name))?;
             match conn {
-                Sig::Wire(w) => set(
+                Sig::Wire(w) => set_whole(
+                    &mut source,
                     w,
-                    if c.kind == "$dff" {
-                        Source::Register
+                    if ff {
+                        Source::Register(ci)
                     } else {
                         Source::Cell(ci)
                     },
                 )?,
+                Sig::Slice(w, hi, lo) if hi == lo => set_bit(
+                    &mut source,
+                    w,
+                    *lo,
+                    if ff {
+                        BitSource::Register(ci)
+                    } else {
+                        BitSource::Cell(ci)
+                    },
+                )?,
                 _ => {
                     return Err(format!(
-                        "{} {}: its output {out} is not a whole wire, which the tool does not read",
+                        "{} {}: its output {out} is not a whole wire or single bit, which the tool does not read",
                         c.kind, c.name
                     ));
                 }
             }
         }
         for (lhs, rhs) in &m.aliases {
-            set(lhs, Source::Alias(rhs.clone()))?;
+            match lhs {
+                Target::Wire(w) => {
+                    set_whole(&mut source, w, Source::Alias(rhs.clone()))?
+                }
+                Target::Bit(w, b) => {
+                    set_bit(&mut source, w, *b, BitSource::Alias(rhs.clone()))?
+                }
+            }
+        }
+        let mut reg_wires = HashSet::new();
+        for (name, src) in &source {
+            match src {
+                Source::Register(_) => {
+                    reg_wires.insert(name.clone());
+                }
+                Source::Bits(bs) => {
+                    let any_reg = bs
+                        .iter()
+                        .any(|b| matches!(b, Some(BitSource::Register(_))));
+                    if any_reg {
+                        if !bs
+                            .iter()
+                            .all(|b| matches!(b, Some(BitSource::Register(_))))
+                        {
+                            return Err(format!(
+                                "{name} is only partly driven by flip-flops"
+                            ));
+                        }
+                        reg_wires.insert(name.clone());
+                    }
+                }
+                _ => {}
+            }
         }
         Ok(Net {
             m,
@@ -472,6 +597,7 @@ impl<'a> Net<'a> {
             bool_inputs,
             index,
             source,
+            reg_wires,
         })
     }
 
@@ -502,32 +628,103 @@ impl<'a> Net<'a> {
         })
     }
 
-    /// The wires a signal reads.
-    fn reads(s: &Sig, out: &mut Vec<String>) {
-        match s {
-            Sig::Const(_) => {}
-            Sig::Wire(w) | Sig::Slice(w, _, _) => out.push(w.clone()),
-            Sig::Cat(ps) => ps.iter().for_each(|p| Self::reads(p, out)),
-        }
+    /// Whether `w` is a combinational wire driven bit by bit.
+    fn is_comb_bits(&self, w: &str) -> bool {
+        matches!(self.source.get(w), Some(Source::Bits(_)))
+            && !self.reg_wires.contains(w)
     }
 
-    /// A signal as a Lean expression over the bindings `w<index>`.
+    /// The nodes a signal reads.
+    fn reads_nodes(&self, s: &Sig, out: &mut Vec<Node>) -> Result<()> {
+        match s {
+            Sig::Const(_) => {}
+            Sig::Wire(w) => {
+                if self.is_comb_bits(w) {
+                    let width = self.width_of(w)?;
+                    for b in 0..width {
+                        out.push(Node::Bit(w.clone(), b));
+                    }
+                } else {
+                    out.push(Node::Wire(w.clone()));
+                }
+            }
+            Sig::Slice(w, hi, lo) => {
+                let width = self.width_of(w)?;
+                if *hi >= width {
+                    return Err(format!("a slice past the top of {w}"));
+                }
+                if self.is_comb_bits(w) {
+                    for b in *lo..=*hi {
+                        out.push(Node::Bit(w.clone(), b));
+                    }
+                } else {
+                    out.push(Node::Wire(w.clone()));
+                }
+            }
+            Sig::Cat(ps) => {
+                for p in ps {
+                    self.reads_nodes(p, out)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A signal as a Lean expression over the bindings `w<index>` and
+    /// `b<index>_<bit>`.
     fn sig(&self, s: &Sig) -> Result<String> {
         Ok(match s {
             Sig::Const(b) => lean_const(b)?,
-            Sig::Wire(w) => format!("w{}", self.index[w]),
-            Sig::Slice(w, hi, lo) => format!(
-                "(w{}.extractLsb' {} {})",
-                self.index[w],
-                lo,
-                hi - lo + 1
-            ),
+            Sig::Wire(w) => {
+                let wi = self.index[w];
+                if self.is_comb_bits(w) {
+                    let width = self.m.wires[wi].width;
+                    let parts: Vec<String> = (0..width)
+                        .rev()
+                        .map(|b| format!("b{wi}_{b}"))
+                        .collect();
+                    if parts.len() == 1 {
+                        parts[0].clone()
+                    } else {
+                        format!("({})", parts.join(" ++ "))
+                    }
+                } else {
+                    format!("w{wi}")
+                }
+            }
+            Sig::Slice(w, hi, lo) => {
+                let wi = self.index[w];
+                if self.is_comb_bits(w) {
+                    let parts: Vec<String> = (*lo..=*hi)
+                        .rev()
+                        .map(|b| format!("b{wi}_{b}"))
+                        .collect();
+                    if parts.len() == 1 {
+                        parts[0].clone()
+                    } else {
+                        format!("({})", parts.join(" ++ "))
+                    }
+                } else {
+                    format!("(w{wi}.extractLsb' {} {})", lo, hi - lo + 1)
+                }
+            }
             Sig::Cat(ps) => {
                 let parts: Result<Vec<String>> =
                     ps.iter().map(|p| self.sig(p)).collect();
                 format!("({})", parts?.join(" ++ "))
             }
         })
+    }
+
+    /// A one-bit signal, checked to be one bit wide.
+    fn bit1(&self, s: &Sig) -> Result<String> {
+        if self.sig_width(s)? != 1 {
+            return Err(format!(
+                "expected a one-bit signal, got {} bits",
+                self.sig_width(s)?
+            ));
+        }
+        self.sig(s)
     }
 
     /// An operand at the width `to`, zero extended or cut.
@@ -558,6 +755,40 @@ impl<'a> Net<'a> {
 
     /// The Lean expression of the output of a combinational cell.
     fn emit_cell(&self, c: &Cell) -> Result<String> {
+        // Yosys internal one-bit gate cells carry no width parameters.
+        match c.kind.as_str() {
+            "$_BUF_" => return self.bit1(self.port(c, "A")?),
+            "$_NOT_" => {
+                return Ok(format!("(~~~ {})", self.bit1(self.port(c, "A")?)?));
+            }
+            "$_AND_" | "$_NAND_" | "$_OR_" | "$_NOR_" | "$_XOR_"
+            | "$_XNOR_" | "$_ANDNOT_" | "$_ORNOT_" => {
+                let a = self.bit1(self.port(c, "A")?)?;
+                let b = self.bit1(self.port(c, "B")?)?;
+                return Ok(match c.kind.as_str() {
+                    "$_AND_" => format!("({a} &&& {b})"),
+                    "$_NAND_" => format!("(~~~ ({a} &&& {b}))"),
+                    "$_OR_" => format!("({a} ||| {b})"),
+                    "$_NOR_" => format!("(~~~ ({a} ||| {b}))"),
+                    "$_XOR_" => format!("({a} ^^^ {b})"),
+                    "$_XNOR_" => format!("(~~~ ({a} ^^^ {b}))"),
+                    "$_ANDNOT_" => format!("({a} &&& (~~~ {b}))"),
+                    _ => format!("({a} ||| (~~~ {b}))"),
+                });
+            }
+            "$_MUX_" | "$_NMUX_" => {
+                let a = self.bit1(self.port(c, "A")?)?;
+                let b = self.bit1(self.port(c, "B")?)?;
+                let s = self.bit1(self.port(c, "S")?)?;
+                let m = format!("(if ({s} != 0#1) then {b} else {a})");
+                return Ok(if c.kind == "$_NMUX_" {
+                    format!("(~~~ {m})")
+                } else {
+                    m
+                });
+            }
+            _ => {}
+        }
         for p in ["A_SIGNED", "B_SIGNED"] {
             if c.params.get(p).copied().unwrap_or(0) != 0 {
                 return Err(format!(
@@ -648,11 +879,38 @@ impl<'a> Net<'a> {
             }
             other => {
                 return Err(format!(
-                    "the cell type {other} ({}), which the tool does not read; its table: $not $pos $neg $and $or $xor $xnor $add $sub $mul $shl $shr $eq $ne $lt $le $gt $ge $logic_not $logic_and $logic_or $reduce_and $reduce_or $reduce_bool $mux $dff",
+                    "the cell type {other} ({}), which the tool does not read; its table: $not $pos $neg $and $or $xor $xnor $add $sub $mul $shl $shr $eq $ne $lt $le $gt $ge $logic_not $logic_and $logic_or $reduce_and $reduce_or $reduce_bool $mux $dff $_BUF_ $_NOT_ $_AND_ $_NAND_ $_OR_ $_NOR_ $_XOR_ $_XNOR_ $_ANDNOT_ $_ORNOT_ $_MUX_ $_NMUX_ $_DFF_P_ $_SDFF_PP0_ $_SDFF_PP1_ $_SDFF_PN0_ $_SDFF_PN1_",
                     c.name
                 ));
             }
         })
+    }
+
+    /// The next-state Lean expression of a flip-flop cell.
+    fn ff_next(&self, c: &Cell, width: usize) -> Result<String> {
+        let d = self.port(c, "D")?;
+        if self.sig_width(d)? != width {
+            return Err(format!(
+                "{} {}: D and Q differ in width",
+                c.kind, c.name
+            ));
+        }
+        let d_expr = self.sig(d)?;
+        match c.kind.as_str() {
+            "$dff" | "$_DFF_P_" => Ok(d_expr),
+            "$_SDFF_PP0_" | "$_SDFF_PP1_" | "$_SDFF_PN0_" | "$_SDFF_PN1_" => {
+                let r = self.bit1(self.port(c, "R")?)?;
+                let active = if c.kind.contains("_PP") {
+                    format!("({r} != 0#1)")
+                } else {
+                    format!("({r} == 0#1)")
+                };
+                let rst_val =
+                    if c.kind.ends_with("1_") { "1#1" } else { "0#1" };
+                Ok(format!("(if {active} then {rst_val} else {d_expr})"))
+            }
+            _ => unreachable!(),
+        }
     }
 
     /// The Lean text of the module.
@@ -660,15 +918,18 @@ impl<'a> Net<'a> {
         let m = self.m;
         // The clock: one input, the clock of every register.
         let mut clock: Option<String> = None;
-        let mut regs: Vec<(&Cell, String)> = Vec::new();
+        let mut ff_cells: Vec<&Cell> = Vec::new();
         for c in &m.cells {
-            if c.kind != "$dff" {
+            if !is_ff(&c.kind) {
                 continue;
             }
-            if c.params.get("CLK_POLARITY").copied().unwrap_or(1) != 1 {
+            if c.kind == "$dff"
+                && c.params.get("CLK_POLARITY").copied().unwrap_or(1) != 1
+            {
                 return Err(format!("$dff {}: a falling edge", c.name));
             }
-            match self.port(c, "CLK")? {
+            let clk_port = if c.kind == "$dff" { "CLK" } else { "C" };
+            match self.port(c, clk_port)? {
                 Sig::Wire(w) => match &clock {
                     None => clock = Some(w.clone()),
                     Some(k) if k == w => {}
@@ -676,16 +937,12 @@ impl<'a> Net<'a> {
                 },
                 _ => {
                     return Err(format!(
-                        "$dff {}: a clock that is not a whole wire",
-                        c.name
+                        "{} {}: a clock that is not a whole wire",
+                        c.kind, c.name
                     ))
                 }
             }
-            let q = match self.port(c, "Q")? {
-                Sig::Wire(w) => w.clone(),
-                _ => unreachable!(),
-            };
-            regs.push((c, q));
+            ff_cells.push(c);
         }
         let clock =
             clock.ok_or("no register: a unit with no state is not checked")?;
@@ -706,45 +963,82 @@ impl<'a> Net<'a> {
             }
         }
 
-        // The wires to compute, in an order that reads only what is
-        // computed: depth first from the registers' inputs and the
-        // outputs.
-        let mut order: Vec<String> = Vec::new();
-        let mut state: HashMap<String, u8> = HashMap::new(); // 1 in progress, 2 done
-        let mut roots: Vec<String> =
-            outputs.iter().map(|w| w.name.clone()).collect();
-        for (c, _) in &regs {
-            Self::reads(self.port(c, "D")?, &mut roots);
+        // The wires (and bits of bit-driven combinational wires) to
+        // compute, in an order that reads only what is computed: depth
+        // first from the registers' inputs and the outputs.
+        let mut order: Vec<Node> = Vec::new();
+        let mut state: HashMap<Node, u8> = HashMap::new(); // 1 in progress, 2 done
+        let mut roots: Vec<Node> = Vec::new();
+        for w in &outputs {
+            self.reads_nodes(&Sig::Wire(w.name.clone()), &mut roots)?;
         }
-        let mut stack: Vec<(String, bool)> =
+        for c in &ff_cells {
+            self.reads_nodes(self.port(c, "D")?, &mut roots)?;
+            if c.kind.starts_with("$_SDFF_") {
+                self.reads_nodes(self.port(c, "R")?, &mut roots)?;
+            }
+        }
+        let mut stack: Vec<(Node, bool)> =
             roots.iter().rev().map(|r| (r.clone(), false)).collect();
-        while let Some((w, expanded)) = stack.pop() {
+        while let Some((node, expanded)) = stack.pop() {
             if expanded {
-                state.insert(w.clone(), 2);
-                order.push(w);
+                state.insert(node.clone(), 2);
+                order.push(node);
                 continue;
             }
-            match state.get(&w) {
+            match state.get(&node) {
                 Some(2) => continue,
                 Some(1) => {
-                    return Err(format!("a combinational loop through {w}"))
+                    let label = match &node {
+                        Node::Wire(w) => w.clone(),
+                        Node::Bit(w, b) => format!("{w}[{b}]"),
+                    };
+                    return Err(format!(
+                        "a combinational loop through {label}"
+                    ));
                 }
                 _ => {}
             }
-            state.insert(w.clone(), 1);
-            stack.push((w.clone(), true));
+            state.insert(node.clone(), 1);
+            stack.push((node.clone(), true));
             let mut deps = Vec::new();
-            match self
-                .source
-                .get(&w)
-                .ok_or_else(|| format!("{w} is read and has no driver"))?
-            {
-                Source::Input | Source::Register => {}
-                Source::Alias(s) => Self::reads(s, &mut deps),
-                Source::Cell(ci) => {
-                    for (p, s) in &m.cells[*ci].conns {
-                        if p != "Y" {
-                            Self::reads(s, &mut deps);
+            match &node {
+                Node::Wire(w) => {
+                    match self.source.get(w).ok_or_else(|| {
+                        format!("{w} is read and has no driver")
+                    })? {
+                        Source::Input | Source::Register(_) => {}
+                        Source::Bits(_) if self.reg_wires.contains(w) => {}
+                        Source::Alias(s) => self.reads_nodes(s, &mut deps)?,
+                        Source::Cell(ci) => {
+                            for (p, s) in &m.cells[*ci].conns {
+                                if p != "Y" {
+                                    self.reads_nodes(s, &mut deps)?;
+                                }
+                            }
+                        }
+                        Source::Bits(_) => unreachable!(),
+                    }
+                }
+                Node::Bit(w, b) => {
+                    let bsrc = match self.source.get(w) {
+                        Some(Source::Bits(bs)) => bs[*b].as_ref(),
+                        _ => None,
+                    }
+                    .ok_or_else(|| {
+                        format!("{w}[{b}] is read and has no driver")
+                    })?;
+                    match bsrc {
+                        BitSource::Register(_) => {}
+                        BitSource::Alias(s) => {
+                            self.reads_nodes(s, &mut deps)?;
+                        }
+                        BitSource::Cell(ci) => {
+                            for (p, s) in &m.cells[*ci].conns {
+                                if p != "Y" {
+                                    self.reads_nodes(s, &mut deps)?;
+                                }
+                            }
                         }
                     }
                 }
@@ -755,68 +1049,108 @@ impl<'a> Net<'a> {
                 }
             }
         }
-        // The registers' outputs are bound at the start, whether read or
-        // not: they are the model's state.
-        let mut seen: HashSet<String> = HashSet::new();
+        let mut seen: HashSet<Node> = HashSet::new();
         let mut out = String::new();
         let u = format!("«{}»", self.unit);
         writeln!(out, "-- Generated by netlist_lean from the netlist of the Verilog of the unit `{}`.", m.name).unwrap();
         writeln!(out, "namespace {u}.Net\n").unwrap();
         writeln!(out, "/-- One rising edge of the netlist: the state after it, and the outputs before it. -/").unwrap();
         writeln!(out, "def edge (s : {u}.State) (i : {u}.Inputs) : {u}.State × {u}.Outputs :=").unwrap();
-        for w in order {
-            if !seen.insert(w.clone()) {
+        for node in order {
+            if !seen.insert(node.clone()) {
                 continue;
             }
-            let wi = self.index[&w];
-            let width = m.wires[wi].width;
-            let e = match &self.source[&w] {
-                Source::Input => {
-                    let n = lean_name(&w)?;
-                    if self
-                        .bool_inputs
-                        .iter()
-                        .any(|b| b == w.trim_start_matches('\\'))
-                    {
-                        format!("BitVec.ofBool i.{n}")
-                    } else {
-                        format!("i.{n}")
-                    }
+            match node {
+                Node::Wire(w) => {
+                    let wi = self.index[&w];
+                    let width = m.wires[wi].width;
+                    let e = match &self.source[&w] {
+                        Source::Input => {
+                            let n = lean_name(&w)?;
+                            if self
+                                .bool_inputs
+                                .iter()
+                                .any(|b| b == w.trim_start_matches('\\'))
+                            {
+                                format!("BitVec.ofBool i.{n}")
+                            } else {
+                                format!("i.{n}")
+                            }
+                        }
+                        Source::Register(_) => {
+                            format!("s.{}", lean_name(&w)?)
+                        }
+                        Source::Bits(_) if self.reg_wires.contains(&w) => {
+                            format!("s.{}", lean_name(&w)?)
+                        }
+                        Source::Alias(s) => {
+                            if self.sig_width(s)? != width {
+                                return Err(format!(
+                                    "{w} is connected to a signal of another width"
+                                ));
+                            }
+                            self.sig(s)?
+                        }
+                        Source::Cell(ci) => self.emit_cell(&m.cells[*ci])?,
+                        Source::Bits(_) => unreachable!(),
+                    };
+                    writeln!(
+                        out,
+                        "  let w{wi} : BitVec {width} := {e}  -- {w}"
+                    )
+                    .unwrap();
                 }
-                Source::Register => format!("s.{}", lean_name(&w)?),
-                Source::Alias(s) => {
-                    if self.sig_width(s)? != width {
-                        return Err(format!(
-                            "{w} is connected to a signal of another width"
-                        ));
-                    }
-                    self.sig(s)?
+                Node::Bit(w, b) => {
+                    let wi = self.index[&w];
+                    let bsrc = match &self.source[&w] {
+                        Source::Bits(bs) => bs[b].as_ref().unwrap(),
+                        _ => unreachable!(),
+                    };
+                    let e = match bsrc {
+                        BitSource::Alias(s) => self.bit1(s)?,
+                        BitSource::Cell(ci) => self.emit_cell(&m.cells[*ci])?,
+                        BitSource::Register(_) => unreachable!(),
+                    };
+                    writeln!(
+                        out,
+                        "  let b{wi}_{b} : BitVec 1 := {e}  -- {w}[{b}]"
+                    )
+                    .unwrap();
                 }
-                Source::Cell(ci) => self.emit_cell(&m.cells[*ci])?,
-            };
-            writeln!(out, "  let w{wi} : BitVec {width} := {e}  -- {w}")
-                .unwrap();
-        }
-        // A register that nothing reads is still a field of the state:
-        // its next value is bound by the D input below.
-        let mut st = Vec::new();
-        for (c, q) in &regs {
-            let d = self.port(c, "D")?;
-            let qi = self.index[q];
-            if self.sig_width(d)? != m.wires[qi].width {
-                return Err(format!(
-                    "$dff {}: D and Q differ in width",
-                    c.name
-                ));
             }
-            st.push(format!("{} := {}", lean_name(q)?, self.sig(d)?));
+        }
+        // State fields, in wire declaration order for deterministic output.
+        let mut st = Vec::new();
+        for w in &m.wires {
+            if !self.reg_wires.contains(&w.name) {
+                continue;
+            }
+            let next_expr = match &self.source[&w.name] {
+                Source::Register(ci) => self.ff_next(&m.cells[*ci], w.width)?,
+                Source::Bits(bs) => {
+                    let mut parts = Vec::with_capacity(bs.len());
+                    for b in bs.iter().rev() {
+                        let Some(BitSource::Register(ci)) = b else {
+                            unreachable!()
+                        };
+                        parts.push(self.ff_next(&m.cells[*ci], 1)?);
+                    }
+                    if parts.len() == 1 {
+                        parts[0].clone()
+                    } else {
+                        format!("({})", parts.join(" ++ "))
+                    }
+                }
+                _ => unreachable!(),
+            };
+            st.push(format!("{} := {next_expr}", lean_name(&w.name)?));
         }
         let mut os = Vec::new();
         for w in &outputs {
             os.push(format!(
-                "{} := w{}",
+                "{} := {}",
                 lean_name(&w.name)?,
-                self.index[&w.name]
+                self.sig(&Sig::Wire(w.name.clone()))?
             ));
         }
         writeln!(
