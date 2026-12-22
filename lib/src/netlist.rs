@@ -4567,8 +4567,17 @@ fn vexpr(e: &Expr, l: &Lowered) -> String {
         Expr::Name(n) => n.clone(),
         Expr::Num(k) => k.to_string(),
         Expr::Bits(w, b) => format!("{w}'b{b}"),
+        // A number beside a value of known width is sized to it before
+        // `$signed`: unsized, Verilog reads it as a 32-bit positive
+        // integer, so a constant with its top bit set compares wrong
+        // (issue 2084).
         Expr::Bin("<s", a, b) => {
-            format!("($signed({}) < $signed({}))", vexpr(a, l), vexpr(b, l))
+            let w = l.ewidth(a).max(l.ewidth(b));
+            let side = |x: &Expr| match x {
+                Expr::Num(k) if w > 0 => vnum(*k, w),
+                x => vexpr(x, l),
+            };
+            format!("($signed({}) < $signed({}))", side(a), side(b))
         }
         // Self-determined inside $unsigned, since Verilog decides
         // signedness by the whole expression, and an unsigned operand
@@ -4656,8 +4665,12 @@ fn hbool(e: &Expr, l: &Lowered) -> String {
             "&" | "|" | "^" | "<<" | ">>" | ">>>" | "+" | "-" | "*" | "%",
             ..,
         ) => format!("({} = {})", hval(e, 1, l), hbit("1")),
+        // Size a number to the other operand's width before `signed`:
+        // `signed(3)` asks to convert a `universal_integer`, which VHDL
+        // refuses (issue 2084).
         Expr::Bin("<s", a, b) => {
-            format!("(signed({}) < signed({}))", hval(a, 0, l), hval(b, 0, l))
+            let w = l.ewidth(a).max(l.ewidth(b));
+            format!("(signed({}) < signed({}))", hval(a, w, l), hval(b, w, l))
         }
         Expr::Bin(op, a, b) => {
             let vop = match *op {
@@ -5800,6 +5813,39 @@ mod tests {
             Expr::Num(1)
         ));
         assert!(matches!(Expr::name("x").typed(true), Expr::Name(_)));
+    }
+
+    /// A signed compare against a number sizes the number to the other
+    /// operand's width in both languages (issue 2084).
+    #[test]
+    fn a_signed_compare_sizes_a_number() {
+        let net = three_regs();
+        let bin = |a, b| Expr::Bin("<s", Box::new(a), Box::new(b));
+        // `count` is 8 bits wide in `three_regs()`.
+        let lt3 = bin(Expr::name("count"), Expr::Num(3));
+        assert_eq!(
+            hbool(&lt3, &net),
+            "(signed(count) < signed(to_unsigned(3, 8)))"
+        );
+        assert_eq!(vexpr(&lt3, &net), "($signed(count) < $signed(8'h3))");
+        // A constant with its top bit set: 8-bit -16, not 32-bit +240.
+        let ltf0 = bin(Expr::name("count"), Expr::Num(0xF0));
+        assert_eq!(
+            hbool(&ltf0, &net),
+            "(signed(count) < signed(to_unsigned(240, 8)))"
+        );
+        assert_eq!(vexpr(&ltf0, &net), "($signed(count) < $signed(8'hf0))");
+        // Number on the left side too.
+        let f0lt = bin(Expr::Num(0xF0), Expr::name("count"));
+        assert_eq!(
+            hbool(&f0lt, &net),
+            "(signed(to_unsigned(240, 8)) < signed(count))"
+        );
+        assert_eq!(vexpr(&f0lt, &net), "($signed(8'hf0) < $signed(count))");
+        // Two signals stay unchanged.
+        let both = bin(Expr::name("count"), Expr::name("wide"));
+        assert_eq!(hbool(&both, &net), "(signed(count) < signed(wide))");
+        assert_eq!(vexpr(&both, &net), "($signed(count) < $signed(wide))");
     }
 
     /// A constant number as a condition is a truth value in VHDL, as a
