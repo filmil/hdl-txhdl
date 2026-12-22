@@ -1424,6 +1424,7 @@ lean_check(
 _REPLAY_BIN = {
     "ex_cheat": "ex_cheat_lean",
     "ex_lanes": "ex_lanes_lean",
+    "ex_loop": "ex_loop_lean",
 }
 
 _MORE_REPLAYS = [
@@ -1482,7 +1483,35 @@ _MORE_REPLAYS = [
         "/^def replayExpected/,/^]/s/«sum» := 0x1\\(0\\{31\\}7\\)#256/«sum» := 0x3\\1#256/",
         "proved that the proposition && runStates init replayInputs = replayExpected",
     ),
+    (
+        "ex_loop",
+        "/^def replayExpected/,/^]/s/«out_data» := [0-9]*#8, «out_valid» := 1#1/«out_data» := 255#8, «out_valid» := 1#1/",
+        "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected",
+    ),
 ]
+
+# Merge<5> of ex_loop, replayed via `ex_loop_lean --5` (issue 2112).
+genrule(
+    name = "ex_loop5_replay",
+    outs = ["ex_loop5_replay.lean"],
+    cmd = "$(execpath :ex_loop_lean) --5 > $@",
+    tools = [":ex_loop_lean"],
+)
+
+genrule(
+    name = "ex_loop5_replay_wrong",
+    srcs = [":ex_loop5_replay"],
+    outs = ["ex_loop5_replay_wrong.lean"],
+    cmd = "sed \"/^def replayExpected/,/^]/s/«out_data» := [0-9]*#8, «out_valid» := 1#1/«out_data» := 255#8, «out_valid» := 1#1/\" $< > $@ && ! cmp -s $< $@",
+)
+
+lean_check(
+    name = "ex_loop5_replay_test",
+    srcs = [":ex_loop5_replay"],
+    rejects = {
+        ":ex_loop5_replay_wrong": "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected",
+    },
+)
 
 [genrule(
     name = ex + "_replay",
@@ -1893,6 +1922,20 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# Merge<3> and Merge<5> of ex_loop with runs replayed in their Lean
+# models (issue 2112): ex_loop.rs read in unchanged as a module.
+rust_binary(
+    name = "ex_loop_lean",
+    srcs = [
+        "ex_loop.rs",
+        "ex_loop_lean.rs",
+    ],
+    crate_root = "ex_loop_lean.rs",
+    edition = "2021",
+    deps = ["//lib:txhdl"],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # Arrays of ports inside a struct of ports, and field paths in an array
 # passed to a child (issue 1636):
 #   bazel run //lib/examples:ex_port_arrays
@@ -1966,6 +2009,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_cheat.rs",
         "ex_cheat_lean.rs",
         "ex_lanes_lean.rs",
+        "ex_loop_lean.rs",
         "ex_group.rs",
         "ex_port_arrays.rs",
         "ex_value_arrays.rs",
