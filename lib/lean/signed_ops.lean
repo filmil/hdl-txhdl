@@ -15,6 +15,7 @@ deriving Repr, DecidableEq
 
 structure Outputs where
   «lt» : BitVec 1
+  «ltw» : BitVec 8
   «sh» : BitVec 8
 deriving Repr, DecidableEq
 
@@ -38,12 +39,13 @@ def step (s' : State) (i' : Inputs) : Result := Id.run do
   let «b» := i'.«b»
   let «s» := i'.«s»
   let mut n' := s'
-  let mut o' : Outputs := { «lt» := 0#1, «sh» := 0#8 }
+  let mut o' : Outputs := { «lt» := 0#1, «ltw» := 0#8, «sh» := 0#8 }
   let mut asserts' := true
   let mut assumes' := true
   let mut covers' : List String := []
   n' := { n' with «r» := «a» }
   o' := { o' with «lt» := (BitVec.ofBool (BitVec.slt «a» «c»)) }
+  o' := { o' with «ltw» := ((BitVec.ofBool (BitVec.slt «a» «c»)).setWidth 8) }
   o' := { o' with «sh» := («b».sshiftRight «s».toNat) }
   if i'.«rst» then
     n' := «SignedOps».init
