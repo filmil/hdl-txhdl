@@ -12,7 +12,7 @@ ex_buffer	buffer8	admitted	replayed; the head's full flag set by & for |
 ex_case	sequencer	admitted	replayed; next state swapped from Load to Run
 ex_cast	ring	admitted	model elaborated; not replayed: minutes and 15 GB (#2112)
 ex_cheat	counter	admitted	replayed; a reset that keeps the count
-ex_fn	gray	an expression form outside the table	>> as an operand of a bitwise operator
+ex_fn	gray	an expression form outside the table	the name n as an operand of a nested bitwise operator, which takes one bit
 ex_formal	digit	admitted	replayed; three planted copies, and the proofs
 ex_frame	framer	an expression form outside the table	a bit as a choice's branch
 ex_helpers	coder	an expression form outside the table	a slice where a name is required, in the wire q
@@ -24,7 +24,7 @@ ex_lanes	lanes	child units	children
 ex_lanes	lanes_lanes_0	admitted	replayed as one lane alone; a sender's data changed where it offers
 ex_lanes	lanes_lanes_1	admitted	replayed as one lane alone; a sender's data changed where it offers
 ex_lanes	lanes_lanes_2	admitted	replayed as one lane alone; a sender's data changed where it offers
-ex_litfn	crc7	an expression form outside the table	<< as an operand of a bitwise operator, in the wire first
+ex_litfn	crc7	an expression form outside the table	<< as an operand of a nested bitwise operator, which takes one bit, in the wire first
 ex_loop	merge5	admitted	replayed between sources and a sink; output data changed where it offers
 ex_loop	merge	admitted	replayed between sources and a sink; output data changed where it offers
 ex_map	decode	a field neither a register nor a memory	a field map_rw that is neither a register nor a memory
