@@ -39,7 +39,11 @@ done
 }
 tree=${found%"$marker"}/tree
 export LD_LIBRARY_PATH=$tree/usr/lib/x86_64-linux-gnu:$tree/lib/x86_64-linux-gnu
-work=${TEST_TMPDIR:-$(mktemp -d)}/rtlil_$$
+# A directory of its own, removed on the way out: the genrule has no
+# TEST_TMPDIR, and a leaked one is a directory per build.
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+work=${TEST_TMPDIR:-$scratch}/rtlil_$$
 mkdir -p "$work"
 export HOME=$work
 cp "$verilog" "$work/$top.v"
@@ -53,4 +57,7 @@ fi
   cat yosys.log >&2
   exit 1
 }
-cp "$top.il" "$root/$out"
+case $out in
+  /*) cp "$top.il" "$out" ;;
+  *) cp "$top.il" "$root/$out" ;;
+esac

@@ -29,7 +29,7 @@
 //!
 //! `UNIT` is the Lean namespace of the model, as the model prints it
 //! (`Digit`); the output goes to the standard output.
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 
 /// What the tool refuses, and why.
@@ -62,6 +62,8 @@ struct Wire {
     width: usize,
     input: bool,
     output: bool,
+    /// The `attribute \init` of the wire: its value before the first edge.
+    init: Option<Vec<Bit>>,
 }
 
 /// A cell: its type, its parameters and its connections.
@@ -69,8 +71,10 @@ struct Wire {
 struct Cell {
     kind: String,
     name: String,
-    params: HashMap<String, i64>,
-    conns: HashMap<String, Sig>,
+    // Ordered maps: the order of the connections decides the order of the
+    // Lean text, which must be the same bytes on every run.
+    params: BTreeMap<String, i64>,
+    conns: BTreeMap<String, Sig>,
 }
 
 /// The target of a module-level `connect`.
@@ -218,6 +222,8 @@ fn parse(text: &str) -> Result<Module> {
     let mut module: Option<Module> = None;
     let mut done = false;
     let mut cell: Option<Cell> = None;
+    // The `init` attribute that waits for the wire it belongs to.
+    let mut pending_init: Option<Vec<Bit>> = None;
     for raw in text.lines() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -225,7 +231,16 @@ fn parse(text: &str) -> Result<Module> {
         }
         let toks = tokens(line);
         match toks[0].as_str() {
-            "attribute" | "autoidx" => {}
+            "attribute" => {
+                if toks.get(1).map(|t| t.as_str()) == Some("\\init") {
+                    let v = toks.get(2).ok_or("an init without a value")?;
+                    pending_init = Some(
+                        const_bits(v)
+                            .map_err(|e| format!("an initial value: {e}"))?,
+                    );
+                }
+            }
+            "autoidx" => {}
             "module" => {
                 if done || module.is_some() {
                     return Err(
@@ -274,24 +289,35 @@ fn parse(text: &str) -> Result<Module> {
                 if width == 0 {
                     return Err(format!("a wire of width 0: {name}"));
                 }
+                let init = pending_init.take();
+                if let Some(b) = &init {
+                    if b.len() != width {
+                        return Err(format!(
+                            "{name}: an initial value of {} bits for a wire of {width}",
+                            b.len()
+                        ));
+                    }
+                }
                 m.wires.push(Wire {
                     name,
                     width,
                     input,
                     output,
+                    init,
                 });
             }
             "cell" => {
                 if cell.is_some() {
                     return Err("a cell inside a cell".into());
                 }
+                pending_init = None;
                 let kind = toks.get(1).ok_or("a cell without a type")?.clone();
                 let name = toks.get(2).ok_or("a cell without a name")?.clone();
                 cell = Some(Cell {
                     kind,
                     name,
-                    params: HashMap::new(),
-                    conns: HashMap::new(),
+                    params: BTreeMap::new(),
+                    conns: BTreeMap::new(),
                 });
             }
             "parameter" => {
@@ -523,6 +549,16 @@ impl<'a> Net<'a> {
         }
         for (ci, c) in m.cells.iter().enumerate() {
             let ff = is_ff(&c.kind);
+            if !ff
+                && ["dff", "latch", "mem", "sr", "fsm"]
+                    .iter()
+                    .any(|k| c.kind.contains(k))
+            {
+                return Err(format!(
+                    "the cell type {} ({}) holds state, and the tool reads only the plain flip-flops of its table",
+                    c.kind, c.name
+                ));
+            }
             let out = if ff { "Q" } else { "Y" };
             let conn = c
                 .conns
@@ -916,6 +952,13 @@ impl<'a> Net<'a> {
     /// The Lean text of the module.
     fn lean(&self) -> Result<String> {
         let m = self.m;
+        // Every cell is read, whether anything reads its output or not: a
+        // cell outside the table is refused wherever it is.
+        for c in &m.cells {
+            if !is_ff(&c.kind) {
+                self.emit_cell(c)?;
+            }
+        }
         // The clock: one input, the clock of every register.
         let mut clock: Option<String> = None;
         let mut ff_cells: Vec<&Cell> = Vec::new();
@@ -946,6 +989,58 @@ impl<'a> Net<'a> {
         }
         let clock =
             clock.ok_or("no register: a unit with no state is not checked")?;
+        // The clock is the unit's `clk` port, unmodified, straight into the
+        // registers: a gated, divided or inverted clock is another circuit.
+        let clock_port = self
+            .index
+            .get(&clock)
+            .map(|&i| &m.wires[i])
+            .filter(|w| w.input && w.width == 1);
+        if clock != "\\clk" || clock_port.is_none() {
+            return Err(format!(
+                "the clock of the registers is {clock}, and the tool reads only the one-bit input port clk, unmodified"
+            ));
+        }
+        fn wires_of(s: &Sig, out: &mut Vec<String>) {
+            match s {
+                Sig::Const(_) => {}
+                Sig::Wire(w) | Sig::Slice(w, _, _) => out.push(w.clone()),
+                Sig::Cat(ps) => ps.iter().for_each(|p| wires_of(p, out)),
+            }
+        }
+        let reads_clock = |s: &Sig| {
+            let mut v = Vec::new();
+            wires_of(s, &mut v);
+            v.contains(&clock)
+        };
+        for c in &m.cells {
+            let clk_port = match c.kind.as_str() {
+                "$dff" => Some("CLK"),
+                k if is_ff(k) => Some("C"),
+                _ => None,
+            };
+            for (p, s) in &c.conns {
+                if Some(p.as_str()) == clk_port {
+                    continue;
+                }
+                if reads_clock(s) {
+                    return Err(format!(
+                        "{} {} reads the clock {clock} at its port {p}, which only the registers' clock port may",
+                        c.kind, c.name
+                    ));
+                }
+            }
+        }
+        for (lhs, rhs) in &m.aliases {
+            if reads_clock(rhs) {
+                let l = match lhs {
+                    Target::Wire(w) | Target::Bit(w, _) => w,
+                };
+                return Err(format!(
+                    "{l} is connected to the clock {clock}, which only the registers' clock port may read"
+                ));
+            }
+        }
         let inputs: Vec<&Wire> = m
             .wires
             .iter()
@@ -1160,6 +1255,41 @@ impl<'a> Net<'a> {
             os.join(", ")
         )
         .unwrap();
+        // The registers before the first edge, from the `init` attributes
+        // of their wires: all of them or none.
+        let mut inits = Vec::new();
+        let mut missing = Vec::new();
+        for w in &m.wires {
+            if !self.reg_wires.contains(&w.name) {
+                continue;
+            }
+            match &w.init {
+                Some(b) => inits.push(format!(
+                    "{} := {}",
+                    lean_name(&w.name)?,
+                    lean_const(b)?
+                )),
+                None => missing.push(w.name.clone()),
+            }
+        }
+        if !inits.is_empty() {
+            if !missing.is_empty() {
+                return Err(format!(
+                    "the registers {missing:?} have no initial value and the others have"
+                ));
+            }
+            writeln!(
+                out,
+                "/-- The registers before the first edge, as the Verilog gives them. -/"
+            )
+            .unwrap();
+            writeln!(
+                out,
+                "def init : {u}.State := {{ {} }}\n",
+                inits.join(", ")
+            )
+            .unwrap();
+        }
         writeln!(out, "end {u}.Net").unwrap();
         Ok(out)
     }
