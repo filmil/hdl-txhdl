@@ -1,9 +1,9 @@
 % SPDX-License-Identifier: Apache-2.0
-% covers: Router
+% covers: Router, RouterReq, RouterRsp
 \datasheet{Router}{The AXI4 router: one host and N peripherals, decoded by an address map.}
 
 \dsfacts{\code{lib/parts/src/bus/router.rs}}%
-{\code{txhdl\_parts::bus::router::Router}}%
+{\code{txhdl\_parts::bus::router::Router}, and the two halves \code{RouterReq} and \code{RouterRsp}}%
 {\code{//docs:axi}, \code{//docs:vreteno}, \code{//docs:noc}}
 
 \subsection*{Function}
@@ -27,6 +27,36 @@ read the same way (issue 593). A burst whose address is in no range is
 answered \code{DecErr} by the router itself. The router was a family of
 units, \code{Router2} to \code{Router8}, written by \code{router!},
 until \#648.
+
+The router is also provided as two halves, \code{RouterReq} and
+\code{RouterRsp}, for designs whose answers cross the router over
+unregistered channels as its requests do (issue 2077).
+An unregistered channel's sender runs before its receiver in a step,
+so one unit cannot run both before the peripherals and after them.
+Such a design joins \code{RouterReq} before the peripherals and
+\code{RouterRsp} after them, connected by two internal channels
+\code{eb} and \code{er} for the decode-error answers that
+\code{RouterReq} generates for holes.
+\code{RouterReq} takes the same parameters as \code{Router}, decodes
+addresses, forwards write beats, and sends \code{DecErr} beats onto
+\code{eb} and \code{er}.
+\code{RouterRsp} takes \code{PORTS}, \code{DATA}, and \code{ID},
+merges peripheral answers with \code{eb} and \code{er} (giving the
+request half's answers priority), and keeps \code{rbusy},
+\code{rsel}, and \code{resel} so each read burst stays whole.
+
+Joined with \code{eb} and \code{er} unregistered, the two halves
+answer bursts to peripherals in the same cycles as \code{Router}, and
+bursts to holes as well while nothing holds answers up.
+They differ in one case: \code{Router} takes no second address phase
+to a hole while it still owes the first one's answer, whereas
+\code{RouterReq} owes an answer only until it enters \code{eb} or
+\code{er}, which hold two beats each.
+While \code{RouterRsp} is in a peripheral's read burst or the host is
+not taking answers, \code{RouterReq} can accept the next address
+phase to a hole sooner than \code{Router} would, and its answer can
+follow the first without the gap \code{Router} leaves.
+Answers still reach the host whole and in order.
 
 \subsection*{Parameters}
 
@@ -148,6 +178,28 @@ and \code{//docs:vreteno\_vsim\_router\_test}.
 a \code{Router<4, Map<NocMap>, ..>} behind a node of the network, with a
 memory in each range. Two hosts write and read every peripheral and
 read a hole.
+\item Eight tests in \code{bus::router} inside
+\code{//lib/parts:parts\_test} check \code{RouterReq} and
+\code{RouterRsp}:
+\begin{itemize}
+\item \code{the\_halves\_joined\_answer\_as\_the\_router\_does};
+\item \code{the\_halves\_do\_not\_interleave\_write\_beats};
+\item \code{the\_answer\_half\_keeps\_a\_read\_burst\_whole};
+\item \code{the\_answer\_half\_keeps\_the\_request\_halfs\_burst\_whole};
+\item \code{the\_answer\_half\_orders\_the\_write\_responses};
+\item \code{the\_request\_half\_answers\_two\_holes\_in\_order};
+\item \code{a\_peripherals\_write\_passes\_while\_a\_holes\_answer\_is\_owed};
+\item \code{a\_read\_crosses\_the\_halves\_unregistered\_both\_ways}.
+\end{itemize}
+\item \code{ex\_axi\_halves} joins
+\code{RouterReq<1, Map<OneMap>, 16, 32, 4, 3>} and
+\code{RouterRsp<1, 32, 3>} with the arbiter and tracker halves over
+unregistered channels; the build simulates that netlist under nvc and
+Verilator:
+\begin{itemize}
+\item \code{//docs:axi\_halves\_sim\_axi\_halves\_path\_u\_axi\_halves\_path\_u\_tb\_test};
+\item \code{//docs:axi\_halves\_vsim\_axi\_halves\_path\_u\_test}.
+\end{itemize}
 \end{itemize}
 
 \subsection*{Used by}
@@ -156,8 +208,10 @@ read a hole.
 pair tests; \code{Router<4, Map<RunMap>, ..>}, with the boot memory, in
 \code{cpu/vreteno/src/run.rs}; \code{Router<8, Map<BoardMap>, ..>} on the
 board; \code{Router<4, Map<NocMap>, ..>} in the network's test;
-\code{Router<3, Map<ThreeMap>, ..>} in \code{ex\_axi\_router}; and
-\code{Router<2, Map<TwoMap>, ..>} in the router's own tests.
+\code{Router<3, Map<ThreeMap>, ..>} in \code{ex\_axi\_router};
+\code{Router<2, Map<TwoMap>, ..>} in the router's own tests; and
+\code{RouterReq<1, Map<OneMap>, 16, 32, 4, 3>} with
+\code{RouterRsp<1, 32, 3>} in \code{ex\_axi\_halves}.
 
 \subsection*{Limits}
 

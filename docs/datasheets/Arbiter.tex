@@ -1,9 +1,9 @@
 % SPDX-License-Identifier: Apache-2.0
-% covers: Arbiter, Arbiter2, Arbiter3, Arbiter4, Arbiter5, Arbiter6, Arbiter7, Arbiter8
+% covers: Arbiter, Arbiter2, Arbiter3, Arbiter4, Arbiter5, Arbiter6, Arbiter7, Arbiter8, ArbiterReq, ArbiterRsp
 \datasheet{Arbiter}{The AXI4 arbiter: up to eight hosts merged onto one peripheral link, answered by identifier.}
 
 \dsfacts{\code{lib/parts/src/bus/arbiter.rs}}%
-{\code{txhdl\_parts::bus::arbiter::Arbiter<HOSTS, ..>}, and \code{Arbiter2} to \code{Arbiter8}, which name the counts}%
+{\code{txhdl\_parts::bus::arbiter::Arbiter<HOSTS, ..>}, \code{Arbiter2} to \code{Arbiter8}, and the two halves \code{ArbiterReq} and \code{ArbiterRsp}}%
 {\code{//docs:axi}}
 
 \subsection*{Function}
@@ -36,6 +36,23 @@ the hosts' channels are arrays of ports, and the grants are loops
 over them that the lowering unrolls for each \code{HOSTS} (issue 500).
 \code{Arbiter2} to \code{Arbiter8} are type aliases that name the
 counts.
+
+The arbiter is also provided as two halves, \code{ArbiterReq} and
+\code{ArbiterRsp}, which share no state (issue 2077).
+A design whose answers cross the arbiter over unregistered channels
+as its requests do cannot join one whole unit both before the units
+its requests go to and after the units its answers come from, because
+an unregistered channel's sender runs before its receiver in a step.
+Such a design joins \code{ArbiterReq} before those units and
+\code{ArbiterRsp} after them.
+\code{ArbiterReq} merges the address phases and write beats, tags
+each address phase with its host's port number, and holds all of the
+arbiter's state: turns, write-channel lock, and exclusive hold.
+It takes the same parameters as \code{Arbiter}.
+\code{ArbiterRsp} routes each \code{B} and \code{R} beat to the host
+named by the top bits of its identifier, stripping the tag.
+It holds no state and takes \code{HOSTS}, \code{DATA}, \code{ID},
+and \code{PER\_ID}.
 
 \subsection*{Parameters}
 
@@ -143,6 +160,18 @@ host's write finish only after more than 120 cycles.
 run, and the build simulates the netlist against it under nvc and
 Verilator: \code{//docs:axi\_arbiter\_sim\_axi\_arbiter\_tb\_test} and
 \code{//docs:axi\_arbiter\_vsim\_test}.
+\item \code{the\_halves\_keep\_the\_arbiters\_rules} in
+\code{//lib/parts:parts\_test} checks \code{ArbiterReq} and
+\code{ArbiterRsp} against the same rules as \code{Arbiter}.
+\code{//lib/examples:ex\_axi\_halves} joins
+\code{ArbiterReq<2, 16, 32, 4, 2, 3, 0>} and
+\code{ArbiterRsp<2, 32, 2, 3>} with the router and tracker halves
+over unregistered channels, and the build simulates that netlist
+under nvc and Verilator:
+\begin{itemize}
+\item \code{//docs:axi\_halves\_sim\_axi\_halves\_path\_u\_axi\_halves\_path\_u\_tb\_test};
+\item \code{//docs:axi\_halves\_vsim\_axi\_halves\_path\_u\_test}.
+\end{itemize}
 \end{itemize}
 
 \subsection*{Used by}
@@ -166,7 +195,9 @@ are each an \code{Arbiter2<32, 32, 4, 1, 2, 0>}, giving their two hosts
 one bit of identifier each. The SD engines never offer at the same
 time, so neither takes a turn from the other; the Ethernet fetch engine
 only reads and the store engine only writes, and the arbiter keeps the
-turns of reads and writes apart.
+turns of reads and writes apart. \code{ex\_axi\_halves} uses
+\code{ArbiterReq<2, 16, 32, 4, 2, 3, 0>} and
+\code{ArbiterRsp<2, 32, 2, 3>}.
 
 \subsection*{Limits}
 
