@@ -2767,6 +2767,19 @@ fn target_expr(
     Ok(format!("NlT::Name(\"{}\".to_string())", target_name(ts)?))
 }
 
+/// If `ts` is `self.<f>` (or `this.<f>`), return `Some(<f>)` (issue 2071).
+fn self_field_name(ts: &[TokenTree]) -> Option<String> {
+    match ts {
+        [TokenTree::Ident(s), TokenTree::Punct(d), TokenTree::Ident(f)]
+            if d.as_char() == '.'
+                && matches!(s.to_string().as_str(), "self" | "this") =>
+        {
+            Some(f.to_string())
+        }
+        _ => None,
+    }
+}
+
 fn target_name(ts: &[TokenTree]) -> Result<String, String> {
     match ts {
         [TokenTree::Ident(id)] => Ok(id.to_string()),
@@ -6646,7 +6659,17 @@ fn lower_stmts(
                             Ok(l) => l,
                             Err(m) => return Err(err(ts[0].span(), &m)),
                         };
-                        if cx.pnames.iter().any(|p| {
+                        if let Some(f) = self_field_name(&ts[..end]) {
+                            if cx.pnames.iter().any(|p| p == &f) {
+                                return Err(err(
+                                    ts[0].span(),
+                                    &format!(
+                                        "the field `{f}` has the name of a \
+                                         port of `run`; rename one"
+                                    ),
+                                ));
+                            }
+                        } else if cx.pnames.iter().any(|p| {
                             l == format!("NlT::Name(\"{p}\".to_string())")
                         }) {
                             return Err(err(
@@ -6731,6 +6754,17 @@ fn lower_stmts(
             ) = (&ts[end], &ts[end + 1], &ts[end + 2])
             {
                 if dot.as_char() == '.' && m.to_string() == "set" {
+                    if let Some(f) = self_field_name(&ts[..end]) {
+                        if cx.pnames.iter().any(|p| p == &f) {
+                            return Err(err(
+                                ts[0].span(),
+                                &format!(
+                                    "the field `{f}` has the name of a \
+                                     port of `run`; rename one"
+                                ),
+                            ));
+                        }
+                    }
                     let target = match target_name(&ts[..end]) {
                         Ok(t) => t,
                         Err(m) => return Err(err(ts[0].span(), &m)),
