@@ -50,19 +50,30 @@ The Verilog the writer prints is also held to the unit's Lean model
 pinned Yosys makes of that Verilog, as RTLIL text after
 \code{proc -noopt}, \code{flatten} and \code{opt\_clean}, and prints
 it as a Lean function of one clock edge over the model's own state,
-input and output types. Its table of cells is closed, unsigned only:
-a cell, a width or a signed operation outside it is refused by name,
-and so is a register that is not a plain flip-flop. For the digit,
+input and output types. Its table of cells is closed, unsigned only.
+Every cell of the netlist is read, whether anything reads its output
+or not, and a cell outside the table, a width or a signed operation
+outside it is refused by name, as is a register that is not a plain
+flip-flop. The clock is the unit's one-bit input port \code{clk},
+unmodified and straight into the registers; a clock that is another
+wire, and any other read of \code{clk}, is refused by name. A slice
+outside its wire is refused, and the text it prints is the same on
+every run. From the \code{init} attributes of the registers' wires it
+prints their values before the first edge, all or none. For the digit,
 \code{//tools/netlist\_lean:digit\_agrees\_test} has Lean's kernel decide
 that the netlist and the model give the same next state and the same
 outputs for every count, every step and both resets, in one file of
-the model, the netlist and the theorem. Four copies of the Verilog
-with a bug a writer could have, a wrong constant, a comparison that
-includes its bound, a reset to the wrong value and an output read from
-the wrong wire, must each make Lean find the statement false: the
-equality is of a pair, the next state and the outputs, so the first
-three differ in the state and the last, which changes only an output,
-in the pair's second part. The model's checks, assumptions and cover
+the model, the netlist and the theorems. The first is of one edge, an
+equality of a pair, the next state and the outputs. The second, of the
+word-level check alone, is that the netlist's registers begin where the
+model's \code{init} puts them: Yosys's synthesis does not keep the
+attributes, so the gate-level check is of one edge. Five copies of the
+Verilog with a bug a writer could have, a wrong constant, a comparison
+that includes its bound, a reset to the wrong value, an output read
+from the wrong wire and a wrong initial value, must each make Lean find
+false the statement that the copy is meant to break: the first three
+differ in the state, the fourth, which changes only an output, in the
+pair's second part, and the fifth in the start. The model's checks, assumptions and cover
 points are not part of the equality: the Verilog states them under
 \code{`ifdef FORMAL}, which the reading of the netlist does not
 define. The check runs at two levels. \code{//tools/netlist\_lean:digit\_agrees\_test}
@@ -76,6 +87,9 @@ What the result trusts: Lean's kernel and the model, which is printed
 from the same unit by another path; Yosys's reading of the Verilog
 (and for the word-level check alone, not synthesis); and the tool's
 reading of the cells Yosys prints. Neither check covers the unit's
-VHDL or a vendor place-and-route tool.
+VHDL or a vendor place-and-route tool. Two things the tool does not
+check: the parameters and ports of a cell that it does not name are
+ignored, and the widths a cell states are not compared with the widths
+of the wires on its ports.
 
 \lstinputlisting[caption={\code{lib/src/formal.rs}.},label={lst:r-formal}]{lib/src/formal.rs}

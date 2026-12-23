@@ -220,33 +220,112 @@ fn every_wire_is_bound_before_it_is_read() {
 
 #[test]
 fn each_cell_has_the_meaning_yosys_gives_it() {
-    // (the cell, the width of its result, what its Lean text holds)
-    let cases: [(&str, usize, &str); 12] = [
-        ("$add", 4, "+"),
-        ("$sub", 4, "-"),
-        ("$and", 4, "&&&"),
-        ("$or", 4, "|||"),
-        ("$xor", 4, "^^^"),
-        ("$mul", 4, "*"),
-        ("$shl", 4, "<<<"),
-        ("$shr", 4, ">>>"),
-        ("$eq", 1, "=="),
-        ("$ne", 1, "!="),
-        ("$lt", 1, "BitVec.ult"),
-        ("$ge", 1, "BitVec.ule"),
+    // Every cell of the table, over `a` (4 bits, `w0`) and `b` (2 bits,
+    // `w1`), with the exact text of its result, operand order included:
+    // (the cell, the width of its result, the text).
+    let a4 = "(w0.setWidth 4)";
+    let b4 = "(w1.setWidth 4)";
+    let cases: Vec<(&str, usize, String)> = vec![
+        ("$not", 4, format!("(~~~ {a4})")),
+        ("$pos", 4, a4.to_string()),
+        ("$neg", 4, format!("(- {a4})")),
+        ("$and", 4, format!("({a4} &&& {b4})")),
+        ("$or", 4, format!("({a4} ||| {b4})")),
+        ("$xor", 4, format!("({a4} ^^^ {b4})")),
+        ("$xnor", 4, format!("(~~~ ({a4} ^^^ {b4}))")),
+        ("$add", 4, format!("({a4} + {b4})")),
+        ("$sub", 4, format!("({a4} - {b4})")),
+        ("$mul", 4, format!("({a4} * {b4})")),
+        ("$shl", 4, format!("({a4} <<< w1)")),
+        ("$shr", 4, format!("(({a4} >>> w1).setWidth 4)")),
+        (
+            "$eq",
+            1,
+            format!("((BitVec.ofBool ({a4} == {b4})).setWidth 1)"),
+        ),
+        (
+            "$ne",
+            1,
+            format!("((BitVec.ofBool ({a4} != {b4})).setWidth 1)"),
+        ),
+        (
+            "$lt",
+            1,
+            format!("((BitVec.ofBool (BitVec.ult {a4} {b4})).setWidth 1)"),
+        ),
+        (
+            "$le",
+            1,
+            format!("((BitVec.ofBool (BitVec.ule {a4} {b4})).setWidth 1)"),
+        ),
+        (
+            "$gt",
+            1,
+            format!("((BitVec.ofBool (BitVec.ult {b4} {a4})).setWidth 1)"),
+        ),
+        (
+            "$ge",
+            1,
+            format!("((BitVec.ofBool (BitVec.ule {b4} {a4})).setWidth 1)"),
+        ),
+        (
+            "$logic_not",
+            1,
+            format!("((BitVec.ofBool ({a4} == 0#4)).setWidth 1)"),
+        ),
+        (
+            "$reduce_or",
+            1,
+            format!("((BitVec.ofBool ({a4} != 0#4)).setWidth 1)"),
+        ),
+        (
+            "$reduce_bool",
+            1,
+            format!("((BitVec.ofBool ({a4} != 0#4)).setWidth 1)"),
+        ),
+        (
+            "$reduce_and",
+            1,
+            format!("((BitVec.ofBool ({a4} == (~~~ 0#4))).setWidth 1)"),
+        ),
+        (
+            "$logic_and",
+            1,
+            "((BitVec.ofBool (((w0.setWidth 4) != 0#4) && ((w1.setWidth 2) != 0#2))).setWidth 1)"
+                .to_string(),
+        ),
+        (
+            "$logic_or",
+            1,
+            "((BitVec.ofBool (((w0.setWidth 4) != 0#4) || ((w1.setWidth 2) != 0#2))).setWidth 1)"
+                .to_string(),
+        ),
     ];
-    for (kind, y, text) in cases {
+    assert_eq!(cases.len(), 24, "every cell of the table but $mux and $dff");
+    for (kind, y, text) in &cases {
         let out =
-            lean(&binary(kind, y)).unwrap_or_else(|e| panic!("{kind}: {e}"));
-        assert!(out.contains(text), "{kind}: {out}");
+            lean(&binary(kind, *y)).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        let want = format!(":= {text}  -- $y");
+        assert!(out.contains(&want), "{kind}: want {want} in {out}");
     }
-    // `$shr` with A_WIDTH (4) > Y_WIDTH (2) shifts at width 4 first,
-    // then truncates to 2, so the high bits of `a` are not lost.
-    let narrow_shr = lean(&binary("$shr", 2)).unwrap();
-    assert!(
-        narrow_shr.contains("((w0.setWidth 4) >>> w1).setWidth 2"),
-        "narrow $shr:\n{narrow_shr}"
+}
+
+#[test]
+fn a_multiplexer_picks_b_when_s_is_set() {
+    // A is a slice and B the whole wire, so that swapped inputs show.
+    let net = one_cell(
+        4,
+        "  cell $mux $c\n\
+         \x20   parameter \\WIDTH 4\n\
+         \x20   connect \\A \\a [3:0]\n\
+         \x20   connect \\B \\a\n\
+         \x20   connect \\S \\b [0]\n\
+         \x20   connect \\Y $y\n\
+         \x20 end\n",
     );
+    let out = lean(&net).unwrap();
+    let want = ":= (if ((w1.extractLsb' 0 1) != 0#1) then (w0.setWidth 4) else ((w0.extractLsb' 0 4).setWidth 4))  -- $y";
+    assert!(out.contains(want), "{out}");
 }
 
 #[test]
@@ -322,9 +401,15 @@ fn a_process_left_in_the_netlist_is_refused() {
 
 #[test]
 fn a_wire_with_no_driver_is_refused() {
-    let net = DIGIT.replace("connect \\Y \\over", "connect \\Y \\other");
+    // `over` is declared and read by the multiplexer, and nothing drives it.
+    let net = DIGIT
+        .replace(
+            "  wire input 1 \\clk\n",
+            "  wire input 1 \\clk\n  wire \\other\n",
+        )
+        .replace("connect \\Y \\over", "connect \\Y \\other");
     let e = translate(&net, "Digit", &["rst".to_string()]).unwrap_err();
-    assert!(!e.is_empty());
+    assert!(e.contains("over") && e.contains("no driver"), "{e}");
 }
 
 #[test]
@@ -426,10 +511,7 @@ fn a_name_with_brackets_is_a_name_and_a_slice_follows_it_apart() {
          \x20 connect \\y \\q [1:0]\n\
          end\n";
     let out = lean(net).unwrap();
-    assert!(
-        out.contains("(w1.extractLsb' 0 2)") || out.contains("extractLsb'"),
-        "{out}"
-    );
+    assert!(out.contains(":= (w3.extractLsb' 0 2)  -- \\y"), "{out}");
 }
 
 /// A one-bit module with inputs `a`, `b`, `s`, `rst`, clock `clk`, output `y`,
@@ -581,4 +663,195 @@ fn partly_registered_wire_and_bit_loop_are_refused() {
          end\n";
     let e = lean(bit_loop).unwrap_err();
     assert!(e.contains("combinational loop"), "{e}");
+}
+
+/// `net` with one more wire declared, and one more cell put before the
+/// register, neither of which anything reads.
+fn with_unread_cell(net: &str, wire: &str, cell: &str) -> String {
+    net.replacen("  cell ", &format!("{wire}  cell "), 1)
+        .replacen("  cell $dff $r\n", &format!("{cell}  cell $dff $r\n"), 1)
+}
+
+#[test]
+fn a_cell_nothing_reads_is_refused_by_name() {
+    let net = with_unread_cell(
+        &binary("$add", 4),
+        "  wire width 4 \\z\n",
+        "  cell $div $d\n    parameter \\A_SIGNED 0\n    parameter \\A_WIDTH 4\n    parameter \\B_SIGNED 0\n    parameter \\B_WIDTH 2\n    parameter \\Y_WIDTH 4\n    connect \\A \\a\n    connect \\B \\b\n    connect \\Y \\z\n  end\n",
+    );
+    let e = lean(&net).unwrap_err();
+    assert!(e.contains("$div"), "{e}");
+}
+
+#[test]
+fn a_signed_cell_nothing_reads_is_refused() {
+    let net = with_unread_cell(
+        &binary("$add", 4),
+        "  wire width 4 \\z\n",
+        "  cell $sub $d\n    parameter \\A_SIGNED 1\n    parameter \\A_WIDTH 4\n    parameter \\B_SIGNED 0\n    parameter \\B_WIDTH 2\n    parameter \\Y_WIDTH 4\n    connect \\A \\a\n    connect \\B \\b\n    connect \\Y \\z\n  end\n",
+    );
+    let e = lean(&net).unwrap_err();
+    assert!(e.contains("signed"), "{e}");
+}
+
+#[test]
+fn a_register_that_is_not_a_plain_dff_is_refused_by_name() {
+    for kind in ["$adff", "$sdff", "$dffe", "$dlatch"] {
+        let e = lean(&binary(kind, 4)).unwrap_err();
+        assert!(e.contains(kind) && e.contains("holds state"), "{kind}: {e}");
+    }
+}
+
+#[test]
+fn a_clock_that_is_not_clk_is_refused() {
+    let net = DIGIT.replace("\\clk", "\\clock");
+    let e = translate(&net, "Digit", &["rst".to_string()]).unwrap_err();
+    assert!(e.contains("clock") && e.contains("clk"), "{e}");
+}
+
+#[test]
+fn a_derived_clock_is_refused() {
+    // `$n` is `clk` inverted, and the register is clocked by it.
+    let net = "module \\m\n\
+         \x20 wire input 1 \\clk\n\
+         \x20 wire output 2 \\y\n\
+         \x20 wire \\q\n\
+         \x20 wire $n\n\
+         \x20 cell $not $i\n\
+         \x20   parameter \\A_SIGNED 0\n\
+         \x20   parameter \\A_WIDTH 1\n\
+         \x20   parameter \\Y_WIDTH 1\n\
+         \x20   connect \\A \\clk\n\
+         \x20   connect \\Y $n\n\
+         \x20 end\n\
+         \x20 cell $dff $r\n\
+         \x20   parameter \\CLK_POLARITY 1\n\
+         \x20   parameter \\WIDTH 1\n\
+         \x20   connect \\CLK $n\n\
+         \x20   connect \\D \\q\n\
+         \x20   connect \\Q \\q\n\
+         \x20 end\n\
+         \x20 connect \\y \\q\n\
+         end\n";
+    let e = lean(net).unwrap_err();
+    assert!(e.contains("$n") && e.contains("clk"), "{e}");
+}
+
+#[test]
+fn a_read_of_the_clock_by_logic_is_refused_by_name() {
+    let net = binary("$and", 1).replace("connect \\A \\a", "connect \\A \\clk");
+    let e = lean(&net).unwrap_err();
+    assert!(e.contains("reads the clock") && e.contains("$and"), "{e}");
+}
+
+#[test]
+fn an_output_that_is_the_clock_is_refused() {
+    let net = binary("$add", 4).replace("connect \\y $y", "connect \\y \\clk");
+    let e = lean(&net).unwrap_err();
+    assert!(e.contains("clock"), "{e}");
+}
+
+#[test]
+fn a_slice_outside_its_wire_on_a_cell_input_is_refused() {
+    let net =
+        binary("$add", 4).replace("connect \\A \\a", "connect \\A \\a [5:4]");
+    let e = lean(&net).unwrap_err();
+    assert!(e.contains("a slice past the top of"), "{e}");
+}
+
+#[test]
+fn the_text_is_the_same_on_every_run() {
+    // The cells' ports were kept in a hash map, whose order is another
+    // one in every instance: the bindings came out in another order.
+    let first = translate(DIGIT, "Digit", &["rst".to_string()]).unwrap();
+    for _ in 0..40 {
+        let again = translate(DIGIT, "Digit", &["rst".to_string()]).unwrap();
+        assert_eq!(first, again);
+    }
+}
+
+#[test]
+fn the_registers_start_as_the_verilog_says() {
+    let out = translate(DIGIT, "Digit", &["rst".to_string()]).unwrap();
+    assert!(
+        out.contains("def init : «Digit».State := { «count» := (0#4) }"),
+        "{out}"
+    );
+}
+
+#[test]
+fn a_unit_whose_registers_have_no_initial_value_gets_no_init() {
+    let net = DIGIT.replace("  attribute \\init 4'0000\n", "");
+    let out = translate(&net, "Digit", &["rst".to_string()]).unwrap();
+    assert!(!out.contains("def init"), "{out}");
+}
+
+#[test]
+fn an_initial_value_of_the_wrong_width_is_refused() {
+    let net = DIGIT.replace("\\init 4'0000", "\\init 3'000");
+    let e = translate(&net, "Digit", &["rst".to_string()]).unwrap_err();
+    assert!(e.contains("initial value"), "{e}");
+}
+
+#[test]
+fn an_undefined_initial_value_is_refused() {
+    let net = DIGIT.replace("\\init 4'0000", "\\init 4'00x0");
+    let e = translate(&net, "Digit", &["rst".to_string()]).unwrap_err();
+    assert!(
+        e.contains("initial value") && e.contains("undefined"),
+        "{e}"
+    );
+}
+
+/// A one-bit gate-level register of `kind`, with its clock port `C`
+/// connected to `clock`, over a one-bit input `a` and the clock `clk`.
+fn gate_register(kind: &str, clock: &str) -> String {
+    format!(
+        "module \\m\n\
+         \x20 wire input 1 \\a\n\
+         \x20 wire input 2 \\clk\n\
+         \x20 wire output 3 \\y\n\
+         \x20 wire \\q\n\
+         \x20 wire $n\n\
+         \x20 cell $_NOT_ $g\n\
+         \x20   connect \\A \\clk\n\
+         \x20   connect \\Y $n\n\
+         \x20 end\n\
+         \x20 cell {kind} $r\n\
+         \x20   connect \\C {clock}\n\
+         \x20   connect \\D \\a\n\
+         \x20   connect \\Q \\q\n\
+         \x20 end\n\
+         \x20 connect \\y \\q\n\
+         end\n"
+    )
+}
+
+#[test]
+fn a_gate_flip_flop_clocked_by_an_inverter_is_refused() {
+    // The clock port is `$n`, `clk` inverted: not the unit's clk port.
+    let e = lean(&gate_register("$_DFF_P_", "$n")).unwrap_err();
+    assert!(e.contains("$n") && e.contains("clk"), "{e}");
+}
+
+#[test]
+fn a_gate_flip_flop_that_reads_the_clock_in_logic_is_refused() {
+    // The register is on `clk`, and the inverter reads it as well.
+    let e = lean(&gate_register("$_DFF_P_", "\\clk")).unwrap_err();
+    assert!(e.contains("reads the clock") && e.contains("$_NOT_"), "{e}");
+}
+
+#[test]
+fn a_falling_edge_gate_flip_flop_is_refused_by_name() {
+    let e = lean(&gate_register("$_DFF_N_", "\\clk")).unwrap_err();
+    assert!(e.contains("$_DFF_N_"), "{e}");
+}
+
+#[test]
+fn a_right_shift_of_a_wide_a_brings_its_high_bits_down() {
+    // A is four bits and Y two: Yosys shifts the four and cuts to two, so
+    // `1100 >> 2` is `11` and not `00`.
+    let out = lean(&binary("$shr", 2)).unwrap();
+    let want = ":= (((w0.setWidth 4) >>> w1).setWidth 2)  -- $y";
+    assert!(out.contains(want), "{out}");
 }
