@@ -92,8 +92,9 @@ all under `//docs`:
   the bridge from an AXI4 link to several AXI-Lite peripherals, the
   bridge that reaches a Wishbone peripheral, and the simplest
   peripheral, one register written as hardware.
-  Its six examples, `ex_axi`, `ex_axi_serve`, `ex_axi_reg`,
-  `ex_axi_router`, `ex_axi_lite` and `ex_axi_wb`, are documented there
+  Its eight examples, `ex_axi`, `ex_axi_serve`, `ex_axi_reg`,
+  `ex_axi_router`, `ex_axi_arbiter`, `ex_axi_halves`, `ex_axi_lite`
+  and `ex_axi_wb`, are documented there
   and not in
   `//docs:examples`,
   because a bus is a subsystem rather than one more construct.
