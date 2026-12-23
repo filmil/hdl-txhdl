@@ -140,8 +140,16 @@ fn main() {
         t = t.min(u);
     }
     // A window's start: what a signal was at that tick is its first
-    // value, and the ticks are counted from there.
+    // value, and the ticks are counted from there. Refuse a window that
+    // begins at or past the end of the trace (issue 2074).
     if from > 0 {
+        if from >= t {
+            eprintln!(
+                "dt2tikz: --from {from} is past the end of the trace \
+                 ({t} ticks)"
+            );
+            std::process::exit(1);
+        }
         for h in hist.values_mut() {
             let before = h.iter().filter(|(t0, _)| *t0 <= from).next_back();
             let first = before.map(|(_, v)| (from, v.clone()));
