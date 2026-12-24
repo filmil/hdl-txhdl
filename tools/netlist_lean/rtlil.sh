@@ -39,8 +39,16 @@ done
 }
 tree=${found%"$marker"}/tree
 export LD_LIBRARY_PATH=$tree/usr/lib/x86_64-linux-gnu:$tree/lib/x86_64-linux-gnu
-work=${TEST_TMPDIR:-$(mktemp -d)}/rtlil_$$
-mkdir -p "$work"
+# A directory of its own, removed on the way out: the genrule has no
+# TEST_TMPDIR, and a leaked one is a directory per build. A test has one,
+# which Bazel removes, so none is made there.
+if [ -n "${TEST_TMPDIR:-}" ]; then
+  work=$TEST_TMPDIR/rtlil_$$
+  mkdir -p "$work"
+else
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+fi
 export HOME=$work
 cp "$verilog" "$work/$top.v"
 cd "$work"
@@ -53,4 +61,7 @@ fi
   cat yosys.log >&2
   exit 1
 }
-cp "$top.il" "$root/$out"
+case $out in
+  /*) cp "$top.il" "$out" ;;
+  *) cp "$top.il" "$root/$out" ;;
+esac
