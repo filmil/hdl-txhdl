@@ -1897,8 +1897,26 @@ impl<'a> Gate<'a> {
                         Expr::Bits(..) | Expr::Cond(..) => self
                             .value(x, w, false)
                             .and_then(|_| self.row("cond_nested")),
+                        // A bitwise operator (issue 2112), as it may be
+                        // when it is the whole value.
+                        Expr::Bin("&" | "|" | "^", ..) => self
+                            .value(x, w, false)
+                            .and_then(|_| self.row("cond_operator")),
                         x => Err(format!("{} as a choice's branch", kind(x))),
                     }?;
+                }
+                // Verilog sizes a branch by the choice's context before
+                // it evaluates it. `&`, `|` and `^` give the same bits
+                // either way; `~` sets every bit the context adds, so
+                // under a branch's operator it is refused past one bit.
+                // The context is the wider of what is driven and what
+                // the writer makes of the choice, a number too wide for
+                // the other branch and an inner choice included.
+                let own = Model { l: self.l }.sw(e);
+                if w.max(own) > 1 && (inverts(a) || inverts(b)) {
+                    return Err("`~` in a bitwise operator as a branch of a \
+                                choice wider than one bit"
+                        .into());
                 }
                 self.row("cond")
             }
@@ -1979,6 +1997,27 @@ fn kind(e: &Expr) -> String {
         Expr::Sext(..) => "a sign extension".to_string(),
         Expr::Zext(..) => "a zero extension".to_string(),
         Expr::Cast(..) => "a cast".to_string(),
+    }
+}
+
+/// Whether a branch of a choice is a bitwise operator with a `~` or a
+/// `!` among its operands, or a choice with such a branch. What a comparison
+/// compares, and what a choice chooses on, has a width of its own and is
+/// not looked into.
+fn inverts(branch: &Expr) -> bool {
+    fn not(x: &Expr) -> bool {
+        match x {
+            Expr::Not(_) => true,
+            Expr::Bin("&" | "|" | "^", p, q) | Expr::Cond(_, p, q) => {
+                not(p) || not(q)
+            }
+            _ => false,
+        }
+    }
+    match branch {
+        Expr::Bin("&" | "|" | "^", ..) => not(branch),
+        Expr::Cond(_, p, q) => inverts(p) || inverts(q),
+        _ => false,
     }
 }
 
