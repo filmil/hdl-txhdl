@@ -92,4 +92,38 @@ check: the parameters and ports of a cell that it does not name are
 ignored, and the widths a cell states are not compared with the widths
 of the wires on its ports.
 
+The same check holds the channel between two units to its model (issue
+2112).
+The Verilog is the netlist of \code{Lanes<3>} as the writer prints it,
+which holds the channel module once, with the width of its data a
+parameter, and Yosys reads it at width 1 and at width 2.
+\code{//tools/netlist\_lean:chan1\_agrees\_test} and
+\code{chan2\_agrees\_test} have Lean decide that the netlist and the
+model of the channel, checked in as \code{lib/lean/chan1.lean} and
+\code{chan2.lean}, give the same next state and outputs for every state,
+offer, take and reset, and that the netlist starts as the model does.
+Five copies of the Verilog at width 1 must each make Lean find a
+statement false: an offer stored while the sender is told there is no
+room, which stores it twice when the receiver frees a place, an offer
+lost to the second place, a ready that tells the room of the head, a
+valid shown a place late, and a start with a valid head; and one at
+width 2 swaps the bits of the data, which width 1 cannot show.
+The width the lanes run at, 8, is not decided: it rests on every data
+bit of the channel going through the same two places and the same
+muxes, which the two widths together support and do not prove.
+\code{chan1\_gates\_agrees\_test} and \code{chan2\_gates\_agrees\_test}
+do the same after synthesis, on the gate cells Yosys makes of the channel,
+without the statement about the start, which synthesis does not keep.
+The tool reads one more register cell for them, \code{\$\_DFFE\_PP\_},
+a register that takes its data where its enable is set and keeps its
+value otherwise, on the positive clock and with the positive enable;
+every other enable or reset polarity or combination, such as
+\code{\$\_DFFE\_PN\_} or \code{\$\_SDFFE\_PP0P\_}, is refused by name
+as state the tool does not read, and a test holds that.
+A gate of the logic of the enables, the first \code{\$\_ANDNOT\_} read as
+\code{\$\_AND\_}, is planted in each synthesized netlist, and so is the
+enable of the first \code{\$\_DFFE\_PP\_} tied to one, which Lean can
+find false only if the tool's reading of the cell uses its enable; for
+each, Lean must find the statement of one edge false.
+
 \lstinputlisting[caption={\code{lib/src/formal.rs}.},label={lst:r-formal}]{lib/src/formal.rs}

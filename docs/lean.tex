@@ -181,8 +181,12 @@ replay of such a parent states the channel's buffer as it starts and
 compares the children's states only, which holds the joins, the order of
 the step and the head of the channel, the path a run takes.
 The tail of a channel, which only a stalled channel uses, is reached by
-no run of an admitted unit, and the model of it is not checked at all
-until the model of the channel is held to the netlist's own module.
+no run of an admitted unit, so the model of the channel is held to the
+Verilog the writer prints for it instead: Lean decides, for the data of
+one bit and of two, that the netlist Yosys reads and the model agree for
+every state, offer, take and reset.
+The width the lanes run at, 8, is not decided, and rests on every data
+bit going through the same two places and the same muxes.
 
 There are 55 examples with one process and no foreign module. Of them,
 50 lower 77 units between them, four lower none, and one,

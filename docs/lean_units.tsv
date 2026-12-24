@@ -21,7 +21,7 @@ ex_hold	hold	admitted	replayed; phase_held set to 2 instead of 1
 ex_if	pulser	admitted	replayed; the chain cut at its second arm or its third, the third arm before the second, or a negation dropped
 ex_imm	decoder	an expression form outside the table	an extension of a slice that does not widen it, in the wire imm_i
 ex_inplace	window	an expression form outside the table	& as a choice's branch
-ex_lanes	lanes	admitted	replayed through its ring, the channel buffers not compared; the planted copies change what a lane gets
+ex_lanes	lanes	admitted	replayed through its ring, the channel buffers not compared, and planted copies change what a lane gets; the channel's own rule is held to the writer's Verilog at 1 and 2 bits
 ex_lanes	lanes_lanes_0	admitted	replayed as one lane alone; a sender's data changed where it offers
 ex_lanes	lanes_lanes_1	admitted	replayed as one lane alone; a sender's data changed where it offers
 ex_lanes	lanes_lanes_2	admitted	replayed as one lane alone; a sender's data changed where it offers
