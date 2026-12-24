@@ -3680,12 +3680,9 @@ impl Lowered {
         let mut styled = false;
         // And `attribute use_dsp : string;` (issue 1383).
         let mut dsp_declared = false;
+        let zero = |w: usize| if w == 1 { "'0'" } else { "(others => '0')" };
         for (n, k, w, d) in &self.fields {
-            let init = if *w == 1 {
-                "'0'".to_string()
-            } else {
-                "(others => '0')".to_string()
-            };
+            let init = zero(*w);
             match k {
                 // What the unit's `Default` gave it, or `init_reg` for a
                 // top built otherwise; zero if neither names it.
@@ -3713,7 +3710,8 @@ impl Lowered {
                     }
                 }
                 Some(Kind::Wire) => {
-                    writeln!(out, "  signal {n} : {};", ty(*w)).unwrap()
+                    writeln!(out, "  signal {n} : {} := {init};", ty(*w))
+                        .unwrap()
                 }
                 // A memory: an array type of its own, zero at the start,
                 // then its first words if the example gave them.
@@ -3760,7 +3758,7 @@ impl Lowered {
         for (n, e) in &wires {
             let w = self.ewidth(e);
             assert!(w > 0, "wire `{n}` has no width: size its literals");
-            writeln!(out, "  signal {n} : {};", ty(w)).unwrap();
+            writeln!(out, "  signal {n} : {} := {};", ty(w), zero(w)).unwrap();
             // A product a register's `use_dsp` reads (issue 1343).
             if let Some(v) = dsp_wire(n) {
                 if !std::mem::replace(&mut dsp_declared, true) {
@@ -3774,7 +3772,8 @@ impl Lowered {
             }
         }
         for (t, w, _) in &temps {
-            writeln!(out, "  signal {t} : {};", ty(*w)).unwrap();
+            writeln!(out, "  signal {t} : {} := {};", ty(*w), zero(*w))
+                .unwrap();
             // A product under a register's `use_dsp` (issue 1343).
             if let Some(v) = dsp_wire(t) {
                 if !std::mem::replace(&mut dsp_declared, true) {
@@ -3791,13 +3790,17 @@ impl Lowered {
             match k {
                 Kind::Tx | Kind::Rx => writeln!(
                     out,
-                    "  signal {n}_tx_data, {n}_rx_data : {};\n  \
+                    "  signal {n}_tx_data, {n}_rx_data : {} := {};\n  \
                      signal {n}_tx_valid, {n}_tx_ready, {n}_rx_valid, \
-                     {n}_rx_ready : std_logic;",
-                    ty(*w)
+                     {n}_rx_ready : std_logic := '0';",
+                    ty(*w),
+                    zero(*w)
                 )
                 .unwrap(),
-                _ => writeln!(out, "  signal {n} : {};", ty(*w)).unwrap(),
+                _ => {
+                    writeln!(out, "  signal {n} : {} := {};", ty(*w), zero(*w))
+                        .unwrap()
+                }
             }
         }
         // A foreign child is a component, declared once per module: a
@@ -3848,7 +3851,14 @@ impl Lowered {
             if let Some((_, _, w, _)) =
                 self.ports.iter().find(|p| p.0 == g.port)
             {
-                writeln!(out, "  signal {} : {};", g.port, ty(*w)).unwrap();
+                writeln!(
+                    out,
+                    "  signal {} : {} := {};",
+                    g.port,
+                    ty(*w),
+                    zero(*w)
+                )
+                .unwrap();
             }
         }
         writeln!(out, "begin").unwrap();
@@ -5841,6 +5851,80 @@ mod tests {
         assert!(matches!(Expr::name("x").typed(true), Expr::Name(_)));
     }
 
+    /// Every VHDL signal declaration has an initial value of its type, so
+    /// no signal starts as `U` at time 0 (issue 2088): a wire field, a
+    /// combinational wire, a hoisted temporary, a net between children,
+    /// a channel's nets, and a port group's whole, each one checked by
+    /// its line, `'0'` for `std_logic` and `(others => '0')` for
+    /// `unsigned`.
+    #[test]
+    fn every_vhdl_signal_has_an_initial_value() {
+        let mut net = three_regs();
+        net.fields.push(("w1", Some(Kind::Wire), 1, 0));
+        net.fields.push(("w8", Some(Kind::Wire), 8, 0));
+        let sum = Expr::Bin(
+            "+",
+            Box::new(Expr::name("count")),
+            Box::new(Expr::Num(1)),
+        );
+        net.wires.push(("comb".into(), sum.clone()));
+        // A slice of a sum is hoisted into a temporary, `slN`.
+        net.wires
+            .push(("lo4".into(), Expr::Slice(Box::new(sum), 0, 4)));
+        net.nets.push(("link".into(), Kind::Tx, 8, "clk"));
+        net.nets.push(("sig1".into(), Kind::In, 1, "clk"));
+        net.nets.push(("sig8".into(), Kind::In, 8, "clk"));
+        net.ports.push(("pg".into(), Kind::In, 8, "clk"));
+        net.groups.push(PortGroup {
+            port: "pg".into(),
+            fields: vec![("pg_a".into(), 4), ("pg_b".into(), 4)],
+            parts: vec!["a", "b"],
+            split: false,
+        });
+        let h = net.vhdl();
+        let sigs: Vec<&str> = h
+            .lines()
+            .map(str::trim)
+            .filter(|l| l.starts_with("signal "))
+            .collect();
+        let zero1 = ":= '0';";
+        let zerow = ":= (others => '0');";
+        for s in &sigs {
+            if s.contains(": std_logic") {
+                assert!(s.ends_with(zero1), "not '0': {s}\n{h}");
+            } else if s.contains(": unsigned(") {
+                assert!(s.ends_with(zerow), "not others => '0': {s}\n{h}");
+            } else {
+                assert!(s.contains(" := "), "no initial value: {s}\n{h}");
+            }
+        }
+        for want in [
+            "signal w1 : std_logic := '0';",
+            "signal w8 : unsigned(7 downto 0) := (others => '0');",
+            "signal link_tx_data, link_rx_data : unsigned(7 downto 0) := \
+             (others => '0');",
+            "signal sig1 : std_logic := '0';",
+            "signal sig8 : unsigned(7 downto 0) := (others => '0');",
+            "signal pg : unsigned(7 downto 0) := (others => '0');",
+        ] {
+            assert!(sigs.contains(&want), "missing `{want}`:\n{h}");
+        }
+        assert!(
+            h.contains(
+                "signal link_tx_valid, link_tx_ready, link_rx_valid, \
+                 link_rx_ready : std_logic := '0';"
+            ),
+            "{h}"
+        );
+        for name in ["comb", "sl0"] {
+            let line = sigs
+                .iter()
+                .find(|s| s.starts_with(&format!("signal {name} : ")))
+                .unwrap_or_else(|| panic!("no signal `{name}`:\n{h}"));
+            assert!(line.ends_with(zerow), "{line}\n{h}");
+        }
+    }
+
     /// A state field with the same name as a port of `run` is refused
     /// plainly by `checked` (issue 2071).
     #[test]
@@ -6543,7 +6627,7 @@ mod tests {
         };
         let v = one_bit(1);
         assert!(
-            v.contains("signal tap_tx_data, tap_rx_data : std_logic;"),
+            v.contains("signal tap_tx_data, tap_rx_data : std_logic := '0';"),
             "{v}"
         );
         assert!(v.contains("tx_data(0) => tap_tx_data,"), "{v}");

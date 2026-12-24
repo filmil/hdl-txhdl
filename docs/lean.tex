@@ -163,12 +163,14 @@ not cover, and never with a wrong model.
 
 There are 55 examples with one process and no foreign module. Of them,
 50 lower 77 units between them, four lower none, and one,
-\code{ex\_clock}, is not built as a program. The gate admits 27 of the
+\code{ex\_clock}, is not built as a program. The gate admits 39 of the
 77 units, listed in
-Table~\ref{tab:l-admitted}, and refuses 50, grouped by reason in
+Table~\ref{tab:l-admitted}, and refuses 38, grouped by reason in
 Table~\ref{tab:l-refused}. Both tables are rendered from
 \code{docs/lean\_units.tsv}, which records the gate's verdict on every
-one of those units with widened \code{slt} of issue~2112.
+one of those units. Eleven of the 39 are switches of \code{ex\_mesh}
+that have the same model as its first, which is checked, and are
+replayed through it.
 
 \begin{table}[t]
 \centering
@@ -237,6 +239,17 @@ has one, so the gate still refuses it. The three lanes of
 \code{ex\_lanes} are one unit, replayed once as a lane alone between a
 source and a sink.
 
+The twelve switches of \code{ex\_mesh}'s lattice, a request and a
+response one at each of six nodes, are one unit too, since a node's
+column and row are inputs. The first is replayed alone, over a run that
+moves a packet from each input and chooses the room of each output, and
+the same program lowers the lattice and checks that each of the others
+has the first one's model, but for the name. The gate
+has a row for each of the two forms the switch needs: a zero extension
+on the left of a comparison (\code{compare\_zext}), for a route read
+from a part of the packet, and a choice under a bitwise operator
+(\code{bitwise\_cond}), for the room at the output it takes.
+
 A unit of several waits is lowered to a phase register and conditions
 on it. The gate admits the forms those conditions take:
 comparisons inside \code{\&\&} and \code{||}, comparisons of a name
@@ -246,11 +259,21 @@ choice as a choice's branch, and bitwise operators over one-bit
 operands, one-bit literals (\code{bitwise\_bits}) and comparisons.
 The phase machines of \code{ex\_case}, \code{ex\_seq},
 \code{ex\_seq\_reset}, \code{ex\_hold} and \code{ex\_serial} are
-admitted and replayed.
+admitted and replayed. All but the first are processes of several
+waits, whose lowering adds registers the unit does not declare. A run
+has no probe for the phase register \code{at\_wait} or for a loop's
+index such as \code{for0}: a replay derives their values from the
+process as written and the run's handshakes and inputs, which say which
+wait it is at and what lets that wait complete. An output held between
+the states that set it has a register too, such as
+\code{phase\_held}, whose value is read off the port after each edge.
+For each unit a copy planted wrong must fail, such as one with a
+transition to the wrong state or a loop one turn short, and each run is
+checked to reach every state or wait of its process.
 
 Most refusals now are of two kinds: expression forms still outside the
-gate's table, a literal in a comparison and a bitwise condition among
-them, which keep most of the units with channels out, and child units,
+gate's table, which keep most of the units with channels out, and
+child units,
 which would need their models joined. Widening the gate for
 them is issue~2112. Units of several processes and units with a
 foreign module are outside the survey altogether.
@@ -260,7 +283,8 @@ foreign module are outside the survey altogether.
 
 Where the model and the Verilog could differ, the gate refuses. A read
 of a memory outside its words is \code{x} in Verilog, so a memory is
-read and written only at an address that cannot fall outside it. The
+read and written only at an address that cannot fall outside it, and a
+bit of a value is read only at an index that cannot pass its top. The
 one difference left is division: a division or remainder by nought is
 \code{x} in Verilog and a number in Lean's bit vectors.
 

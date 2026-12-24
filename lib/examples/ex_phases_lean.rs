@@ -6,9 +6,17 @@
 //! module; pass `--case`, `--seq`, `--seq-reset`, `--hold` or `--serial`.
 //!
 //! For the multi-wait processes, the lowering adds `at_wait` (and
-//! `for0` for `ex_serial`, `phase_held`/`busy_held` for `ex_hold`),
-//! which the simulator does not expose as a probe (issue 2117); this
-//! harness tracks those derived registers from the process as written.
+//! `for0` for `ex_serial`), which the simulator does not expose as a
+//! probe (issue 2117); this harness tracks those two from the process
+//! as written. It also adds `phase_held` and `busy_held` for `ex_hold`,
+//! which hold what the ports `phase` and `busy` were last set to; their
+//! values are read off those ports after each edge.
+//!
+//! Each run asserts that it reaches what its replay is for: every state
+//! or wait of the process, and the handshakes, resets and loop turns in
+//! between. Without that a replay would pass on a run that stopped
+//! short of them, and say nothing about the part of the model it never
+//! entered.
 #[path = "ex_case.rs"]
 #[allow(dead_code)]
 mod case_ex;
@@ -43,10 +51,12 @@ fn replay_case() {
     let init = vec![("state", st.get() as u128), ("count", cnt.get().raw())];
     let mut sim = Running::new(seq.run(go_in, drive));
     let mut cycles = Vec::new();
+    let mut states = [false; 4];
     for cycle in 0..10 {
         let g = cycle == 0;
         go.set(g);
         sim.cycle();
+        states[st.get() as usize] = true;
         cycles.push(Cycle {
             inputs: vec![("go", u128::from(g))],
             reset: false,
@@ -59,6 +69,7 @@ fn replay_case() {
         });
     }
     stop();
+    assert!(states.iter().all(|s| *s), "the run passes every state");
     let net = case_ex::Sequencer::lowered("sequencer");
     print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
 }
@@ -85,6 +96,8 @@ fn replay_seq(with_reset: bool) {
     let mut cycles = Vec::new();
     let total = if with_reset { 20 } else { 14 };
     let words_list = [5u8, 40, 200, 77, 9];
+    let (mut seen, mut unwaited, mut sent) = ([false; 3], false, false);
+    let mut reset_in = [false; 3];
     for t in 0..total {
         let offer = if with_reset {
             matches!(t, 0..=2 | 7 | 13)
@@ -109,6 +122,11 @@ fn replay_seq(with_reset: bool) {
         let sr = value(&sp, "sums.tx_ready");
         let edge = now();
         sim.cycle();
+        let sums_valid = pulse(edge, "sums.tx_valid");
+        seen[at_wait as usize] |= !rst;
+        unwaited |= g && at_wait != 2 && !rst;
+        sent |= g && at_wait == 2 && !rst && sums_valid == 1;
+        reset_in[at_wait as usize] |= rst;
         if rst {
             at_wait = 0;
         } else {
@@ -132,12 +150,18 @@ fn replay_seq(with_reset: bool) {
             outputs: vec![
                 ("words_ready", pulse(edge, "words.rx_ready")),
                 ("sums_data", pulse(edge, "sums.tx_data")),
-                ("sums_valid", pulse(edge, "sums.tx_valid")),
+                ("sums_valid", sums_valid),
             ],
         });
     }
     set_reset(false);
     stop();
+    assert!(seen.iter().all(|s| *s), "each wait, on an edge of no reset");
+    assert!(unwaited, "an edge where go is high and not waited for");
+    assert!(sent, "the last wait ends, and a sum is offered");
+    if with_reset {
+        assert!(reset_in[1] && reset_in[2], "a reset in each later wait");
+    }
     let name = if with_reset { "stepper_r" } else { "stepper" };
     let net = seq_ex::Stepper::lowered(name);
     print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
@@ -171,6 +195,8 @@ fn replay_hold() {
     let mut at_wait: u128 = 0;
     let mut next = 0usize;
     let mut cycles = Vec::new();
+    let (mut seen, mut unwaited, mut sent) = ([false; 3], false, false);
+    let mut phases = [false; 4];
     for t in 0..14u32 {
         if next < 2 && word_tx.ready().to_bool() {
             word_tx.send(U::<8>::from([5u8, 40][next]));
@@ -184,6 +210,10 @@ fn replay_hold() {
         let sr = value(&sp, "sums.tx_ready");
         let edge = now();
         sim.cycle();
+        let sums_valid = pulse(edge, "sums.tx_valid");
+        seen[at_wait as usize] = true;
+        unwaited |= g && at_wait != 2;
+        sent |= g && at_wait == 2 && sums_valid == 1;
         at_wait = match at_wait {
             0 if wv == 1 => 1,
             1 => 2,
@@ -191,6 +221,7 @@ fn replay_hold() {
             other => other,
         };
         let ph = phase.get().raw();
+        phases[ph as usize] = true;
         let bz = u128::from(busy.get().to_bool());
         cycles.push(Cycle {
             inputs: vec![
@@ -210,13 +241,20 @@ fn replay_hold() {
             outputs: vec![
                 ("words_ready", pulse(edge, "words.rx_ready")),
                 ("sums_data", pulse(edge, "sums.tx_data")),
-                ("sums_valid", pulse(edge, "sums.tx_valid")),
+                ("sums_valid", sums_valid),
                 ("phase", ph),
                 ("busy", bz),
             ],
         });
     }
     stop();
+    assert!(seen.iter().all(|s| *s), "the run is at each of the waits");
+    assert!(unwaited, "an edge where go is high and not waited for");
+    assert!(sent, "the last wait ends, and a sum is offered");
+    assert!(
+        phases[1] && phases[2],
+        "phase set in both states that set it"
+    );
     let net = hold_ex::Stepper::lowered("hold");
     print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
 }
@@ -242,17 +280,25 @@ fn replay_serial() {
     let mut at_wait: u128 = 0;
     let mut for0: u128 = 0;
     let mut cycles = Vec::new();
+    let (mut seen, mut turns) = ([false; 2], [false; 8]);
+    let mut got = Vec::new();
     for _ in 0..20 {
         if next < sent.len() && byte_tx.ready().to_bool() {
             byte_tx.send(U::<8>::from(sent[next]));
             next += 1;
         }
-        let _ = bit_rx.recv();
+        if let Some(b) = bit_rx.recv() {
+            got.push(u8::from(b.to_bool()));
+        }
         let bv = value(&bp, "bytes.rx_valid");
         let bd = value(&bp, "bytes.rx_data");
         let br = value(&op, "bits.tx_ready");
         let edge = now();
         sim.cycle();
+        seen[at_wait as usize] = true;
+        if at_wait == 1 {
+            turns[for0 as usize] = true;
+        }
         if at_wait == 0 {
             if bv == 1 {
                 at_wait = 1;
@@ -284,6 +330,11 @@ fn replay_serial() {
         });
     }
     stop();
+    assert!(seen.iter().all(|s| *s), "the run is at each of the waits");
+    assert!(turns.iter().all(|s| *s), "the run is at each of the turns");
+    let bits_of = |b: &u8| (0..8).map(|i| (b >> i) & 1).collect::<Vec<_>>();
+    let want: Vec<u8> = sent.iter().flat_map(bits_of).collect();
+    assert_eq!(got, want, "the sink takes the bits of both bytes");
     let net = serial_ex::Serial::lowered("serial");
     print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
 }
