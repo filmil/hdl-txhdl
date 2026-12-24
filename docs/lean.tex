@@ -161,14 +161,23 @@ one-armed \code{if} and checks the gate's table lists. A unit outside
 the table fails with a message that names the first construct it does
 not cover, and never with a wrong model.
 
+A unit of children and nothing else is covered too (issue~2112), when
+each child is admitted on its own and the parent only joins them to its
+own ports: its model holds the children's models, each printed as it
+is printed alone, and its step calls each child's step with the inputs
+the Verilog joins to the child's ports. A tie, a wire or a channel
+between children, or a child beside logic of the parent's own, is
+refused by name.
+
 There are 55 examples with one process and no foreign module. Of them,
 50 lower 77 units between them, four lower none, and one,
-\code{ex\_clock}, is not built as a program. The gate admits 27 of the
+\code{ex\_clock}, is not built as a program. The gate admits 28 of the
 77 units, listed in
-Table~\ref{tab:l-admitted}, and refuses 50, grouped by reason in
+Table~\ref{tab:l-admitted}, and refuses 49, grouped by reason in
 Table~\ref{tab:l-refused}. Both tables are rendered from
 \code{docs/lean\_units.tsv}, which records the gate's verdict on every
-one of those units with widened \code{slt} of issue~2112.
+one of those units with the child units of issue~2112 as far as a
+wrapper of one child.
 
 \begin{table}[t]
 \centering
@@ -251,8 +260,9 @@ admitted and replayed.
 Most refusals now are of two kinds: expression forms still outside the
 gate's table, a literal in a comparison and a bitwise condition among
 them, which keep most of the units with channels out, and child units,
-which would need their models joined. Widening the gate for
-them is issue~2112. Units of several processes and units with a
+of which a wrapper of one child is admitted and the rest wait for the
+channel between children and for the units under them. Widening the
+gate for them is issue~2112. Units of several processes and units with a
 foreign module are outside the survey altogether.
 
 \section{Where the Model Stops}

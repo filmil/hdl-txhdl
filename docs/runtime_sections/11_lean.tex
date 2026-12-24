@@ -71,6 +71,24 @@ names; and an extension of a name to a wider width. Every name of the
 unit is written between Lean's guillemets, and the model's own names
 end in a prime.
 
+A unit of children and nothing else (issue 2112) is one more row,
+\code{children}, in the same function's neighbour, \code{wiring}.
+The unit has no register, wire or process of its own, no net or channel
+between its children, no port group and one clock; each child is admitted
+on its own, each input of a child is joined, by the netlist writer's own
+\code{joins}, to an input of the parent, and each output of the parent is
+driven by one output of one child, in the direction of the port. The
+model prints each child's model first, in its namespace, and then the
+parent's: its \code{State} holds each child's \code{State} under the
+instance's name, its \code{init} each child's \code{init}, and its
+\code{step} is each child's \code{step}, given the inputs it is joined
+to and the parent's reset, as a \code{Bool} where the child adds it or
+the one-bit input where it declares it, and collected into the parent's
+outputs, with the checks and assumptions of all and the cover points of
+all in order. A replay of such a unit takes the parent's inputs and
+outputs, and each child's registers and memories by path, the
+instance's name, a dot and the child's own name, as \code{ticker.count}.
+
 \code{ex\_formal} prints the model of its digit with \code{--lean}.
 \code{//lib/examples:ex\_formal\_lean\_test} holds it to
 \code{lib/lean/ex\_formal.lean}, and the tests of the module hold a
@@ -150,8 +168,9 @@ rejects one planted copy aimed at what its example shows. For
 ticker, the copy is a reset that keeps the count; \code{ex\_cheat.rs} is
 shown whole in the tutorial, so its replay is printed by a binary of its
 own, \code{ex\_cheat\_lean}, which reads the example in unchanged. For
-the ticker inside \code{ex\_start}'s shell, the child module whose
-start \code{Default} gives, the copy is a different start. For
+the ticker inside \code{ex\_start}'s shell, which is replayed as the
+shell, whose model holds the ticker's, with the child's count by its
+path \code{ticker.count}, the copy is a different start. For
 \code{ex\_subfield}'s unit, whose input is a struct given as the bits
 of its port, it is a field taken one bit off its place. For
 \code{ex\_wide}'s accumulator, of 256 bits with outputs of up to 300
