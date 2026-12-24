@@ -2594,15 +2594,13 @@ refused!(
     "starts at",
     with(|u| u.init_regs.push(("count".into(), "10000".into())))
 );
-// The golden `bits` has the index that just fits, three bits into eight
-// (#2134).
-refused!(
-    a_bit_at_a_name_that_can_pass_the_top,
-    "a bit of the name `x` at the name `i`, or past the top",
+/// A unit whose output is the input `x`, of `w` bits, at the input `i`,
+/// of `iw`.
+fn x_at_i(w: usize, iw: usize) -> Lowered {
     unit(
         "u",
-        &[("r", 1)],
-        &[("x", 8), ("i", 4)],
+        &[("r", iw)],
+        &[("x", w), ("i", iw)],
         &[("q", 1)],
         Vec::new(),
         vec![
@@ -2610,7 +2608,29 @@ refused!(
             drive("q", Expr::Index(Box::new(n("x")), Box::new(n("i")))),
         ],
     )
+}
+// The golden `bits` has the index that just fits, three bits into eight
+// (#2134).
+refused!(
+    a_bit_at_a_name_that_can_pass_the_top,
+    "a bit of the name `x` at the name `i`, or past the top",
+    x_at_i(8, 4)
 );
+refused!(
+    a_bit_at_a_name_that_can_pass_the_top_by_one,
+    "a bit of the name `x` at the name `i`, or past the top",
+    x_at_i(7, 3)
+);
+refused!(
+    a_bit_of_one_bit_at_a_name,
+    "a bit of the name `x` at the name `i`, or past the top",
+    x_at_i(1, 1)
+);
+#[test]
+fn a_bit_at_a_name_well_inside_is_admitted() {
+    let (.., rows) = admitted(&x_at_i(9, 3)).expect("three bits into nine");
+    assert!(rows.contains(&"index_var"), "through {rows:?}");
+}
 refused!(
     a_bit_index_beyond_64_bits,
     "a bit of",
