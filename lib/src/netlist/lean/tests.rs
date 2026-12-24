@@ -174,6 +174,34 @@ fn g_children() -> Lowered {
     top
 }
 
+/// A unit of two children with a channel between them: the first takes
+/// the parent's `inp` and sends on `link`, and the second receives from
+/// it and sends the parent's `out`.
+fn g_channels() -> Lowered {
+    let mut a = g_chan_parts();
+    a.name = "ca".into();
+    let mut b = g_chan_parts();
+    b.name = "cb".into();
+    let mut top = unit("pipe", &[], &[], &[], Vec::new(), Vec::new());
+    top.ports.push(("inp".into(), Kind::Rx, 8, "clk"));
+    top.ports.push(("out".into(), Kind::Tx, 8, "clk"));
+    top.nets.push(("link".into(), Kind::Tx, 8, "clk"));
+    let conns = |x: &str, y: &str| {
+        vec![("inp".into(), x.into()), ("out".into(), y.into())]
+    };
+    top.instances.push(super::super::Instance {
+        name: "a".into(),
+        unit: a,
+        conns: conns("inp", "link"),
+    });
+    top.instances.push(super::super::Instance {
+        name: "b".into(),
+        unit: b,
+        conns: conns("link", "out"),
+    });
+    top
+}
+
 fn g_when_else() -> Lowered {
     unit(
         "when_else",
@@ -993,6 +1021,11 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         include_str!("../../../lean/children.lean"),
     ),
     (
+        "channels",
+        g_channels,
+        include_str!("../../../lean/channels.lean"),
+    ),
+    (
         "counter",
         g_counter,
         include_str!("../../../lean/counter.lean"),
@@ -1218,6 +1251,7 @@ fn every_row_of_the_gate_has_a_golden() {
         "children",
         "compare_zext",
         "bitwise_cond",
+        "channels",
     ] {
         assert!(rows.contains(&r), "no golden shows the row `{r}`");
     }
@@ -3298,3 +3332,89 @@ refused!(
     "a wire `r_c` of its own",
     parent(|u| u.wires.push(("r_c".into(), num(1))))
 );
+
+refused!(
+    a_wire_between_children,
+    "a wire or an unregistered channel",
+    {
+        let mut u = g_channels();
+        u.nets.push(("w".into(), Kind::Out, 1, "clk"));
+        u
+    }
+);
+refused!(
+    an_unregistered_channel_between_children,
+    "a wire or an unregistered channel",
+    {
+        let mut u = g_channels();
+        u.unregistered.push("link".into());
+        u
+    }
+);
+refused!(
+    a_channel_joined_to_no_child,
+    "the channel `spare` joined at 0 of its six strands",
+    {
+        let mut u = g_channels();
+        u.nets.push(("spare".into(), Kind::Tx, 8, "clk"));
+        u
+    }
+);
+refused!(
+    a_channel_of_another_width_than_its_ports,
+    "is 8 bits wide, joined to the channel `link`, which is 4 bits wide there",
+    {
+        let mut u = g_channels();
+        u.nets[0].2 = 4;
+        u
+    }
+);
+
+/// The channel's model is printed once for its width, between the
+/// children's and the parent's, and the parent's step shows what the
+/// channel gives before it steps the children and steps the channel
+/// after.
+#[test]
+fn a_channel_between_children_is_stepped_after_them() {
+    let m = lean(&g_channels());
+    let at = |s: &str| m.find(s).unwrap_or_else(|| panic!("`{s}` in\n{m}"));
+    assert!(at("namespace «Ca»") < at("namespace «Chan8»"));
+    assert!(at("namespace «Chan8»") < at("namespace «Pipe»"));
+    assert_eq!(m.matches("namespace «Chan8»").count(), 1);
+    let out = at("let «c_link» := «Chan8».out s'.«link»");
+    assert!(out < at("let «r_a» := «Ca».step"));
+    assert!(at("let «r_b» := «Cb».step") < at("«Chan8».next i'.«rst»"));
+}
+
+#[test]
+fn the_parents_reset_goes_down_to_the_channel_as_to_the_children() {
+    let mut u = g_channels();
+    u.ports.push(("rst".into(), Kind::In, 1, "clk"));
+    let m = lean(&u);
+    assert!(
+        m.contains("«Chan8».next (i'.«rst» != 0#1) s'.«link»"),
+        "{m}"
+    );
+}
+
+/// A channel's buffer is no register of a run: the replay states it as
+/// it starts, empty, and compares the states of the children only.
+#[test]
+fn a_replay_leaves_the_buffers_of_the_channels_out() {
+    let e = Cycle {
+        inputs: vec![("inp_data", 3), ("inp_valid", 1), ("out_ready", 1)],
+        reset: false,
+        state: vec![("a.r", 3), ("b.r", 0)],
+        words: vec![],
+        outputs: vec![("inp_ready", 1), ("out_data", 0), ("out_valid", 1)],
+    };
+    let m = lean_replay(&g_channels(), &[("a.r", 0), ("b.r", 0)], &[], &[e]);
+    assert!(
+        m.contains("«link» := «Chan8».init }"),
+        "the buffer starts empty in the replay:\n{m}"
+    );
+    assert!(
+        m.contains("(m.1.«a» == e.1.«a» && m.1.«b» == e.1.«b»)"),
+        "only the children's states are compared:\n{m}"
+    );
+}
