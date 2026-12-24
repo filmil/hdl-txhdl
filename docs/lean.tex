@@ -163,12 +163,14 @@ not cover, and never with a wrong model.
 
 There are 55 examples with one process and no foreign module. Of them,
 50 lower 77 units between them, four lower none, and one,
-\code{ex\_clock}, is not built as a program. The gate admits 27 of the
+\code{ex\_clock}, is not built as a program. The gate admits 39 of the
 77 units, listed in
-Table~\ref{tab:l-admitted}, and refuses 50, grouped by reason in
+Table~\ref{tab:l-admitted}, and refuses 38, grouped by reason in
 Table~\ref{tab:l-refused}. Both tables are rendered from
 \code{docs/lean\_units.tsv}, which records the gate's verdict on every
-one of those units with widened \code{slt} of issue~2112.
+one of those units. Eleven of the 39 are switches of \code{ex\_mesh}
+that have the same model as its first, which is checked, and are
+replayed through it.
 
 \begin{table}[t]
 \centering
@@ -236,6 +238,17 @@ a body under its channel's \code{valid}, but no single-process example
 has one, so the gate still refuses it. The three lanes of
 \code{ex\_lanes} are one unit, replayed once as a lane alone between a
 source and a sink.
+
+The twelve switches of \code{ex\_mesh}'s lattice, a request and a
+response one at each of six nodes, are one unit too, since a node's
+column and row are inputs. The first is replayed alone, over a run that
+moves a packet from each input and chooses the room of each output, and
+the same program lowers the lattice and checks that each of the others
+has the first one's model, but for the name. The gate
+has a row for each of the two forms the switch needs: a zero extension
+on the left of a comparison (\code{compare\_zext}), for a route read
+from a part of the packet, and a choice under a bitwise operator
+(\code{bitwise\_cond}), for the room at the output it takes.
 
 A unit of several waits is lowered to a phase register and conditions
 on it. The gate admits the forms those conditions take:
