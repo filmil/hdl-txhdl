@@ -890,6 +890,17 @@ fn an_initial_value_that_is_not_on_a_wire_is_refused() {
     assert!(e.contains("not on a wire"), "{e}");
 }
 
+#[test]
+fn two_initial_values_before_one_wire_are_refused() {
+    let net = DIGIT.replace(
+        "  attribute \\init 4'0000\n",
+        "  attribute \\init 4'0000\n  attribute \\init 4'0001\n",
+    );
+    assert_ne!(net, DIGIT);
+    let e = translate(&net, "Digit", &["rst".to_string()]).unwrap_err();
+    assert!(e.contains("two init attributes"), "{e}");
+}
+
 /// A one-bit gate-level register of `kind`, with its clock port `C`
 /// connected to `clock`, over a one-bit input `a` and the clock `clk`.
 fn gate_register(kind: &str, clock: &str) -> String {
