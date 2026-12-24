@@ -1925,6 +1925,31 @@ fn the_field_a_child_lives_in_is_no_refusal() {
     assert_eq!(lean(&with_field), lean(&g_children()));
 }
 refused!(
+    a_child_port_of_another_width_than_the_parent_port_it_is_joined_to,
+    "is 4 bits wide, joined to `value` of the parent, which is 5 bits wide",
+    parent(|u| u.ports[1].2 = 5)
+);
+refused!(
+    a_child_input_joined_twice,
+    "the port `step` of `c` joined twice",
+    parent(|u| u.instances[0].conns.push(("step".into(), "step".into())))
+);
+refused!(
+    a_child_port_that_does_not_exist,
+    "a joined port `nope` of `c`",
+    parent(|u| u.instances[0].conns.push(("nope".into(), "step".into())))
+);
+refused!(
+    a_child_named_as_a_namespace_of_the_model,
+    "a child named `C`, which is a namespace",
+    parent(|u| u.instances[0].name = "C".into())
+);
+refused!(
+    a_child_with_a_name_lean_cannot_bind,
+    "a child named `a b`",
+    parent(|u| u.instances[0].name = "a b".into())
+);
+refused!(
     a_parent_that_has_a_process_of_its_own,
     "a process of its own",
     parent(|u| push(u, drive("value", num(1))))
@@ -2451,4 +2476,91 @@ fn a_name_bound_twice() {
         with(|u| u.wires.push(("count".into(), n("step")))),
         "twice",
     );
+}
+
+/// Two children of one parent, each with its own namespace, and a parent
+/// output from each.
+fn two_children() -> Lowered {
+    let mut top = unit(
+        "pair",
+        &[],
+        &[("step", 2)],
+        &[("value_a", 4), ("value_b", 4)],
+        Vec::new(),
+        Vec::new(),
+    );
+    for (field, unit, out) in [("a", "ca", "value_a"), ("b", "cb", "value_b")] {
+        top.instances.push(super::super::Instance {
+            name: field.into(),
+            unit: counter(unit),
+            conns: vec![
+                ("step".into(), "step".into()),
+                ("value".into(), out.into()),
+            ],
+        });
+    }
+    top
+}
+
+#[test]
+fn two_children_are_each_stepped_and_their_checks_joined() {
+    let m = lean(&two_children());
+    for part in [
+        "namespace «Ca»",
+        "namespace «Cb»",
+        "  «a» : «Ca».State\n  «b» : «Cb».State\n",
+        "def init : State := { «a» := «Ca».init, «b» := «Cb».init }",
+        "let «r_a» := «Ca».step s'.«a» {",
+        "let «r_b» := «Cb».step s'.«b» {",
+        "«value_a» := «r_a».out.«value»",
+        "«value_b» := «r_b».out.«value»",
+        "asserts := «r_a».asserts && «r_b».asserts",
+        "assumes := «r_a».assumes && «r_b».assumes",
+        "covers := «r_a».covers ++ «r_b».covers",
+    ] {
+        assert!(m.contains(part), "missing `{part}` in\n{m}");
+    }
+}
+
+#[test]
+fn a_child_that_is_a_parent_is_modelled_inside_its_parent() {
+    let mut outer = unit(
+        "outer",
+        &[],
+        &[("step", 2)],
+        &[("value", 4)],
+        Vec::new(),
+        Vec::new(),
+    );
+    outer.instances.push(super::super::Instance {
+        name: "mid".into(),
+        unit: g_children(),
+        conns: vec![
+            ("step".into(), "step".into()),
+            ("value".into(), "value".into()),
+        ],
+    });
+    let m = lean(&outer);
+    for part in [
+        "namespace «C»",
+        "namespace «Top»",
+        "namespace «Outer»",
+        "  «mid» : «Top».State\n",
+        "let «r_mid» := «Top».step s'.«mid» {",
+    ] {
+        assert!(m.contains(part), "missing `{part}` in\n{m}");
+    }
+}
+
+#[test]
+fn the_parents_reset_goes_down_as_the_netlist_sends_it() {
+    // The parent declares no `rst`: the child is given the parent's Bool.
+    let m = lean(&g_children());
+    assert!(m.contains("«rst» := i'.«rst» }"), "{m}");
+    assert!(!m.contains("!= 0#1"), "{m}");
+    // The parent declares it, one bit: the child is given its test.
+    let m = lean(&parent(|u| {
+        u.ports.push(("rst".into(), Kind::In, 1, "clk"))
+    }));
+    assert!(m.contains("«rst» := (i'.«rst» != 0#1) }"), "{m}");
 }

@@ -82,10 +82,15 @@ model prints each child's model first, in its namespace, and then the
 parent's: its \code{State} holds each child's \code{State} under the
 instance's name, its \code{init} each child's \code{init}, and its
 \code{step} is each child's \code{step}, given the inputs it is joined
-to and the parent's reset, as a \code{Bool} where the child adds it or
-the one-bit input where it declares it, and collected into the parent's
-outputs, with the checks and assumptions of all and the cover points of
-all in order. A replay of such a unit takes the parent's inputs and
+to, and collected into the parent's outputs, with the checks and
+assumptions of all and the cover points of all in order.
+A child that does not declare \code{rst} is given the parent's reset:
+the parent's \code{Bool} where the parent does not declare it either,
+and the test of its one-bit input where it does.
+A child that declares \code{rst} is joined to the parent's input like any
+other.
+A port of a child and the port of the parent it is joined to are of one
+width, or the unit is refused. A replay of such a unit takes the parent's inputs and
 outputs, and each child's registers and memories by path, the
 instance's name, a dot and the child's own name, as \code{ticker.count}.
 

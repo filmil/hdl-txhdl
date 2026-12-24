@@ -848,6 +848,13 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
                      the parent: a tie, a wire or another child"
                 )
                 })?;
+            if c.2 != p.2 {
+                return Err(format!(
+                    "the port `{cp}` of `{name}` is {} bits wide, joined to \
+                     `{pp}` of the parent, which is {} bits wide",
+                    c.2, p.2
+                ));
+            }
             match (c.1, p.1) {
                 (Kind::In, Kind::In) => {
                     if ins.iter().any(|(x, _)| *x == cp) {
@@ -882,6 +889,19 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
             ins,
             outs,
         });
+    }
+    // A child's name is a field of the parent's state, in scope for the
+    // fields after it: it must not be a namespace of the model, or a name
+    // the model binds, or a later child's type would resolve to the
+    // field.
+    if let Some(k) = kids.iter().find(|k| {
+        spaces.contains(&k.name) || SHADOWED.contains(&k.name.as_str())
+    }) {
+        return Err(format!(
+            "a child named `{}`, which is a namespace of the model or a name \
+             it binds",
+            k.name
+        ));
     }
     if clocks.iter().any(|c| *c != clocks[0]) {
         return Err("children on more than one clock".to_string());

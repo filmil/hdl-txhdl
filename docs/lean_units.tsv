@@ -1,7 +1,10 @@
 # The Lean gate's verdict on every unit of the single-process examples
-# (no join, no foreign module), measured with the gate of issue 2112
-# (child units joined only to the parent's ports) by lowering each and
-# asking the gate.
+# (no join, no foreign module), measured with the gate of issue 2112 by
+# lowering each and asking the gate.
+# The rows of the child units (ex_lanes, ex_mesh, ex_ports, ex_start,
+# ex_tie) are measured with the gate that admits children joined only to
+# the parent's ports; every other row is as the previous table has it, to
+# be measured again when the branches that change it are merged.
 # Columns: example, unit, group, and for an admitted unit its replay,
 # else the gate's reason.
 ex_alu	alu	admitted	replayed; signed less-than flipped to unsigned
