@@ -230,6 +230,16 @@ fn parse(text: &str) -> Result<Module> {
             continue;
         }
         let toks = tokens(line);
+        // An `init` attribute is of a wire, and only of the one that follows
+        // it: before any other construct it would wait, and be taken by the
+        // next wire.
+        if pending_init.is_some()
+            && !matches!(toks[0].as_str(), "attribute" | "wire")
+        {
+            return Err(format!(
+                "an init attribute that is not on a wire, before: {line}"
+            ));
+        }
         match toks[0].as_str() {
             "attribute" => {
                 if toks.get(1).map(|t| t.as_str()) == Some("\\init") {
@@ -310,7 +320,6 @@ fn parse(text: &str) -> Result<Module> {
                 if cell.is_some() {
                     return Err("a cell inside a cell".into());
                 }
-                pending_init = None;
                 let kind = toks.get(1).ok_or("a cell without a type")?.clone();
                 let name = toks.get(2).ok_or("a cell without a name")?.clone();
                 cell = Some(Cell {
@@ -408,6 +417,20 @@ fn is_ff(kind: &str) -> bool {
             | "$_SDFF_PN0_"
             | "$_SDFF_PN1_"
     )
+}
+
+/// Whether a cell kind, which is not a supported flip-flop, holds state:
+/// a flip-flop or a latch of any kind, a set-reset cell, a memory or a
+/// state machine, in Yosys's word-level names (`$adff`) and its gate-level
+/// ones (`$_DFF_N_`, `$_DLATCH_P_`, `$_SR_PP_`), and the flip-flops
+/// without a clock port (`$ff`, `$_FF_`). Yosys writes the gate-level
+/// names in capitals, so the kind is read in lower case.
+fn holds_state(kind: &str) -> bool {
+    let k = kind.to_ascii_lowercase();
+    k.trim_matches(|c| c == '$' || c == '_') == "ff"
+        || ["dff", "latch", "mem", "sr", "fsm"]
+            .iter()
+            .any(|w| k.contains(w))
 }
 
 /// Where one bit of a wire's value comes from.
@@ -549,11 +572,7 @@ impl<'a> Net<'a> {
         }
         for (ci, c) in m.cells.iter().enumerate() {
             let ff = is_ff(&c.kind);
-            if !ff
-                && ["dff", "latch", "mem", "sr", "fsm"]
-                    .iter()
-                    .any(|k| c.kind.contains(k))
-            {
+            if !ff && holds_state(&c.kind) {
                 return Err(format!(
                     "the cell type {} ({}) holds state, and the tool reads only the plain flip-flops of its table",
                     c.kind, c.name
@@ -1032,6 +1051,12 @@ impl<'a> Net<'a> {
             }
         }
         for (lhs, rhs) in &m.aliases {
+            if matches!(lhs, Target::Wire(w) | Target::Bit(w, _) if *w == clock)
+            {
+                return Err(format!(
+                    "the clock {clock} is the target of a connection, and only the registers' clock port may read it"
+                ));
+            }
             if reads_clock(rhs) {
                 let l = match lhs {
                     Target::Wire(w) | Target::Bit(w, _) => w,

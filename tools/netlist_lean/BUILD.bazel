@@ -187,6 +187,15 @@ genrule(
 
 # The same four Verilog bugs, plus a synthesis bug planted directly in
 # the synthesized gate netlist (flipping the first `$_XOR_` to `$_XNOR_`).
+# The gate-level file has no theorem about the start, so the copy with
+# another initial value has nothing to break there, and no gate-level
+# netlist is made of it.
+_DIGIT_GATES_COPIES = [
+    name
+    for name, _, _ in _DIGIT_PLANTED
+    if name != "init1"
+]
+
 [genrule(
     name = "digit_gates_planted_%s_il" % name,
     srcs = [":digit_planted_%s.v" % name],
@@ -196,7 +205,7 @@ genrule(
         ":rtlil.sh",
         "//third_party/yosys:tree",
     ],
-) for name, _, _ in _DIGIT_PLANTED]
+) for name in _DIGIT_GATES_COPIES]
 
 genrule(
     name = "digit_gates_planted_synth_il",
@@ -205,13 +214,7 @@ genrule(
     cmd = "sed '0,/cell \\$$_XOR_ /s//cell \\$$_XNOR_ /' $< > $@ && ! cmp -s $< $@",
 )
 
-# The gate-level file has no theorem about the start, so the copy with
-# another initial value has nothing to break there.
-_DIGIT_GATES_PLANTED = [
-    name
-    for name, _, _ in _DIGIT_PLANTED
-    if name != "init1"
-] + ["synth"]
+_DIGIT_GATES_PLANTED = _DIGIT_GATES_COPIES + ["synth"]
 
 [genrule(
     name = "digit_gates_planted_%s_net" % name,
