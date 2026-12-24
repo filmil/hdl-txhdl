@@ -94,6 +94,18 @@ width, or the unit is refused. A replay of such a unit takes the parent's inputs
 outputs, and each child's registers and memories by path, the
 instance's name, a dot and the child's own name, as \code{ticker.count}.
 
+A registered channel between children (issue 2112) is printed as a
+model of its own, once for each width of data: its state is the buffer of
+two of the netlist's channel module, \code{head}, \code{tail} and a valid
+bit of each, what it shows its two ends is a function of that state, and
+one edge moves into it what the sender offers and out of it what the
+receiver takes, the take first.
+The parent's \code{State} holds each channel's, its \code{step} gives
+each child what the channels show, steps the children, and steps each
+channel on what they drove.
+A replay of such a unit lists each channel's state as it starts and
+leaves it out of the comparison, since no run shows it.
+
 \code{ex\_formal} prints the model of its digit with \code{--lean}.
 \code{//lib/examples:ex\_formal\_lean\_test} holds it to
 \code{lib/lean/ex\_formal.lean}, and the tests of the module hold a
