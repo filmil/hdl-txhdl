@@ -171,13 +171,13 @@ refused by name.
 
 There are 55 examples with one process and no foreign module. Of them,
 50 lower 77 units between them, four lower none, and one,
-\code{ex\_clock}, is not built as a program. The gate admits 28 of the
+\code{ex\_clock}, is not built as a program. The gate admits 29 of the
 77 units, listed in
-Table~\ref{tab:l-admitted}, and refuses 49, grouped by reason in
+Table~\ref{tab:l-admitted}, and refuses 48, grouped by reason in
 Table~\ref{tab:l-refused}. Both tables are rendered from
 \code{docs/lean\_units.tsv}, which records the gate's verdict on every
-one of those units with the child units of issue~2112 as far as a
-wrapper of one child.
+one of those units with the child units of issue~2112 as far as units
+whose children are joined only to the parent's ports.
 
 \begin{table}[t]
 \centering
@@ -260,8 +260,9 @@ admitted and replayed.
 Most refusals now are of two kinds: expression forms still outside the
 gate's table, a literal in a comparison and a bitwise condition among
 them, which keep most of the units with channels out, and child units,
-of which a wrapper of one child is admitted and the rest wait for the
-channel between children and for the units under them. Widening the
+of which those whose children are joined only to the parent's ports are
+admitted, and the rest wait for the channel between children, the
+constant tie and the units under them. Widening the
 gate for them is issue~2112. Units of several processes and units with a
 foreign module are outside the survey altogether.
 
