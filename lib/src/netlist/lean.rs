@@ -995,9 +995,16 @@ impl<'a> Gate<'a> {
         matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=")
     }
 
-    /// A comparison of a name and a name, a number, or a `Bits` literal.
+    /// A comparison of a name, or a zero extension of one or of a part
+    /// of one, and a name, a number, or a `Bits` literal.
     fn compare(&mut self, a: &Expr, b: &Expr) -> Result<(), String> {
-        self.named(a)?;
+        match a {
+            Expr::Zext(x, m) => {
+                self.widened(x, *m)?;
+                self.row("compare_zext")?;
+            }
+            a => self.named(a)?,
+        }
         match b {
             Expr::Num(k) => self.num(*k)?,
             Expr::Bits(..) => {
@@ -1007,6 +1014,57 @@ impl<'a> Gate<'a> {
             b => self.named(b)?,
         }
         self.row("compare")
+    }
+
+    /// What a zero extension to `m` bits on the left of a comparison
+    /// extends (issue 2112, `compare_zext`): a name, a slice of a name
+    /// inside its width, or a bit of a name at a number below its width,
+    /// each narrower than `m`. The comparison is evaluated at the wider
+    /// of its two sides, as Verilog has it.
+    fn widened(&mut self, x: &Expr, m: usize) -> Result<(), String> {
+        let (n, w) = match x {
+            Expr::Name(n) => (n, self.width(n)),
+            Expr::Slice(a, lo, len) => match &**a {
+                Expr::Name(n) if *len >= 1 && lo + len <= self.width(n) => {
+                    (n, *len)
+                }
+                a => {
+                    return Err(format!(
+                        "a slice of {}, or past the top, widened on the \
+                         left of a comparison",
+                        kind(a)
+                    ))
+                }
+            },
+            Expr::Index(a, i) => match (&**a, &**i) {
+                (Expr::Name(n), Expr::Num(k))
+                    if self.mem(n).is_none() && *k < self.width(n) as u128 =>
+                {
+                    (n, 1)
+                }
+                _ => {
+                    return Err(format!(
+                        "a bit of {} at {}, or past the top, widened on the \
+                         left of a comparison",
+                        kind(a),
+                        kind(i)
+                    ))
+                }
+            },
+            x => {
+                return Err(format!(
+                    "a zero extension of {} on the left of a comparison",
+                    kind(x)
+                ))
+            }
+        };
+        if m <= w {
+            return Err(format!(
+                "a zero extension of {w} bits to {m}, which does not widen \
+                 it, on the left of a comparison"
+            ));
+        }
+        self.name(n)
     }
 
     fn num(&mut self, k: u128) -> Result<(), String> {

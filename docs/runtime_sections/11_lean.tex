@@ -199,7 +199,10 @@ one-bit name or literal, a comparison, or a bitwise operator again;
 \code{bitwise\_bits}, a one-bit literal as an operand of a nested
 bitwise operator (wide literals stay refused under the one-bit rule);
 \code{compare\_bits}, a \code{Bits} literal on the right of a
-comparison with a name; and \code{cond\_bitwise}, a bitwise operator
+comparison with a name; \code{compare\_zext}, a zero extension on the
+left of a comparison, of a name, a slice inside a name or a bit of a
+name at a number, each narrower than the extension; and
+\code{cond\_bitwise}, a bitwise operator
 over one-bit operands as a condition, true when not nought as Verilog's
 \code{if} has it. One bit,
 so that Verilog's widening of an operand to its context, and \code{!}
