@@ -1879,6 +1879,22 @@ impl Lowered {
         // group's field, may already have: a bare group's fields above
         // all. Refused here, naming the name (issue 1647).
         self.refuse_group_clashes();
+        // A state field (register or memory) and a plain port of `run`
+        // share the module namespace in VHDL and Verilog; refuse a
+        // clash plainly (issue 2071).
+        for (f, fk, _, _) in &self.fields {
+            if !matches!(fk, Some(Kind::Reg) | Some(Kind::Mem)) {
+                continue;
+            }
+            assert!(
+                !self.ports.iter().any(|(p, pk, _, _)| {
+                    p == f && matches!(pk, Kind::In | Kind::Out)
+                }),
+                "the field `{f}` of `{}` has the name of a port of `run`; \
+                 rename one",
+                self.name
+            );
+        }
         // An unregistered channel may not close a loop of wires
         // through the children (issue 1293).
         self.refuse_comb_loops();
@@ -5853,6 +5869,20 @@ mod tests {
         for s in &sigs {
             assert!(s.contains(" := "), "missing initial value: {s}\n{h}");
         }
+    }
+
+    /// A state field with the same name as a port of `run` is refused
+    /// plainly by `checked` (issue 2071).
+    #[test]
+    #[should_panic(
+        expected = "the field `p` of `keep` has the name of a port of `run`; rename one"
+    )]
+    fn a_field_clashing_with_a_port_is_refused() {
+        let mut net = three_regs();
+        net.name = "keep".into();
+        net.fields.push(("p", Some(Kind::Reg), 3, 0));
+        net.ports.push(("p".into(), Kind::In, 3, "clk"));
+        let _ = net.checked();
     }
 
     /// A signed compare against a number sizes the number to the other

@@ -1518,8 +1518,8 @@ waveform(
         "//b/tx_valid=>b",
         "//raster/inflight=>inflight",
     ],
-    from_tick = 1540,
-    until = 1665,
+    from_tick = 765,
+    until = 875,
     width = 8.2,
 )
 
@@ -1540,8 +1540,8 @@ waveform(
         "//raster/finished=>finished",
         "//idle=>idle",
     ],
-    from_tick = 1968,
-    until = 2130,
+    from_tick = 1165,
+    until = 1327,
     width = 8.2,
 )
 

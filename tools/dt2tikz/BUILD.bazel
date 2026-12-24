@@ -32,3 +32,12 @@ sh_test(
     args = ["$(rootpath :dt2tikz)"],
     data = [":dt2tikz"],
 )
+
+# A `--from` window past the end of the trace fails the build rather
+# than drawing an empty waveform (issue 2074).
+sh_test(
+    name = "past_end_test",
+    srcs = ["past_end_test.sh"],
+    args = ["$(rootpath :dt2tikz)"],
+    data = [":dt2tikz"],
+)

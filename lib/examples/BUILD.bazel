@@ -1605,6 +1605,33 @@ _COND_BITWISE_REPLAYS = [
     rejects = {":" + ex + "_replay_wrong": words},
 ) for ex, _, _, words in _COND_BITWISE_REPLAYS]
 
+# The unit newly admitted by widening `slt` to any target width
+# (issue 2112): ex_alu's Alu. The planted copy flips signed less-than
+# (`BitVec.slt`) to unsigned (`BitVec.ult`).
+genrule(
+    name = "ex_alu_replay",
+    outs = ["ex_alu_replay.lean"],
+    cmd = "$(execpath :ex_alu_lean) > $@",
+    tools = [":ex_alu_lean"],
+)
+
+genrule(
+    name = "ex_alu_replay_wrong",
+    srcs = [":ex_alu_replay"],
+    outs = ["ex_alu_replay_wrong.lean"],
+    cmd = "sed \"s/BitVec.slt/BitVec.ult/\" $< > $@ && ! cmp -s $< $@",
+)
+
+lean_check(
+    name = "ex_alu_replay_test",
+    srcs = [":ex_alu_replay"],
+    rejects = {
+        ":ex_alu_replay_wrong": (
+            "proved that the proposition && runStates init replayInputs = replayExpected"
+        ),
+    },
+)
+
 [genrule(
     name = ex + "_replay",
     outs = [ex + "_replay.lean"],
@@ -2060,6 +2087,19 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# ex_alu replayed in Lean (issue 2112, widened slt).
+rust_binary(
+    name = "ex_alu_lean",
+    srcs = [
+        "ex_alu.rs",
+        "ex_alu_lean.rs",
+    ],
+    crate_root = "ex_alu_lean.rs",
+    edition = "2021",
+    deps = ["//lib:txhdl"],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # Arrays of ports inside a struct of ports, and field paths in an array
 # passed to a child (issue 1636):
 #   bazel run //lib/examples:ex_port_arrays
@@ -2136,6 +2176,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_loop_lean.rs",
         "ex_phases_lean.rs",
         "ex_cond_bitwise_lean.rs",
+        "ex_alu_lean.rs",
         "ex_group.rs",
         "ex_port_arrays.rs",
         "ex_value_arrays.rs",
