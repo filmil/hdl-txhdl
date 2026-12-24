@@ -41,7 +41,7 @@ jobs:
         run: |
           set -o errexit -o nounset -o pipefail
           mkdir -p .ci
-          rm -f .ci/steps.log .ci/targets .ci/bazel.log
+          rm -f .ci/steps.log .ci/targets .ci/query.err .ci/bazel.log
           {
           echo "== check the host"
           archive=/data/tools/archives/FPGAs_AdaptiveSoCs_Unified_SDI_2025.2_1114_2157_1.tar
@@ -121,12 +121,12 @@ jobs:
             exit 1
           }
           cat .ci/query.err
-          echo "== build" >> .ci/steps.log
-          echo "$targets" > .ci/targets
           if [ -z "$targets" ]; then
-            echo "no target carries vivado_ci"
+            echo "no target carries vivado_ci" | tee -a .ci/steps.log
             exit 0
           fi
+          echo "$targets" > .ci/targets
+          echo "== build" >> .ci/steps.log
           echo "$targets"
           flock -w 5400 /data/cache/vivado-install/vivado.lock \
             bazel ${RUNNER_BAZEL_STARTUP_FLAGS:-} build ${RUNNER_BAZEL_FLAGS:-} \
@@ -147,9 +147,9 @@ jobs:
           {
             echo "vivado run ${GITHUB_RUN_NUMBER} on ${GITHUB_SHA} (${GITHUB_EVENT_NAME}, ${GITHUB_REF_NAME}): ${{ job.status }}"
             echo "host: $(hostname)"
-            # The last step named is the one the run ended in.
-            echo "=== steps ==="
+            echo "=== the step it ended in, and the last lines printed ==="
             if [ -s .ci/steps.log ]; then
+              grep '^== ' .ci/steps.log | tail -n 1
               tail -n 25 .ci/steps.log | cut -c1-300
             else
               echo "(no step started)"
@@ -178,6 +178,9 @@ jobs:
               .ci/bazel.log 2>/dev/null | tail -20 || echo "(no bazel log)"
           } > .ci/record.txt 2>&1 || echo "(record incomplete)" >> .ci/record.txt
           cat .ci/record.txt
+          # The workspace may outlive the run: a later one that stops before
+          # its first step must not find this one's files.
+          rm -f .ci/steps.log .ci/targets .ci/query.err .ci/bazel.log
           d=$(mktemp -d)
           url="https://ci:${GITHUB_TOKEN}@git.hdlfactory.com/${GITHUB_REPOSITORY}.git"
           if git -C "$d" clone -q --depth 1 --branch ci-stats "$url" . 2>/dev/null; then
