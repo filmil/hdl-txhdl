@@ -2204,9 +2204,53 @@ refused!(
     parent(|u| push(u, drive("value", num(1))))
 );
 refused!(
-    a_parent_with_a_net_between_children,
-    "children joined by a net",
+    a_parent_with_a_wire_between_children,
+    "children joined by a wire or an unregistered channel",
     parent(|u| u.nets.push(("link".into(), Kind::Out, 1, "clk")))
+);
+refused!(
+    a_field_beside_children_that_is_no_array_of_them,
+    "a field `c` that is no child, no register and no memory",
+    parent(|u| {
+        u.fields.push(("c", None, 0, 0));
+        u.instances[0].name = "c_x".into();
+    })
+);
+/// An array of children is one field of the parent's, `Units<T, N>`,
+/// with no kind, and its children are instances `<field>_<index>`.
+#[test]
+fn the_field_of_an_array_of_children_is_no_refusal() {
+    let mut u = parent(|u| {
+        u.fields.push(("c", None, 0, 0));
+        u.instances[0].name = "c_0".into();
+    });
+    let m = lean(&u);
+    assert!(m.contains("«c_0» : «C».State"), "{m}");
+    // Another field beside it is still refused, by its name.
+    u.fields.push(("k", None, 8, 0));
+    refuses(u, "a field `k` that is no child, no register and no memory");
+}
+
+// A constant `c` beside a child that lives in a field named `c_0` would
+// pass by names alone: the instance is called `c_0`. The child's own
+// field is in the list, which is what tells the two apart.
+refused!(
+    a_constant_named_as_the_array_of_a_child_beside_it,
+    "a field `c` that is no child, no register and no memory",
+    parent(|u| {
+        u.fields.push(("c", None, 8, 0));
+        u.fields.push(("c_0", None, 0, 0));
+        u.instances[0].name = "c_0".into();
+    })
+);
+// The instances of an array are `f_0` to `f_{N-1}`, with no gap.
+refused!(
+    an_array_of_children_with_a_gap,
+    "a field `c` that is no child, no register and no memory",
+    parent(|u| {
+        u.fields.push(("c", None, 0, 0));
+        u.instances[0].name = "c_1".into();
+    })
 );
 refused!(
     a_child_the_gate_refuses,
