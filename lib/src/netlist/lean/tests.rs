@@ -2207,6 +2207,25 @@ refused!(
     if_not(Expr::Not(Box::new(bin("==", n("count"), num(1)))))
 );
 refused!(
+    an_operand_of_logic_that_is_not_not_of_a_comparison,
+    "`!` of `!` or `~`",
+    drives_count(bin(
+        "&&",
+        Expr::Not(Box::new(Expr::Not(Box::new(bin("==", n("count"), num(1)))))),
+        bin("==", n("count"), num(1))
+    ))
+);
+refused!(
+    a_condition_that_is_not_of_an_output,
+    "a read of `flag`, which is no register, input or wire",
+    with(|u| {
+        u.ports.push(("flag".to_string(), Kind::Out, 1, "clk"));
+        let arm =
+            (Expr::Not(Box::new(n("flag"))), vec![drive("count", num(0))]);
+        push(u, Stmt::If(vec![arm], Vec::new()));
+    })
+);
+refused!(
     an_operand_of_logic_that_is_not_of_a_wide_name,
     "`!` of the name `count`",
     drives_count(bin(

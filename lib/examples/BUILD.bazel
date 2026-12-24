@@ -1603,8 +1603,10 @@ _BLINKY_REPLAYS = [
 # ex_if's Pulser (issue 2112, `else_if` and `cond_not`). The first
 # planted copy cuts the chain at the second arm, which is then taken
 # beside the first where both conditions hold, as on the run's first
-# edge, a reset while idle with `go` high; the second drops the `~` of
-# the second arm's condition.
+# edge, a reset while idle with `go` high. In the second copy the second
+# arm gives way to the third where both hold, as if the third came first,
+# which shows on an idle edge with the count left at one. The third drops
+# the `~` of the second arm's condition.
 genrule(
     name = "ex_if_replay",
     outs = ["ex_if_replay.lean"],
@@ -1614,6 +1616,7 @@ genrule(
 
 _IF_WRONG = {
     "chain": "s/^  else if ((~~~«busy») != 0#1) then/  if ((~~~«busy») != 0#1) then/",
+    "order": "s/^  else if ((~~~«busy») != 0#1) then/  else if (((~~~«busy») != 0#1) \\&\\& («count» != 1#4)) then/",
     "not": "s/^  else if ((~~~«busy») != 0#1) then/  else if («busy» != 0#1) then/",
 }
 
