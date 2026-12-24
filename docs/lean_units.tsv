@@ -1,6 +1,6 @@
 # The Lean gate's verdict on every unit of the single-process examples
 # (no join, no foreign module), measured with the gate of issue 2112
-# (piece 4a, widened slt) by lowering each and asking the gate.
+# (compare_zext and bitwise_cond) by lowering each and asking the gate.
 # Columns: example, unit, group, and for an admitted unit its replay,
 # else the gate's reason.
 ex_alu	alu	admitted	replayed; signed less-than flipped to unsigned
@@ -32,23 +32,23 @@ ex_mem	scratch	admitted	replayed; four planted copies
 ex_mems	ways	a synchroniser or an array of registers	a synchroniser's registers or an array of registers
 ex_mesh	mesh	child units	children
 ex_mesh	mesh_nodes_0	child units	children
-ex_mesh	mesh_nodes_0_req	an expression form outside the table	& as a condition, in the wire dn
-ex_mesh	mesh_nodes_0_rsp	an expression form outside the table	& as a condition, in the wire dn
+ex_mesh	mesh_nodes_0_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
+ex_mesh	mesh_nodes_0_rsp	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
 ex_mesh	mesh_nodes_1	child units	children
-ex_mesh	mesh_nodes_1_req	an expression form outside the table	& as a condition, in the wire dn
-ex_mesh	mesh_nodes_1_rsp	an expression form outside the table	& as a condition, in the wire dn
+ex_mesh	mesh_nodes_1_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
+ex_mesh	mesh_nodes_1_rsp	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
 ex_mesh	mesh_nodes_2	child units	children
-ex_mesh	mesh_nodes_2_req	an expression form outside the table	& as a condition, in the wire dn
-ex_mesh	mesh_nodes_2_rsp	an expression form outside the table	& as a condition, in the wire dn
+ex_mesh	mesh_nodes_2_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
+ex_mesh	mesh_nodes_2_rsp	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
 ex_mesh	mesh_nodes_3	child units	children
-ex_mesh	mesh_nodes_3_req	an expression form outside the table	& as a condition, in the wire dn
-ex_mesh	mesh_nodes_3_rsp	an expression form outside the table	& as a condition, in the wire dn
+ex_mesh	mesh_nodes_3_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
+ex_mesh	mesh_nodes_3_rsp	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
 ex_mesh	mesh_nodes_4	child units	children
-ex_mesh	mesh_nodes_4_req	an expression form outside the table	& as a condition, in the wire dn
-ex_mesh	mesh_nodes_4_rsp	an expression form outside the table	& as a condition, in the wire dn
+ex_mesh	mesh_nodes_4_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
+ex_mesh	mesh_nodes_4_rsp	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
 ex_mesh	mesh_nodes_5	child units	children
-ex_mesh	mesh_nodes_5_req	an expression form outside the table	& as a condition, in the wire dn
-ex_mesh	mesh_nodes_5_rsp	an expression form outside the table	& as a condition, in the wire dn
+ex_mesh	mesh_nodes_5_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
+ex_mesh	mesh_nodes_5_rsp	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
 ex_mul	mac	an expression form outside the table	an extension of a zero extension that does not widen it, in the wire product
 ex_names	names	an expression form outside the table	a slice where a name is required
 ex_ops	ops	a value hoisted into a temporary	a value the netlist hoists into a temporary
