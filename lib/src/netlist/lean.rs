@@ -760,13 +760,27 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
     if !l.aliases.is_empty() || !l.axi_ports.is_empty() {
         return Err("a port traced or written under another name".to_string());
     }
-    if l.procs.iter().any(|p| !p.body.is_empty())
-        || !l.fields.is_empty()
-        || !l.wires.is_empty()
-    {
-        return Err("children and a process, a register or a wire of its \
-                    own"
-        .to_string());
+    if l.procs.iter().any(|p| !p.body.is_empty()) {
+        return Err("children and a process of its own".to_string());
+    }
+    // A field of no kind passes only as the field a child lives in, the
+    // one an instance is named for; any other, a constant or a type the
+    // model does not know, is refused by name.
+    for (n, k, _, _) in &l.fields {
+        if k.is_some() {
+            return Err(format!(
+                "children and a register or a memory `{n}` of its own"
+            ));
+        }
+        if !l.instances.iter().any(|i| i.name == *n) {
+            return Err(format!(
+                "children and a field `{n}` that is no child, no register \
+                 and no memory"
+            ));
+        }
+    }
+    if let Some((n, _)) = l.wires.first() {
+        return Err(format!("children and a wire `{n}` of its own"));
     }
     let ns = camel(&l.name);
     if !plain(&ns) || SHADOWED.contains(&ns.as_str()) {

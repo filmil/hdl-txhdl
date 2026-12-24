@@ -242,6 +242,17 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# The Lean model of a parent the macro lowered: the field a child lives
+# in passes, a constant or a register of the parent's own beside it is
+# refused by name (issue 2112).
+rust_test(
+    name = "children_lean_test",
+    srcs = ["tests/children_lean.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # Two processes, each a state machine with a counted loop (#1893).
 rust_test(
     name = "counters_test",

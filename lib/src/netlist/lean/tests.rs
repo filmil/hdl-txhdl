@@ -1904,17 +1904,29 @@ fn parent(f: impl FnOnce(&mut Lowered)) -> Lowered {
 
 refused!(
     a_parent_that_has_a_wire_of_its_own,
-    "a wire of its own",
+    "a wire `w` of its own",
     parent(|u| u.wires.push(("w".into(), num(1))))
 );
 refused!(
     a_parent_that_has_a_register_of_its_own,
-    "a register",
+    "a register or a memory `r` of its own",
     parent(|u| u.fields.push(("r", Some(Kind::Reg), 1, 0)))
 );
 refused!(
+    a_parent_with_a_constant_beside_its_child,
+    "a field `k` that is no child, no register and no memory",
+    parent(|u| u.fields.push(("k", None, 8, 0)))
+);
+/// The field a child lives in has no kind, and is no refusal: the
+/// model of the parent is the same with it as without.
+#[test]
+fn the_field_a_child_lives_in_is_no_refusal() {
+    let with_field = parent(|u| u.fields.push(("c", None, 0, 0)));
+    assert_eq!(lean(&with_field), lean(&g_children()));
+}
+refused!(
     a_parent_that_has_a_process_of_its_own,
-    "a process",
+    "a process of its own",
     parent(|u| push(u, drive("value", num(1))))
 );
 refused!(
