@@ -1132,8 +1132,9 @@ impl<'a> Gate<'a> {
 
     /// `&&` or `||` of two operands: names, which is the row `logic`, or
     /// conditions themselves, comparisons, `!` of one, `~` of a one-bit
-    /// name, or `&&` and `||` again, which is `logic_nested`. The Verilog writer prints each as
-    /// Verilog's logical operator, a one-bit value, and so does the model.
+    /// name, or `&&` and `||` again, which is `logic_nested`. The Verilog
+    /// writer prints each as Verilog's logical operator, a one-bit value,
+    /// and so does the model.
     fn logic(&mut self, a: &Expr, b: &Expr) -> Result<(), String> {
         let named = |x: &Expr| matches!(x, Expr::Name(_));
         if named(a) && named(b) {
