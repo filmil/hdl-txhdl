@@ -618,11 +618,12 @@ fn g_signed_ops() -> Lowered {
         "signed_ops",
         &[("r", 4)],
         &[("a", 4), ("c", 4), ("b", 8), ("s", 3)],
-        &[("lt", 1), ("sh", 8)],
+        &[("lt", 1), ("ltw", 8), ("sh", 8)],
         Vec::new(),
         vec![
             drive("r", n("a")),
             drive("lt", bin("<s", n("a"), n("c"))),
+            drive("ltw", bin("<s", n("a"), n("c"))),
             drive("sh", bin(">>>", n("b"), n("s"))),
         ],
     )

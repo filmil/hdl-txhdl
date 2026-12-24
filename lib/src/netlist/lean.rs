@@ -644,8 +644,8 @@ fn wire_loop(wires: &[(String, Expr)]) -> bool {
 /// - `logic`, `&&` or `||` of two names;
 /// - `not_bool`, `!` of a comparison; `not_bits`, `~` of a name;
 /// - `shift`, `<<` or `>>` of a name by a name or a number;
-/// - `slt` and `sshr`, `<s` of two names of one width driven into one
-///   bit, and `>>>` of a name by a name driven at the name's width,
+/// - `slt` and `sshr`, `<s` of two names of one width driven into any
+///   width, and `>>>` of a name by a name driven at the name's width,
 ///   each only as the whole of what is driven;
 /// - `cond`, a choice on a name or a comparison between two of: a name,
 ///   a number, an `arith`;
@@ -1178,7 +1178,7 @@ impl<'a> Gate<'a> {
             }
             Expr::Bin("<s", a, b)
                 if whole
-                    && w == 1
+                    && w >= 1
                     && matches!((&**a, &**b), (Expr::Name(x), Expr::Name(y))
                         if self.width(x) == self.width(y)) =>
             {
@@ -1697,7 +1697,7 @@ impl Model<'_> {
             let (wa, wb) = (self.sw(a), self.sw(b));
             let num = |x: &Expr| matches!(x, Expr::Num(_));
             let fits = if *op == "<s" {
-                w == 1 && wa == wb && self.l.ewidth(a) == wa
+                w >= 1 && wa == wb && self.l.ewidth(a) == wa
             } else {
                 w == wa && self.l.ewidth(a) == wa
             };
@@ -1709,7 +1709,7 @@ impl Model<'_> {
             }
             let (x, y) = (atom(self.own(a)), atom(self.own(b)));
             return if *op == "<s" {
-                bit(format!("(BitVec.slt {x} {y})"))
+                ext(bit(format!("(BitVec.slt {x} {y})")), 1, w)
             } else {
                 format!("({x}.sshiftRight {y}.toNat)")
             };

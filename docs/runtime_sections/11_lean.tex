@@ -206,6 +206,8 @@ so that Verilog's widening of an operand to its context, and \code{!}
 against \code{\~{}}, cannot differ from the model's; wider operands
 are refused by name. The printer renders each operand at its context's
 width, \code{\~{}} after widening, as Verilog's rules have it.
+\code{slt} accepts any target width, zero-extending the one-bit result
+of \code{<s} to the destination's width.
 
 What the model establishes and what it trusts, which units of the
 examples the gate admits and refuses and why, and which are not
