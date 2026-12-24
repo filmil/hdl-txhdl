@@ -20,6 +20,8 @@ structure Outputs where
   «wider» : BitVec 1
   «narrower» : BitVec 1
   «number» : BitVec 1
+  «past» : BitVec 1
+  «lit» : BitVec 1
 deriving Repr, DecidableEq
 
 /-- The registers before the first edge. -/
@@ -42,7 +44,7 @@ def step (s' : State) (i' : Inputs) : Result := Id.run do
   let «c» := i'.«c»
   let «f» := i'.«f»
   let mut n' := s'
-  let mut o' : Outputs := { «name» := 0#1, «part» := 0#1, «one» := 0#1, «wider» := 0#1, «narrower» := 0#1, «number» := 0#1 }
+  let mut o' : Outputs := { «name» := 0#1, «part» := 0#1, «one» := 0#1, «wider» := 0#1, «narrower» := 0#1, «number» := 0#1, «past» := 0#1, «lit» := 0#1 }
   let mut asserts' := true
   let mut assumes' := true
   let mut covers' : List String := []
@@ -53,6 +55,8 @@ def step (s' : State) (i' : Inputs) : Result := Id.run do
   o' := { o' with «wider» := (BitVec.ofBool (BitVec.ult ((«s».setWidth 4).setWidth 8) «c»)) }
   o' := { o' with «narrower» := (BitVec.ofBool (BitVec.ult («f».setWidth 8) («s».setWidth 8))) }
   o' := { o' with «number» := (BitVec.ofBool ((«s».setWidth 8) == 3#8)) }
+  o' := { o' with «past» := (BitVec.ofBool (((«s».setWidth 8).setWidth 9) == 256#9)) }
+  o' := { o' with «lit» := (BitVec.ofBool ((«s».setWidth 8) == 0b00000101#8)) }
   if i'.«rst» then
     n' := «CompareZext».init
     asserts' := true

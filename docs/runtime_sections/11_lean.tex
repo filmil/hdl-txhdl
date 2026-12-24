@@ -196,14 +196,16 @@ gate admits; \code{cond\_nested}, a literal or a choice as a choice's
 branch; \code{bitwise\_nested}, an operand of a bitwise operator
 inside another that is one bit wide: a one-bit name, \code{\~{}} of a
 one-bit name or literal, a comparison, or a bitwise operator again;
-\code{bitwise\_cond}, a choice as such an operand, on a name or a
-comparison, between one-bit names or choices of the same kind;
+\code{bitwise\_cond}, a choice as an operand of a bitwise operator,
+itself inside another or not, on a name or a comparison, between one-bit
+names or choices of the same kind;
 \code{bitwise\_bits}, a one-bit literal as an operand of a nested
 bitwise operator (wide literals stay refused under the one-bit rule);
 \code{compare\_bits}, a \code{Bits} literal on the right of a
-comparison with a name; \code{compare\_zext}, a zero extension on the
-left of a comparison, of a name, a slice inside a name or a bit of a
-name at a number, each narrower than the extension; and
+comparison; \code{compare\_zext}, a zero extension on the left of a
+comparison, of a name, a slice inside a name or a bit of a name, not a
+memory, at a number below its width, each narrower than the extension;
+and
 \code{cond\_bitwise}, a bitwise operator
 over one-bit operands as a condition, true when not nought as Verilog's
 \code{if} has it. One bit,

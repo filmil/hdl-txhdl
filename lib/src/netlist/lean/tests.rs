@@ -765,7 +765,9 @@ fn g_compares() -> Lowered {
 
 /// Comparisons whose left side is zero-extended (issue 2112,
 /// `compare_zext`): a name, a slice and a bit, against a right side of
-/// the extension's width, a wider one, a narrower one and a number.
+/// the extension's width, a wider one, a narrower one, a number, a
+/// number past the extension's width, which widens both sides as the
+/// Verilog writer has it, and a literal.
 fn g_compare_zext() -> Lowered {
     let zext = |x: Expr, m: usize| Expr::Zext(Box::new(x), m);
     let slice = |x: &str, lo, len| Expr::Slice(Box::new(n(x)), lo, len);
@@ -781,6 +783,8 @@ fn g_compare_zext() -> Lowered {
             ("wider", 1),
             ("narrower", 1),
             ("number", 1),
+            ("past", 1),
+            ("lit", 1),
         ],
         Vec::new(),
         vec![
@@ -791,8 +795,22 @@ fn g_compare_zext() -> Lowered {
             drive("wider", bin("<", zext(n("s"), 4), n("c"))),
             drive("narrower", bin(">", zext(n("s"), 8), n("f"))),
             drive("number", bin("==", zext(n("s"), 8), num(3))),
+            drive("past", bin("==", zext(n("s"), 8), num(256))),
+            drive(
+                "lit",
+                bin("==", zext(n("s"), 8), Expr::Bits(8, "00000101".into())),
+            ),
         ],
     )
+}
+
+/// The Verilog gives a number past the extension's width its own width,
+/// nine bits here, as the model of `compare_zext` does: neither cuts it.
+#[test]
+fn a_number_past_an_extension_keeps_its_bits_in_the_verilog() {
+    let e = bin("==", Expr::Zext(Box::new(n("s")), 8), num(256));
+    let v = super::super::vexpr(&e, &g_compare_zext());
+    assert_eq!(v, "({{6{1'b0}}, s} == 9'h100)");
 }
 
 /// A choice as an operand of a bitwise operator (issue 2112,
