@@ -32,22 +32,22 @@ ex_map	decode	a field neither a register nor a memory	a field map_rw that is nei
 ex_mem	scratch	admitted	replayed; four planted copies
 ex_mems	ways	a synchroniser or an array of registers	a synchroniser's registers or an array of registers
 ex_mesh	mesh	child units	children joined by a net or a channel of the parent's, which the model does not hold yet
-ex_mesh	mesh_nodes_0	child units	a child `req` that the gate refuses: a zero extension where a name is required, in the wire `dn`
+ex_mesh	mesh_nodes_0	admitted	model elaborated, no replay of its own; its switches are replayed alone
 ex_mesh	mesh_nodes_0_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
 ex_mesh	mesh_nodes_0_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
-ex_mesh	mesh_nodes_1	child units	a child `req` that the gate refuses: a zero extension where a name is required, in the wire `dn`
+ex_mesh	mesh_nodes_1	admitted	same model as mesh_nodes_0, checked, no replay of its own; its switches are replayed alone
 ex_mesh	mesh_nodes_1_req	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mesh	mesh_nodes_1_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
-ex_mesh	mesh_nodes_2	child units	a child `req` that the gate refuses: a zero extension where a name is required, in the wire `dn`
+ex_mesh	mesh_nodes_2	admitted	same model as mesh_nodes_0, checked, no replay of its own; its switches are replayed alone
 ex_mesh	mesh_nodes_2_req	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mesh	mesh_nodes_2_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
-ex_mesh	mesh_nodes_3	child units	a child `req` that the gate refuses: a zero extension where a name is required, in the wire `dn`
+ex_mesh	mesh_nodes_3	admitted	same model as mesh_nodes_0, checked, no replay of its own; its switches are replayed alone
 ex_mesh	mesh_nodes_3_req	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mesh	mesh_nodes_3_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
-ex_mesh	mesh_nodes_4	child units	a child `req` that the gate refuses: a zero extension where a name is required, in the wire `dn`
+ex_mesh	mesh_nodes_4	admitted	same model as mesh_nodes_0, checked, no replay of its own; its switches are replayed alone
 ex_mesh	mesh_nodes_4_req	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mesh	mesh_nodes_4_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
-ex_mesh	mesh_nodes_5	child units	a child `req` that the gate refuses: a zero extension where a name is required, in the wire `dn`
+ex_mesh	mesh_nodes_5	admitted	same model as mesh_nodes_0, checked, no replay of its own; its switches are replayed alone
 ex_mesh	mesh_nodes_5_req	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mesh	mesh_nodes_5_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mul	mac	an expression form outside the table	an extension of a zero extension that does not widen it, in the wire product
