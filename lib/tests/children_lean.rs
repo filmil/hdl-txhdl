@@ -95,7 +95,7 @@ fn a_derived_parent_of_one_child_is_modelled_with_its_child() {
     let net = Shell::lowered("shell");
     assert_eq!(refusal(&net), None);
     let text = lean(&net);
-    assert!(text.contains("namespace «Ticker»"), "{text}");
+    assert!(text.contains("namespace «ShellTicker»"), "{text}");
     assert!(text.contains("namespace «Shell»"), "{text}");
 }
 
