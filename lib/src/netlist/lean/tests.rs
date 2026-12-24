@@ -453,6 +453,37 @@ fn g_bitwise_bit() -> Lowered {
     )
 }
 
+/// A sum inside a sum (issue 2112, `arith_nested`), of four-bit names:
+/// driven into eight bits, where the inner carry is kept, and into four,
+/// where it is cut; on the right of a wider name; and with a number wider
+/// than the name beside it.
+fn g_arith_nested() -> Lowered {
+    let ab = || bin("+", n("a"), n("b"));
+    unit(
+        "arith_nested",
+        &[("r", 4)],
+        &[("a", 4), ("b", 4), ("c", 4), ("d", 8)],
+        &[("kept", 8), ("cut", 4), ("right", 8), ("number", 4)],
+        Vec::new(),
+        vec![
+            drive("r", n("a")),
+            drive("kept", bin("+", ab(), n("c"))),
+            drive("cut", bin("+", ab(), n("c"))),
+            drive("right", bin("+", n("d"), ab())),
+            drive("number", bin("+", bin("+", n("a"), num(20)), n("b"))),
+        ],
+    )
+}
+
+/// The Verilog of a nested sum casts nothing, so its own rule widens the
+/// inner sum to what the whole is driven into, as the model has it.
+#[test]
+fn a_nested_sum_is_written_without_a_width() {
+    let e = bin("+", bin("+", n("a"), n("b")), n("c"));
+    let v = super::super::vexpr(&e, &g_arith_nested());
+    assert_eq!(v, "((a + b) + c)");
+}
+
 fn g_checks() -> Lowered {
     unit(
         "checks",
@@ -1217,6 +1248,11 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         include_str!("../../../lean/bitwise_bit.lean"),
     ),
     (
+        "arith_nested",
+        g_arith_nested,
+        include_str!("../../../lean/arith_nested.lean"),
+    ),
+    (
         "checks",
         g_checks,
         include_str!("../../../lean/checks.lean"),
@@ -1396,6 +1432,7 @@ fn every_row_of_the_gate_has_a_golden() {
         "cond_operator",
         "cond_bit",
         "bitwise_bit",
+        "arith_nested",
         "check",
         "name",
         "bits",
@@ -3271,6 +3308,48 @@ refused!(
     an_operator_between_two_numbers,
     "where a name is required",
     drives_count(bin("<", num(1), num(2)))
+);
+/// `(count - step) + count` and its like, for each operator that is not
+/// admitted inside a sum.
+#[test]
+fn no_operator_but_a_sum_is_inside_a_sum() {
+    for op in ["-", "*", "/", "%", "&", "|", "^", "<<", ">>"] {
+        refuses(
+            drives_count(bin("+", bin(op, n("count"), n("step")), n("count"))),
+            &format!("`{op}` as an operand of arithmetic"),
+        );
+    }
+}
+/// `count * (count + step)` and its like, for each operator that takes no
+/// sum.
+#[test]
+fn a_sum_is_inside_no_operator_but_a_sum() {
+    let sum = || bin("+", n("count"), n("step"));
+    for op in ["-", "*", "/", "%"] {
+        refuses(
+            drives_count(bin(op, n("count"), sum())),
+            "`+` as an operand of arithmetic",
+        );
+    }
+    refuses(drives_count(bin("&", n("count"), sum())), "takes one bit");
+}
+refused!(
+    a_sum_of_a_choice,
+    "a choice as an operand of arithmetic",
+    drives_count(bin(
+        "+",
+        Expr::Cond(
+            Box::new(n("step")),
+            Box::new(n("count")),
+            Box::new(n("step"))
+        ),
+        n("count")
+    ))
+);
+refused!(
+    an_inner_sum_of_two_numbers,
+    "`+` as an operand of arithmetic",
+    drives_count(bin("+", bin("+", num(1), num(2)), n("count")))
 );
 refused!(
     an_operand_of_arithmetic,

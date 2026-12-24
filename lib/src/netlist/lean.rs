@@ -2335,6 +2335,24 @@ impl<'a> Gate<'a> {
         }
     }
 
+    /// An operand of `+`: what any arithmetic takes, or a sum again
+    /// (issue 2112, `arith_nested`), two numbers alone excepted. Verilog
+    /// evaluates the inner sum at the width of the outer one's context,
+    /// so a carry out of its own width is kept where there is room; the
+    /// model prints it at that width.
+    fn sum_operand(&mut self, x: &Expr) -> Result<(), String> {
+        match x {
+            Expr::Bin("+", p, q)
+                if !matches!((&**p, &**q), (Expr::Num(_), Expr::Num(_))) =>
+            {
+                self.sum_operand(p)?;
+                self.sum_operand(q)?;
+                self.row("arith_nested")
+            }
+            x => self.operand(x),
+        }
+    }
+
     /// A value: what a register or an output is driven with (`whole`),
     /// or what a wire is. `w` is what it is assigned to.
     fn value(&mut self, e: &Expr, w: usize, whole: bool) -> Result<(), String> {
@@ -2371,8 +2389,13 @@ impl<'a> Gate<'a> {
                     self.bit_operand(b)?;
                     return self.row("bitwise_nested");
                 }
-                self.operand(a)?;
-                self.operand(b)?;
+                if *op == "+" {
+                    self.sum_operand(a)?;
+                    self.sum_operand(b)?;
+                } else {
+                    self.operand(a)?;
+                    self.operand(b)?;
+                }
                 self.row(if bitwise { "bitwise" } else { "arith" })
             }
             Expr::Bin(op, a, b) if Self::compare_op(op) => self.compare(a, b),
