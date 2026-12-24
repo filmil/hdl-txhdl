@@ -5,6 +5,7 @@
 use std::marker::PhantomData;
 use txhdl::comp::trace::{stop, Wave};
 use txhdl::comp::{signal, Clock, DefaultClock, Out, Reg, Running, Unit};
+use txhdl::netlist::Lowered;
 use txhdl::types::{Bit, U};
 use txhdl::{lower, when, Trace};
 
@@ -56,6 +57,11 @@ impl BlinkyConfig for Sim {
     const BLINK_HZ: u64 = 1;
 }
 
+/// The simulated build under the name its VHDL goes by.
+pub fn for_vhdl() -> Lowered {
+    Blinky::<Sim>::lowered("blinky")
+}
+
 fn main() {
     // The wire lives here. The blinky gets the driving end, the
     // testbench keeps the reading end, and no unit has to hold either.
@@ -95,5 +101,5 @@ fn main() {
     // of the config, and each lowering has its own.
     print!("\n{}", Blinky::<Sim>::verilog("blinky_sim"));
     print!("\n{}", Blinky::<Board>::verilog("blinky_board"));
-    txhdl::netlist::write_vhdl_from_env(&Blinky::<Sim>::lowered("blinky"));
+    txhdl::netlist::write_vhdl_from_env(&for_vhdl());
 }

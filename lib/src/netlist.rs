@@ -303,7 +303,7 @@ impl<T: Value + Copy + 'static, const D: usize, const N: usize, C: Clock> Port
 /// A type argument held and no value: nothing the netlist has, so the
 /// field is in no list of fields. By its type and not for want of a
 /// kind, which a constant or a child has too (issue 2112).
-impl<T> Port for PhantomData<T> {
+impl<T: ?Sized> Port for PhantomData<T> {
     fn entries(
         _: &'static str,
     ) -> Vec<(&'static str, Option<Kind>, usize, usize)> {

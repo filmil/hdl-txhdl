@@ -7,7 +7,7 @@ use std::marker::PhantomData;
 use txhdl::comp::trace::Kind;
 use txhdl::comp::{Clock, DefaultClock, Out, Reg, Unit, Wire};
 use txhdl::netlist::lean::lean;
-use txhdl::netlist::Fields;
+use txhdl::netlist::{Fields, Port};
 use txhdl::types::U;
 use txhdl::{lower, Trace};
 
@@ -74,6 +74,16 @@ fn a_phantom_field_is_no_array() {
     let net = Beside::<Two>::lowered("beside");
     assert!(net.arrays.is_empty(), "arrays: {:?}", net.arrays);
     assert!(net.verilog().contains("reg [3:0] r_0"), "the register");
+    // An array's registers are refused by the gate, and these are not one.
+    let model = lean(&net);
+    assert!(model.contains("«r_0» : BitVec 4"), "the model: {model}");
+}
+
+/// A type argument need not have a size, as `PhantomData`'s need not.
+#[test]
+fn a_phantom_of_an_unsized_type_is_a_field_too() {
+    let entries = <PhantomData<[u8]> as Port>::entries("p");
+    assert!(entries.is_empty(), "entries: {entries:?}");
 }
 
 /// A wire of the unit's own, which the model does not cover.

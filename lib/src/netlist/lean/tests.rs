@@ -246,14 +246,15 @@ fn g_else_if() -> Lowered {
 }
 
 /// `~` of a one-bit name where a condition stands (issue 2112,
-/// `cond_not`): in an arm, doubled, and under `&&` and `||`.
+/// `cond_not`): in an arm, doubled, under `&&` and `||`, as what a choice
+/// chooses on, and in a check.
 fn g_cond_not() -> Lowered {
     let not = |x: Expr| Expr::Not(Box::new(x));
     unit(
         "cond_not",
         &[("r", 4)],
         &[("a", 1), ("b", 1), ("d", 2), ("x", 4)],
-        &[("q", 4), ("both", 1), ("mixed", 1)],
+        &[("q", 4), ("both", 1), ("mixed", 1), ("picked", 4)],
         Vec::new(),
         vec![
             Stmt::If(
@@ -273,6 +274,15 @@ fn g_cond_not() -> Lowered {
                     n("a"),
                 ),
             ),
+            drive(
+                "picked",
+                Expr::Cond(
+                    Box::new(not(n("a"))),
+                    Box::new(n("x")),
+                    Box::new(n("r")),
+                ),
+            ),
+            Stmt::Check(Checked::Assert, not(n("b")), "b is low".into()),
         ],
     )
 }
@@ -1807,6 +1817,11 @@ refused!(
     a_choice_on_a_bitwise_condition_in_a_bitwise,
     "`&` as the condition of a choice that is an operand",
     flag_and_choice(bin("&", n("f"), n("f")), n("f"), n("f"))
+);
+refused!(
+    a_choice_on_a_not_in_a_bitwise,
+    "`!` or `~` as the condition of a choice that is an operand",
+    flag_and_choice(Expr::Not(Box::new(n("f"))), n("f"), n("f"))
 );
 refused!(
     an_inner_choice_on_a_logic_condition_in_a_bitwise,

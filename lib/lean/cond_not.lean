@@ -17,6 +17,7 @@ structure Outputs where
   «q» : BitVec 4
   «both» : BitVec 1
   «mixed» : BitVec 1
+  «picked» : BitVec 4
 deriving Repr, DecidableEq
 
 /-- The registers before the first edge. -/
@@ -40,7 +41,7 @@ def step (s' : State) (i' : Inputs) : Result := Id.run do
   let «d» := i'.«d»
   let «x» := i'.«x»
   let mut n' := s'
-  let mut o' : Outputs := { «q» := 0#4, «both» := 0#1, «mixed» := 0#1 }
+  let mut o' : Outputs := { «q» := 0#4, «both» := 0#1, «mixed» := 0#1, «picked» := 0#4 }
   let mut asserts' := true
   let mut assumes' := true
   let mut covers' : List String := []
@@ -53,6 +54,8 @@ def step (s' : State) (i' : Inputs) : Result := Id.run do
   o' := { o' with «q» := «r» }
   o' := { o' with «both» := (BitVec.ofBool (((~~~«a») != 0#1) && ((~~~(~~~«b»)) != 0#1))) }
   o' := { o' with «mixed» := (BitVec.ofBool (((BitVec.ofBool (((~~~«b») != 0#1) || ((BitVec.ofBool («d» == 1#2)) != 0#1))) != 0#1) && («a» != 0#1))) }
+  o' := { o' with «picked» := (if ((~~~«a») != 0#1) then «x» else «r») }
+  asserts' := asserts' && ((~~~«b») != 0#1) -- b is low
   if i'.«rst» then
     n' := «CondNot».init
     asserts' := true

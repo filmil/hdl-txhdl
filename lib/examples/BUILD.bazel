@@ -1570,35 +1570,41 @@ _PHASE_REPLAYS = [
 
 # ex_blinky's unit at its two builds (issue 2112): its type argument is
 # held in a `PhantomData`, which is no part of the netlist. The
-# simulated build's planted copy wraps its count one edge late. The
-# board's replay is the start of its period only, and its copy counts by
-# two.
-_BLINKY_REPLAYS = [
-    ("sim", "s/«count» == 15#32/«count» == 16#32/"),
-    ("board", "s/(«count» + 1#32)/(«count» + 2#32)/"),
-]
+# simulated build's planted copies wrap its count one edge late, and hold
+# its LED on one edge long. The board's replay is the start of its period
+# only, before its LED turns, and its copy counts by two.
+_BLINKY_REPLAYS = {
+    "sim": {
+        "wrong": "s/«count» == 15#32/«count» == 16#32/",
+        "wrong_led": "s/BitVec.ult «count» 8#32/BitVec.ule «count» 8#32/",
+    },
+    "board": {
+        "wrong": "s/(«count» + 1#32)/(«count» + 2#32)/",
+    },
+}
 
 [genrule(
     name = "ex_blinky_%s_replay" % build,
     outs = ["ex_blinky_%s_replay.lean" % build],
     cmd = "$(execpath :ex_blinky_lean) --%s > $@" % build,
     tools = [":ex_blinky_lean"],
-) for build, _ in _BLINKY_REPLAYS]
+) for build in _BLINKY_REPLAYS]
 
 [genrule(
-    name = "ex_blinky_%s_replay_wrong" % build,
+    name = "ex_blinky_%s_replay_%s" % (build, which),
     srcs = [":ex_blinky_%s_replay" % build],
-    outs = ["ex_blinky_%s_replay_wrong.lean" % build],
+    outs = ["ex_blinky_%s_replay_%s.lean" % (build, which)],
     cmd = "sed \"%s\" $< > $@ && ! cmp -s $< $@" % patch,
-) for build, patch in _BLINKY_REPLAYS]
+) for build, copies in _BLINKY_REPLAYS.items() for which, patch in copies.items()]
 
 [lean_check(
     name = "ex_blinky_%s_replay_test" % build,
     srcs = [":ex_blinky_%s_replay" % build],
     rejects = {
-        ":ex_blinky_%s_replay_wrong" % build: "proved that the proposition && runStates init replayInputs = replayExpected",
+        ":ex_blinky_%s_replay_%s" % (build, which): "proved that the proposition && runStates init replayInputs = replayExpected"
+        for which in copies
     },
-) for build, _ in _BLINKY_REPLAYS]
+) for build, copies in _BLINKY_REPLAYS.items()]
 
 # ex_if's Pulser (issue 2112, `else_if` and `cond_not`). The first
 # planted copy cuts the chain at the second arm, which is then taken
@@ -1606,7 +1612,9 @@ _BLINKY_REPLAYS = [
 # edge, a reset while idle with `go` high. In the second copy the second
 # arm gives way to the third where both hold, as if the third came first,
 # which shows on an idle edge with the count left at one. The third drops
-# the `~` of the second arm's condition.
+# the `~` of the second arm's condition. The last cuts the chain at the
+# third arm, which is then taken beside the first where a reset meets a
+# count of one.
 genrule(
     name = "ex_if_replay",
     outs = ["ex_if_replay.lean"],
@@ -1618,6 +1626,7 @@ _IF_WRONG = {
     "chain": "s/^  else if ((~~~«busy») != 0#1) then/  if ((~~~«busy») != 0#1) then/",
     "order": "s/^  else if ((~~~«busy») != 0#1) then/  else if (((~~~«busy») != 0#1) \\&\\& («count» != 1#4)) then/",
     "not": "s/^  else if ((~~~«busy») != 0#1) then/  else if («busy» != 0#1) then/",
+    "last": "s/^  else if ((BitVec.ofBool («count» == 1#4)) != 0#1) then/  if ((BitVec.ofBool («count» == 1#4)) != 0#1) then/",
 }
 
 [genrule(

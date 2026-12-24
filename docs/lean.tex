@@ -169,8 +169,9 @@ Table~\ref{tab:l-admitted}, and refuses 34, grouped by reason in
 Table~\ref{tab:l-refused}. Both tables are rendered from
 \code{docs/lean\_units.tsv}, which records the gate's verdict on every
 one of those units. Eleven of the 43 are switches of \code{ex\_mesh}
-that have the same model as its first, which is checked, and are
-replayed through it.
+that have the same model as its first, and a twelfth, the unit
+\code{blinky} of \code{ex\_blinky}, has that of \code{blinky\_sim}.
+Each of the twelve is checked to have it, and is replayed through it.
 
 \begin{table}[t]
 \centering
@@ -251,13 +252,17 @@ from a part of the packet, and a choice under a bitwise operator
 (\code{bitwise\_cond}), for the room at the output it takes.
 
 The counter of \code{ex\_blinky} is built with two periods, one for
-simulation and one for a board. The simulated build is replayed for two
-and a half periods, so its wrap is in the run. The board's build wraps
-once in a hundred million edges, so only its first four edges are
-replayed, and that it wraps is shown through the simulated build alone.
-The run of \code{ex\_if} takes every arm of its \code{else if}, and has
-edges where two arms' conditions hold at once, so a copy that breaks
-the order of the arms fails.
+simulation and one for a board, and the example lowers it three times:
+the simulated build as \code{blinky\_sim}, for the Verilog it prints,
+and again as \code{blinky}, for its VHDL, and the board's as
+\code{blinky\_board}. The simulated build is replayed for two and a
+half periods, so its wraps and its LED's turns are in the run. The
+board's LED turns only after fifty million edges and its count wraps
+after a hundred million, so only its first four edges are replayed, and
+that it does either is shown through the simulated build alone. The run
+of \code{ex\_if} takes every arm of its \code{if}, and has edges
+where two arms' conditions hold at once, so a copy that breaks the order
+of the arms fails.
 
 A unit of several waits is lowered to a phase register and conditions
 on it. The gate admits the forms those conditions take:

@@ -7,9 +7,10 @@
 //! The run asserts that every arm is taken, the second with `go` and
 //! without, and that there are edges where two arms' conditions hold at
 //! once and the later arm would have done something else: a reset while
-//! idle with `go` high, and an idle edge with the count left at one.
-//! Those are what tell a chain that takes the first from one that does
-//! not.
+//! idle with `go` high, a reset while busy with the count at one, and an
+//! idle edge with the count left at one. Those are what tell a chain that
+//! takes the first from one that does not. It also asserts a run of
+//! length nought, whose count goes down past nought.
 #[path = "ex_if.rs"]
 #[allow(dead_code)]
 mod if_ex;
@@ -26,8 +27,9 @@ fn value(probes: &[Probe], path: &str) -> u128 {
 
 /// Reset, `go` and the length, an edge each: a reset with `go` high, a
 /// run of three, an idle edge with the count left at one, a run of two
-/// while `go` stays high, and a reset in the middle of a run of four.
-const SCRIPT: [(bool, bool, u8); 16] = [
+/// while `go` stays high, a reset in the middle of a run of four, one
+/// where a run of one would end, and the start of a run of nought.
+const SCRIPT: [(bool, bool, u8); 21] = [
     (true, true, 3),
     (false, true, 3),
     (false, false, 3),
@@ -44,6 +46,11 @@ const SCRIPT: [(bool, bool, u8); 16] = [
     (false, true, 1),
     (false, false, 1),
     (false, false, 1),
+    (false, true, 1),
+    (true, false, 1),
+    (false, true, 0),
+    (false, false, 0),
+    (false, false, 0),
 ];
 
 fn main() {
@@ -73,6 +80,7 @@ fn main() {
     let mut cycles = Vec::new();
     let mut arms = [false; 5];
     let (mut reset_over_go, mut idle_over_last) = (false, false);
+    let (mut reset_over_last, mut below_nought) = (false, false);
     for (r, g, l) in SCRIPT {
         rst_out.set(r);
         go_out.set(g);
@@ -91,6 +99,8 @@ fn main() {
         arms[arm] = true;
         reset_over_go |= r && idle && g && l != 0;
         idle_over_last |= !r && idle && last;
+        reset_over_last |= r && !idle && last;
+        below_nought |= !r && !idle && count.get().raw() == 0;
         let edge = now();
         sim.cycle();
         cycles.push(Cycle {
@@ -114,6 +124,8 @@ fn main() {
     assert_eq!(arms, [true; 5], "every arm, the second with go and without");
     assert!(reset_over_go, "a reset while idle, with go high");
     assert!(idle_over_last, "an idle edge with the count at one");
+    assert!(reset_over_last, "a reset while busy, with the count at one");
+    assert!(below_nought, "a run of length nought, counted down");
     let net = if_ex::Pulser::lowered("pulser");
     print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
 }

@@ -5,14 +5,14 @@
 //!
 //! The simulated build, of a period of 16, runs for two and a half
 //! periods, so its counter wraps twice. The board's wraps once in a
-//! hundred million edges, so only its start is replayed, and nothing
-//! here says that it wraps: that is the simulated build's to show, the
-//! same body with another constant.
+//! hundred million edges and its LED turns once in fifty million, so only
+//! its start is replayed, and nothing here says that it does either: that
+//! is the simulated build's to show, the same body with other constants.
 #[path = "ex_blinky.rs"]
 #[allow(dead_code)]
 mod blinky_ex;
 
-use blinky_ex::{Blinky, BlinkyConfig, Board, Sim};
+use blinky_ex::{for_vhdl, Blinky, BlinkyConfig, Board, Sim};
 use txhdl::comp::trace::stop;
 use txhdl::comp::{signal, DefaultClock, Running, Unit};
 use txhdl::netlist::lean::{lean, lean_replay, Cycle};
@@ -57,8 +57,8 @@ fn main() {
         assert_eq!(turns(&cycles), (4, 2), "the LED's turns and the wraps");
         let net = Blinky::<Sim>::lowered("blinky_sim");
         let model = lean(&net);
-        // The example lowers this build a second time, as `blinky`.
-        let mut again = Blinky::<Sim>::lowered("blinky");
+        // What the example lowers for its VHDL, as `blinky`.
+        let mut again = for_vhdl();
         again.name = net.name.clone();
         assert!(lean(&again) == model, "`blinky` has another model");
         print!("{model}{}", lean_replay(&net, &init, &[], &cycles));
