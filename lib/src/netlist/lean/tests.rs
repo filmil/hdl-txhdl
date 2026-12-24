@@ -2782,3 +2782,367 @@ fn a_child_that_declares_rst_is_joined_to_the_parents_input() {
                 { «step» := i'.«step», «rst» := i'.«rst» }";
     assert!(m.contains(call), "{m}");
 }
+
+/// A port the child does not have is a refusal that `admitted`'s result
+/// holds, not a panic of the netlist's `joins` (the critic's finding on
+/// #2136).
+#[test]
+fn a_join_of_a_port_the_child_lacks_is_an_err() {
+    let u =
+        parent(|u| u.instances[0].conns.push(("nope".into(), "step".into())));
+    let why = super::wiring(&u).err().expect("a refusal, not a panic");
+    assert!(
+        why.contains("a joined port `nope` of `c`, which the child does not"),
+        "{why}"
+    );
+    let why = admitted(&u).err().expect("a refusal, not a panic");
+    assert!(why.contains("a joined port `nope` of `c`"), "{why}");
+}
+
+/// A parent of two levels of children: `outer` holds `mid`, which is
+/// `g_children`, which holds the counter `c`.
+fn three_levels() -> Lowered {
+    let mut outer = unit(
+        "outer",
+        &[],
+        &[("step", 2)],
+        &[("value", 4)],
+        Vec::new(),
+        Vec::new(),
+    );
+    outer.instances.push(super::super::Instance {
+        name: "mid".into(),
+        unit: g_children(),
+        conns: vec![
+            ("step".into(), "step".into()),
+            ("value".into(), "value".into()),
+        ],
+    });
+    outer
+}
+
+/// The replay of a parent of two children has each child's registers by
+/// its path, one record inside the other.
+#[test]
+fn a_replay_of_two_children_gives_each_its_registers() {
+    let e = Cycle {
+        inputs: vec![("step", 1)],
+        reset: false,
+        state: vec![("a.count", 1), ("b.count", 1)],
+        words: vec![],
+        outputs: vec![("value_a", 0), ("value_b", 0)],
+    };
+    let m = lean_replay(
+        &two_children(),
+        &[("a.count", 0), ("b.count", 0)],
+        &[],
+        &[e],
+    );
+    assert!(
+        m.contains(
+            "init = { «a» := { «count» := 0#4 }, \
+             «b» := { «count» := 0#4 } }"
+        ),
+        "{m}"
+    );
+    assert!(
+        m.contains("«a» := { «count» := 1#4 }, «b» := { «count» := 1#4 }"),
+        "{m}"
+    );
+}
+
+/// A register three levels down is by its whole path, `mid.c.count`.
+#[test]
+fn a_replay_three_levels_down_names_the_register_by_its_path() {
+    let e = Cycle {
+        inputs: vec![("step", 1)],
+        reset: false,
+        state: vec![("mid.c.count", 1)],
+        words: vec![],
+        outputs: vec![("value", 0)],
+    };
+    let m = lean_replay(&three_levels(), &[("mid.c.count", 0)], &[], &[e]);
+    assert!(
+        m.contains("init = { «mid» := { «c» := { «count» := 0#4 } } }"),
+        "{m}"
+    );
+}
+
+/// A replay of a path the unit has not is refused by name.
+#[test]
+#[should_panic(expected = "the unit has no register `mid.count`")]
+fn a_replay_of_a_register_at_the_wrong_depth() {
+    let e = Cycle {
+        inputs: vec![("step", 1)],
+        reset: false,
+        state: vec![("mid.count", 1)],
+        words: vec![],
+        outputs: vec![("value", 0)],
+    };
+    lean_replay(&three_levels(), &[("mid.count", 0)], &[], &[e]);
+}
+
+/// A child with a memory: the memory's words are given by its path, and
+/// the first words it starts with are in the record of the child.
+#[test]
+fn a_replay_of_a_child_with_a_memory_gives_its_words_by_path() {
+    let mut top = unit(
+        "memtop",
+        &[],
+        &[("ra", 2)],
+        &[("q", 4), ("p", 4)],
+        Vec::new(),
+        Vec::new(),
+    );
+    top.instances.push(super::super::Instance {
+        name: "k".into(),
+        unit: g_mem_init(),
+        conns: vec![
+            ("ra".into(), "ra".into()),
+            ("q".into(), "q".into()),
+            ("p".into(), "p".into()),
+        ],
+    });
+    let e = Cycle {
+        inputs: vec![("ra", 1)],
+        reset: false,
+        state: vec![("k.r", 5)],
+        words: vec![("k.m", vec![3, 5, 0, 0])],
+        outputs: vec![("q", 5), ("p", 0)],
+    };
+    let m =
+        lean_replay(&top, &[("k.r", 0)], &[("k.m", vec![3, 5, 0, 0])], &[e]);
+    assert!(m.contains("«k» := { «r» := 0#4, «m» := "), "{m}");
+    assert!(m.contains("«k» := { «r» := 5#4, «m» := "), "{m}");
+}
+
+/// A child that is wider than 256 bits makes the parent's replay raise
+/// Lean's threshold, though no port of the parent is: the widest value
+/// is looked for down the children.
+#[test]
+fn the_widest_value_is_looked_for_down_the_children() {
+    let wide = unit(
+        "wide",
+        &[("big", 300)],
+        &[("a", 8)],
+        &[("q", 8)],
+        Vec::new(),
+        vec![
+            drive("big", Expr::Zext(Box::new(n("a")), 300)),
+            drive("q", n("a")),
+        ],
+    );
+    let mut top = unit(
+        "widetop",
+        &[],
+        &[("a", 8)],
+        &[("q", 8)],
+        Vec::new(),
+        Vec::new(),
+    );
+    top.instances.push(super::super::Instance {
+        name: "w".into(),
+        unit: wide,
+        conns: vec![("a".into(), "a".into()), ("q".into(), "q".into())],
+    });
+    assert_eq!(super::widest_of(&top), 300);
+}
+
+/// The channel unit of the tests below: a pass-through with the channel
+/// ports of `g_chan_parts`, a receiving end `inp` and a sending end
+/// `out` of 8 bits, joined to the child as they are.
+fn chan_parent() -> Lowered {
+    let mut top = unit("chtop", &[], &[], &[], Vec::new(), Vec::new());
+    top.ports.push(("inp".to_string(), Kind::Rx, 8, "clk"));
+    top.ports.push(("out".to_string(), Kind::Tx, 8, "clk"));
+    top.instances.push(super::super::Instance {
+        name: "k".into(),
+        unit: g_chan_parts(),
+        conns: vec![("inp".into(), "inp".into()), ("out".into(), "out".into())],
+    });
+    top
+}
+
+/// A channel port joined to the parent's is the three plain parts of it,
+/// on both sides.
+#[test]
+fn a_channel_port_is_joined_part_by_part() {
+    let m = lean(&chan_parent());
+    let call = "let «r_k» := «ChanParts».step s'.«k» { \
+                «inp_data» := i'.«inp_data», \
+                «inp_valid» := i'.«inp_valid», \
+                «out_ready» := i'.«out_ready», \
+                «rst» := i'.«rst» }";
+    assert!(m.contains(call), "{m}");
+    for out in ["inp_ready", "out_data", "out_valid"] {
+        let part = format!("«{out}» := «r_k».out.«{out}»");
+        assert!(m.contains(&part), "missing `{part}` in\n{m}");
+    }
+}
+
+refused!(
+    a_sending_end_joined_to_a_receiving_one,
+    "against its direction",
+    {
+        let mut u = chan_parent();
+        u.ports[0].1 = Kind::Tx;
+        u
+    }
+);
+refused!(
+    a_channel_port_of_another_width_than_the_parents,
+    "the port `inp_data` of `k` is 8 bits wide, joined to `inp_data` of the \
+     parent, which is 4 bits wide",
+    {
+        let mut u = chan_parent();
+        u.ports[0].2 = 4;
+        u
+    }
+);
+refused!(
+    a_channel_port_joined_twice,
+    "the port `inp_data` of `k` joined twice",
+    {
+        let mut u = chan_parent();
+        u.instances[0].conns.push(("inp".into(), "inp".into()));
+        u
+    }
+);
+
+/// A channel through three levels is joined part by part at each, and
+/// the gate admits it.
+#[test]
+fn a_channel_through_three_levels_is_admitted() {
+    let mut outer = unit("chouter", &[], &[], &[], Vec::new(), Vec::new());
+    outer.ports.push(("inp".to_string(), Kind::Rx, 8, "clk"));
+    outer.ports.push(("out".to_string(), Kind::Tx, 8, "clk"));
+    outer.instances.push(super::super::Instance {
+        name: "mid".into(),
+        unit: chan_parent(),
+        conns: vec![("inp".into(), "inp".into()), ("out".into(), "out".into())],
+    });
+    let m = lean(&outer);
+    let call = "let «r_mid» := «Chtop».step s'.«mid» { \
+                «inp_data» := i'.«inp_data», \
+                «inp_valid» := i'.«inp_valid», \
+                «out_ready» := i'.«out_ready», \
+                «rst» := i'.«rst» }";
+    assert!(m.contains(call), "{m}");
+    assert!(m.contains("namespace «Chouter»"), "{m}");
+}
+
+/// A child that declares `rst` under a parent that does not takes it
+/// from another one-bit input of the parent, a join like any other.
+#[test]
+fn a_child_rst_is_joined_to_another_input_of_a_parent_without_one() {
+    let m = lean(&parent(|u| {
+        u.ports.push(("go".into(), Kind::In, 1, "clk"));
+        u.instances[0]
+            .unit
+            .ports
+            .push(("rst".into(), Kind::In, 1, "clk"));
+        u.instances[0].conns.push(("rst".into(), "go".into()));
+    }));
+    let call = "let «r_c» := «C».step s'.«c» \
+                { «step» := i'.«step», «rst» := i'.«go» }";
+    assert!(m.contains(call), "{m}");
+}
+
+refused!(
+    a_child_rst_joined_to_nothing,
+    "the input `rst` of `c` joined to nothing",
+    parent(|u| {
+        u.ports.push(("go".into(), Kind::In, 1, "clk"));
+        u.instances[0]
+            .unit
+            .ports
+            .push(("rst".into(), Kind::In, 1, "clk"));
+    })
+);
+
+/// The parent's reset goes down every level as the netlist sends it: the
+/// level that declares `rst` takes the one-bit input, and the children
+/// below it the Bool the test of it gives.
+#[test]
+fn the_reset_goes_down_three_levels() {
+    let mut outer = three_levels();
+    outer.ports.push(("rst".into(), Kind::In, 1, "clk"));
+    let m = lean(&outer);
+    let top = "let «r_mid» := «Top».step s'.«mid» \
+               { «step» := i'.«step», «rst» := (i'.«rst» != 0#1) }";
+    let leaf = "let «r_c» := «C».step s'.«c» \
+                { «step» := i'.«step», «rst» := i'.«rst» }";
+    assert!(m.contains(top), "{m}");
+    assert!(m.contains(leaf), "{m}");
+}
+
+/// A child named like the binding of another child's step, `r_` and
+/// the name, is no collision: the binding is of the model's step, the
+/// name a field of its state, and `camel` writes no namespace with an
+/// underscore.
+#[test]
+fn a_child_named_like_anothers_binding_is_no_collision() {
+    let mut top = unit(
+        "pair",
+        &[],
+        &[("step", 2)],
+        &[("value_a", 4), ("value_b", 4)],
+        Vec::new(),
+        Vec::new(),
+    );
+    for (field, unit, out) in
+        [("a", "ca", "value_a"), ("r_a", "cra", "value_b")]
+    {
+        top.instances.push(super::super::Instance {
+            name: field.into(),
+            unit: counter(unit),
+            conns: vec![
+                ("step".into(), "step".into()),
+                ("value".into(), out.into()),
+            ],
+        });
+    }
+    let m = lean(&top);
+    assert!(m.contains("let «r_a» := «Ca».step s'.«a» {"), "{m}");
+    assert!(m.contains("let «r_r_a» := «Cra».step s'.«r_a» {"), "{m}");
+    assert!(m.contains("«value_a» := «r_a».out.«value»"), "{m}");
+    assert!(m.contains("«value_b» := «r_r_a».out.«value»"), "{m}");
+}
+
+/// A port of the parent named like the binding of a child's step, `r_c`
+/// beside the child `c`, is no collision: the input is read as
+/// `i'.«r_c»` and the output is a field of the record of outputs, and
+/// neither is a local name.
+#[test]
+fn a_port_named_like_a_childs_binding_is_no_collision() {
+    let m = lean(&parent(|u| {
+        u.ports.push(("r_c".into(), Kind::In, 1, "clk"));
+        u.ports[1].0 = "r_c_out".into();
+        u.instances[0].conns[1].1 = "r_c_out".into();
+    }));
+    assert!(m.contains("let «r_c» := «C».step s'.«c» {"), "{m}");
+    assert!(m.contains("«r_c» : BitVec 1"), "{m}");
+    assert!(m.contains("«r_c_out» := «r_c».out.«value»"), "{m}");
+    let m = lean(&parent(|u| {
+        u.ports[1].0 = "r_c".into();
+        u.instances[0].conns[1].1 = "r_c".into();
+    }));
+    assert!(m.contains("let «r_c» := «C».step s'.«c» {"), "{m}");
+    assert!(m.contains("«r_c» := «r_c».out.«value»"), "{m}");
+}
+
+refused!(
+    a_field_named_like_a_childs_binding,
+    "a field `r_c` that is no child, no register and no memory",
+    parent(|u| u.fields.push(("r_c", None, 4, 0)))
+);
+refused!(
+    a_register_named_like_a_childs_binding,
+    "a register or a memory `r_c` of its own",
+    parent(|u| u.fields.push(("r_c", Some(Kind::Reg), 4, 0)))
+);
+refused!(
+    a_wire_named_like_a_childs_binding,
+    "a wire `r_c` of its own",
+    parent(|u| u.wires.push(("r_c".into(), num(1))))
+);
