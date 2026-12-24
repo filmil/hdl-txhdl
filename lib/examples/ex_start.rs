@@ -67,15 +67,16 @@ impl Unit<In<Bit>, Out<U<8>>> for Shell {
 /// The shell's run for `--lean-replay`: the run of `main`, a cycle with
 /// no tick, three ticks, an edge in reset and two after, with the
 /// child's count after every edge. It prints the Lean model of the
-/// ticker inside the shell, the child module the netlist writes, with
-/// the run replayed in it: its start is the one `Default` gave the
-/// child (issue 2105).
+/// shell, which holds the ticker's, with the run replayed in it: the
+/// shell's inputs and outputs, and the child's count by its path,
+/// `ticker.count`. The start is the one `Default` gave the child
+/// (issues 2105 and 2112).
 fn lean_replay_run() {
     let (tick_out, tick) = signal::<Bit, DefaultClock>();
     let (total_out, total) = signal::<U<8>, DefaultClock>();
     let mut shell = Shell::default();
     let count = shell.ticker.count;
-    let init = vec![("count", count.get().raw())];
+    let init = vec![("ticker.count", count.get().raw())];
     let mut sim = Running::new(shell.run(tick, total_out));
     let steps: [(bool, bool); 7] = [
         (false, false),
@@ -94,7 +95,7 @@ fn lean_replay_run() {
         cycles.push(Cycle {
             inputs: vec![("tick", u128::from(t))],
             reset,
-            state: vec![("count", count.get().raw())],
+            state: vec![("ticker.count", count.get().raw())],
             words: vec![],
             outputs: vec![("total", total.get().raw())],
         });
@@ -102,13 +103,7 @@ fn lean_replay_run() {
     set_reset(false);
     stop();
     let net = Shell::lowered("shell");
-    let child = &net
-        .instances
-        .iter()
-        .find(|i| i.name == "ticker")
-        .expect("the shell's ticker")
-        .unit;
-    print!("{}{}", lean(child), lean_replay(child, &init, &[], &cycles));
+    print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
 }
 
 fn main() {
