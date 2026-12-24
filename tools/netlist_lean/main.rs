@@ -243,6 +243,11 @@ fn parse(text: &str) -> Result<Module> {
         match toks[0].as_str() {
             "attribute" => {
                 if toks.get(1).map(|t| t.as_str()) == Some("\\init") {
+                    if pending_init.is_some() {
+                        return Err(format!(
+                            "two init attributes before one wire: {line}"
+                        ));
+                    }
                     let v = toks.get(2).ok_or("an init without a value")?;
                     pending_init = Some(
                         const_bits(v)
