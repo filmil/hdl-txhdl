@@ -2029,6 +2029,23 @@ refused!(
     "starts at",
     with(|u| u.init_regs.push(("count".into(), "10000".into())))
 );
+// The golden `bits` has the index that just fits, three bits into eight
+// (#2134).
+refused!(
+    a_bit_at_a_name_that_can_pass_the_top,
+    "a bit of the name `x` at the name `i`, or past the top",
+    unit(
+        "u",
+        &[("r", 1)],
+        &[("x", 8), ("i", 4)],
+        &[("q", 1)],
+        Vec::new(),
+        vec![
+            drive("r", n("i")),
+            drive("q", Expr::Index(Box::new(n("x")), Box::new(n("i")))),
+        ],
+    )
+);
 refused!(
     a_bit_index_beyond_64_bits,
     "a bit of",
