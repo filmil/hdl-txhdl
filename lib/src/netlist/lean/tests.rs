@@ -2564,3 +2564,20 @@ fn the_parents_reset_goes_down_as_the_netlist_sends_it() {
     }));
     assert!(m.contains("«rst» := (i'.«rst» != 0#1) }"), "{m}");
 }
+
+#[test]
+fn a_child_that_declares_rst_is_joined_to_the_parents_input() {
+    let m = lean(&parent(|u| {
+        u.ports.push(("rst".into(), Kind::In, 1, "clk"));
+        u.instances[0]
+            .unit
+            .ports
+            .push(("rst".into(), Kind::In, 1, "clk"));
+        u.instances[0].conns.push(("rst".into(), "rst".into()));
+    }));
+    assert!(
+        m.contains("«step» := i'.«step», «rst» := i'.«rst» }"),
+        "{m}"
+    );
+    assert!(!m.contains("!= 0#1"), "{m}");
+}
