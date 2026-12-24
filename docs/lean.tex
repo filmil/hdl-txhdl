@@ -179,8 +179,8 @@ Table~\ref{tab:l-refused}. Both tables are rendered from
 one of those units. Eleven of the 47 are switches of \code{ex\_mesh}
 that have the same model as its first, which is checked, and are
 replayed through it, and the six nodes that hold them are units of
-children joined only to their ports, which have the same model as the
-first node, which is checked and which Lean elaborates.
+children joined only to their ports: five of the six have the same
+model as the first, which is checked, and Lean elaborates the first.
 
 \begin{table}[t]
 \centering
@@ -271,7 +271,9 @@ elaborates that model. A node with two joins swapped, planted by the
 program, has another text. A node has no replay of its own, as the
 wrapper of \code{ex\_ports} has none: its two switches are replayed
 alone, and the joins of the node's ports to them are held only by Lean
-accepting the model (issue~2141). The lattice itself,
+accepting the model, which catches an ill-typed join and no other: a
+swap of two channels of one type, made alike in all six nodes, is not
+caught, since the six are compared only with each other (issue~2141). The lattice itself,
 whose nodes are joined by channels, is refused. The gate
 has a row for each of the two forms the switch needs: a zero extension
 on the left of a comparison (\code{compare\_zext}), for a route read
