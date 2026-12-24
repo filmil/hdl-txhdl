@@ -50,15 +50,16 @@
 //! unit with a sending end compares the sender's data only where the
 //! run recorded its valid high, as the Verilog testbench does.
 //!
-//! A memory is a `Vector` of its words in `State`, starting at the words
-//! `Mem::with` gave it, given once, and nought after them, as the
+//! A memory is a `Vector` of its words in `State`, starting at the
+//! words `Mem::with` gave it, given once, and nought after them, as the
 //! writer's `initial` loop has it. It is read and written only at an
 //! address that cannot fall outside it, a name whose every value is
 //! below the number of words or a number below it, since a read outside
-//! is `x` in Verilog. A read sees the words before the edge; a write is
-//! of a whole word, for the next edge, where a register's drive is
-//! admitted, and two writes on one edge land in order, the last winning,
-//! as two non-blocking assignments do.
+//! is `x` in Verilog; a bit of a name is held to the same. A read sees
+//! the words before the edge; a write is of a whole word, for the next
+//! edge, where a register's drive is admitted, and two writes on one
+//! edge land in order, the last winning, as two non-blocking
+//! assignments do.
 //!
 //! The reset follows the netlist. Where the netlist adds the reset port,
 //! `Inputs.rst` is a `Bool`, and a reset puts every register back to the
@@ -848,17 +849,20 @@ impl<'a> Gate<'a> {
             .map(|(_, _, _, d)| *d)
     }
 
+    /// Whether every value the name `i` can hold is below `n`: the words
+    /// of a memory it addresses, or the bits of a name it indexes. Past
+    /// either, Verilog reads `x`, which the model does not hold.
+    fn all_below(&self, i: &str, n: u128) -> bool {
+        self.width(i) < 128 && 1u128 << self.width(i) <= n
+    }
+
     /// An address of the memory `m` that cannot fall outside it: a name
     /// whose every value is below the depth, or a number below it. A
     /// read outside is `x` in Verilog, which the model does not hold.
     fn address(&mut self, m: &str, a: &Expr) -> Result<(), String> {
         let d = self.mem(m).unwrap_or(0) as u128;
         match a {
-            Expr::Name(n)
-                if self.width(n) < 128 && 1u128 << self.width(n) <= d =>
-            {
-                self.name(n)
-            }
+            Expr::Name(n) if self.all_below(n, d) => self.name(n),
             Expr::Num(k) if *k < d => self.row("num"),
             a => Err(format!(
                 "{} as an address of the memory `{m}` of {d} words, which \
@@ -1334,7 +1338,10 @@ impl<'a> Gate<'a> {
                     self.name(n)?;
                     self.row("index_const")
                 }
-                (Expr::Name(n), Expr::Name(_)) => {
+                // At a name only where it cannot pass the top (#2134).
+                (Expr::Name(n), Expr::Name(j))
+                    if self.all_below(j, self.width(n) as u128) =>
+                {
                     self.name(n)?;
                     self.named(i)?;
                     self.row("index_var")
