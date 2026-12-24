@@ -246,3 +246,177 @@ lean_check(
         for name in _DIGIT_GATES_PLANTED
     },
 )
+
+# The channel between two units, the writer's own module text, held to
+# the model of the channel (issue 2112). The Verilog is the netlist of
+# `Lanes<3>` as the writer prints it, which holds the channel module
+# `lanes_txhdl_chan` once, with its data width a parameter; Yosys reads
+# it at width 1 and at width 2, and the tool prints the function of one
+# edge over the model's types (lib/lean/chan1.lean, chan2.lean, which a
+# test of //lib holds to the printer). Lean decides, over every state,
+# offer, take and reset, that the netlist and the model agree, and that
+# the netlist starts where the model does. What this does not cover: the
+# width the lanes run at, 8, which rests on every data bit going through
+# the same muxes, which widths 1 and 2 together make a short argument of.
+genrule(
+    name = "chan_verilog",
+    outs = ["lanes.v"],
+    cmd = "$(execpath //lib/examples:ex_lanes_lean) --verilog > $@",
+    tools = ["//lib/examples:ex_lanes_lean"],
+)
+
+_CHAN_WIDTHS = [1, 2]
+
+[genrule(
+    name = "chan%d_rtlil" % w,
+    srcs = [":lanes.v"],
+    outs = ["chan%d.il" % w],
+    cmd = "$(location :rtlil.sh) --param W=%d $(location :lanes.v) lanes_txhdl_chan $@" % w,
+    tools = [
+        ":rtlil.sh",
+        "//third_party/yosys:tree",
+    ],
+) for w in _CHAN_WIDTHS]
+
+[genrule(
+    name = "chan%d_net" % w,
+    srcs = [":chan%d.il" % w],
+    outs = ["chan%d_net.lean" % w],
+    cmd = "$(location :netlist_lean) Chan%d $(location :chan%d.il) --bool-input rst > $@" % (w, w),
+    tools = [":netlist_lean"],
+) for w in _CHAN_WIDTHS]
+
+[genrule(
+    name = "chan%d_agrees" % w,
+    srcs = [
+        "//lib:lean/chan%d.lean" % w,
+        ":chan%d_net.lean" % w,
+        ":chan%d_agrees.lean" % w,
+        ":chan%d_init.lean" % w,
+    ],
+    outs = ["chan%d_net_agrees.lean" % w],
+    cmd = "cat $(location //lib:lean/chan%d.lean) " % w +
+          "$(location :chan%d_net.lean) " % w +
+          "$(location :chan%d_agrees.lean) " % w +
+          "$(location :chan%d_init.lean) > $@" % w,
+) for w in _CHAN_WIDTHS]
+
+# The channel's faults, planted in the Verilog the writer prints, each of
+# which Lean must find the netlist and the model to disagree on, by the
+# statement named beside it. The first stores an offer while the sender is
+# told there is no room, in a cycle the receiver frees a place, so that
+# the sender offers it again and it is stored twice (#1871); the second
+# loses what is offered to the second place; the third tells the sender
+# the room of the head and not of the tail; the fourth shows the receiver
+# a valid one place late; the fifth starts the channel with a valid head.
+# The sixth swaps the bits of the data the receiver sees, which only a
+# data of two bits or more shows.
+_CHAN_EDGE = "Net.edge (st h t hv tv) (inp d v r rs) ="
+_CHAN_PLANTED = [
+    ("twice", "s/wire push = tx_valid & ~tail_v;/wire push = tx_valid \\& (~tail_v | rx_ready);/", _CHAN_EDGE),
+    ("lost", "s/tail <= tv1 ? tail : tx_data;/tail <= tail;/", _CHAN_EDGE),
+    ("ready", "s/assign tx_ready = ~tail_v;/assign tx_ready = ~head_v;/", _CHAN_EDGE),
+    ("late", "s/assign rx_valid = head_v;/assign rx_valid = tail_v;/", _CHAN_EDGE),
+    ("init1", "s/reg head_v = 0;/reg head_v = 1;/", "Net.init = init"),
+]
+
+[genrule(
+    name = "chan1_planted_%s_v" % name,
+    srcs = [":lanes.v"],
+    outs = ["chan1_planted_%s.v" % name],
+    cmd = "sed \"%s\" $< > $@ && ! cmp -s $< $@" % patch,
+) for name, patch, _ in _CHAN_PLANTED]
+
+[genrule(
+    name = "chan1_planted_%s_il" % name,
+    srcs = [":chan1_planted_%s.v" % name],
+    outs = ["chan1_planted_%s.il" % name],
+    cmd = "$(location :rtlil.sh) --param W=1 $< lanes_txhdl_chan $@",
+    tools = [
+        ":rtlil.sh",
+        "//third_party/yosys:tree",
+    ],
+) for name, _, _ in _CHAN_PLANTED]
+
+[genrule(
+    name = "chan1_planted_%s_net" % name,
+    srcs = [":chan1_planted_%s.il" % name],
+    outs = ["chan1_planted_%s_net.lean" % name],
+    cmd = "$(location :netlist_lean) Chan1 $< --bool-input rst > $@",
+    tools = [":netlist_lean"],
+) for name, _, _ in _CHAN_PLANTED]
+
+[genrule(
+    name = "chan1_planted_%s" % name,
+    srcs = [
+        "//lib:lean/chan1.lean",
+        ":chan1_planted_%s_net.lean" % name,
+        ":chan1_agrees.lean",
+        ":chan1_init.lean",
+    ],
+    outs = ["chan1_planted_%s.lean" % name],
+    cmd = "cat $(location //lib:lean/chan1.lean) " +
+          "$(location :chan1_planted_%s_net.lean) " % name +
+          "$(location :chan1_agrees.lean) " +
+          "$(location :chan1_init.lean) > $@",
+) for name, _, _ in _CHAN_PLANTED]
+
+# The swap of the data bits, at width 2.
+genrule(
+    name = "chan2_planted_bits_v",
+    srcs = [":lanes.v"],
+    outs = ["chan2_planted_bits.v"],
+    cmd = "sed \"s/assign rx_data = head_v ? head : {W{1'b0}};/assign rx_data = head_v ? {head[0], head[W-1:1]} : {W{1'b0}};/\" $< > $@ && ! cmp -s $< $@",
+)
+
+genrule(
+    name = "chan2_planted_bits_il",
+    srcs = [":chan2_planted_bits.v"],
+    outs = ["chan2_planted_bits.il"],
+    cmd = "$(location :rtlil.sh) --param W=2 $< lanes_txhdl_chan $@",
+    tools = [
+        ":rtlil.sh",
+        "//third_party/yosys:tree",
+    ],
+)
+
+genrule(
+    name = "chan2_planted_bits_net",
+    srcs = [":chan2_planted_bits.il"],
+    outs = ["chan2_planted_bits_net.lean"],
+    cmd = "$(location :netlist_lean) Chan2 $< --bool-input rst > $@",
+    tools = [":netlist_lean"],
+)
+
+genrule(
+    name = "chan2_planted_bits",
+    srcs = [
+        "//lib:lean/chan2.lean",
+        ":chan2_planted_bits_net.lean",
+        ":chan2_agrees.lean",
+        ":chan2_init.lean",
+    ],
+    outs = ["chan2_planted_bits.lean"],
+    cmd = "cat $(location //lib:lean/chan2.lean) " +
+          "$(location :chan2_planted_bits_net.lean) " +
+          "$(location :chan2_agrees.lean) " +
+          "$(location :chan2_init.lean) > $@",
+)
+
+# A planted copy must fail by `decide`, on the statement it breaks.
+lean_check(
+    name = "chan1_agrees_test",
+    srcs = [":chan1_agrees"],
+    rejects = {
+        ":chan1_planted_" + name: "Tactic `decide` proved that the proposition && " + words
+        for name, _, words in _CHAN_PLANTED
+    },
+)
+
+lean_check(
+    name = "chan2_agrees_test",
+    srcs = [":chan2_agrees"],
+    rejects = {
+        ":chan2_planted_bits": "Tactic `decide` proved that the proposition && " + _CHAN_EDGE,
+    },
+)

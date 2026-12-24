@@ -128,7 +128,14 @@ fn top_replay() {
     print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
 }
 
+/// With `--verilog`, the netlist of `Lanes<3>` as the writer prints it,
+/// which holds the channel module as the writer writes it: the text
+/// `//tools/netlist_lean` holds to the model of the channel (issue 2112).
 fn main() {
+    if std::env::args().any(|a| a == "--verilog") {
+        print!("{}", Lanes::<3>::lowered("lanes").verilog());
+        return;
+    }
     if std::env::args().any(|a| a == "--top") {
         top_replay();
         return;
