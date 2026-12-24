@@ -244,7 +244,10 @@ fn replay_hold() {
     stop();
     assert!(seen.iter().all(|s| *s), "the run is at each of the waits");
     assert!(unwaited, "an edge where go is high and not waited for");
-    assert!(phases[1] && phases[2], "phase set in both states that set it");
+    assert!(
+        phases[1] && phases[2],
+        "phase set in both states that set it"
+    );
     let net = hold_ex::Stepper::lowered("hold");
     print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
 }
