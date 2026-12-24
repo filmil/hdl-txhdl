@@ -194,6 +194,12 @@ of them. It holds a type argument and no value, so its type says that
 the netlist has no such field, and it reaches neither emitter nor the
 gate.
 
+An \code{if} may have any number of arms: the row \code{else\_if} is
+an arm past the first, which is taken only where no arm before it was,
+in Lean as in Verilog. An arm may hold what the first may, so an output
+driven in any of them is refused, as a wire is driven once, outside the
+chain.
+
 The gate's rows for the conditions of a unit of several waits are
 \code{logic\_nested}, an operand of \code{\&\&} or \code{||} that is
 a name, a comparison, \code{!} of a comparison, or \code{\&\&} and

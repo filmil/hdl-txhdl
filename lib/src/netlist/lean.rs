@@ -928,10 +928,22 @@ impl<'a> Gate<'a> {
                 }
                 self.row("case")
             }
-            Stmt::If(arms, els) if arms.len() == 1 => {
-                self.cond(&arms[0].0)?;
-                for s in arms[0].1.iter().chain(els) {
+            // An arm past the first is an `else if` (issue 2112, row
+            // `else_if`): its condition counts only where every one before
+            // it failed, in the model as in the Verilog. What an arm may
+            // drive is what the first may.
+            Stmt::If(arms, els) if !arms.is_empty() => {
+                for (c, ss) in arms {
+                    self.cond(c)?;
+                    for s in ss {
+                        self.stmt(s, false)?;
+                    }
+                }
+                for s in els {
                     self.stmt(s, false)?;
+                }
+                if arms.len() > 1 {
+                    self.row("else_if")?;
                 }
                 self.row("if")
             }
@@ -946,9 +958,7 @@ impl<'a> Gate<'a> {
             ),
             Stmt::When(..) => Err("a when! under a condition or empty".into()),
             Stmt::Case(..) => Err("a case! under a condition or empty".into()),
-            Stmt::If(..) => {
-                Err("an if with no condition, or with an else if".into())
-            }
+            Stmt::If(..) => Err("an if with no condition".into()),
             Stmt::Guard(_) => Err("a guard (several waits)".into()),
         }
     }

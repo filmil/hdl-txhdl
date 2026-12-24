@@ -220,6 +220,31 @@ fn g_if_nested() -> Lowered {
     )
 }
 
+/// An `if` of three arms and an else (issue 2112, `else_if`): the second
+/// arm does nothing, and the third holds an `if` of its own. More than
+/// one condition may hold at an edge, and the first that does wins.
+fn g_else_if() -> Lowered {
+    let inner = Stmt::If(vec![(n("d"), vec![drive("r", num(0))])], Vec::new());
+    unit(
+        "else_if",
+        &[("r", 4)],
+        &[("a", 1), ("b", 1), ("d", 2), ("x", 4)],
+        &[("q", 4)],
+        Vec::new(),
+        vec![
+            Stmt::If(
+                vec![
+                    (n("a"), vec![drive("r", n("x"))]),
+                    (bin("==", n("d"), num(2)), Vec::new()),
+                    (n("b"), vec![inner]),
+                ],
+                vec![drive("r", bin("+", n("r"), num(1)))],
+            ),
+            drive("q", n("r")),
+        ],
+    )
+}
+
 fn g_checks() -> Lowered {
     unit(
         "checks",
@@ -840,6 +865,11 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         include_str!("../../../lean/if_nested.lean"),
     ),
     (
+        "else_if",
+        g_else_if,
+        include_str!("../../../lean/else_if.lean"),
+    ),
+    (
         "checks",
         g_checks,
         include_str!("../../../lean/checks.lean"),
@@ -989,6 +1019,7 @@ fn every_row_of_the_gate_has_a_golden() {
         "when",
         "case",
         "if",
+        "else_if",
         "check",
         "name",
         "bits",
@@ -2100,13 +2131,26 @@ refused!(
     with(|u| push(u, Stmt::Case(Vec::new())))
 );
 refused!(
-    an_else_if,
-    "an else if",
+    an_else_if_on_arithmetic,
+    "`+` as a condition",
     with(|u| {
+        let sum = bin("+", n("count"), num(1));
+        push(
+            u,
+            Stmt::If(vec![(n("step"), vec![]), (sum, vec![])], Vec::new()),
+        )
+    })
+);
+refused!(
+    an_output_driven_in_an_else_if,
+    "of an output under a condition",
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 4, "clk"));
+        let second = vec![drive("q", n("count"))];
         push(
             u,
             Stmt::If(
-                vec![(n("step"), vec![]), (n("count"), vec![])],
+                vec![(n("step"), vec![]), (n("count"), second)],
                 Vec::new(),
             ),
         )
