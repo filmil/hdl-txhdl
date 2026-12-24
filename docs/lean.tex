@@ -246,11 +246,21 @@ choice as a choice's branch, and bitwise operators over one-bit
 operands, one-bit literals (\code{bitwise\_bits}) and comparisons.
 The phase machines of \code{ex\_case}, \code{ex\_seq},
 \code{ex\_seq\_reset}, \code{ex\_hold} and \code{ex\_serial} are
-admitted and replayed.
+admitted and replayed. All but the first are processes of several
+waits, whose lowering adds registers the unit does not declare. A run
+has no probe for the phase register \code{at\_wait} or for a loop's
+index such as \code{for0}: a replay derives their values from the
+process as written and the run's handshakes and inputs, which say which
+wait it is at and what lets that wait complete. An output held between
+the states that set it has a register too, such as
+\code{phase\_held}, whose value is read off the port after each edge.
+For each unit a copy planted wrong must fail, such as one with a
+transition to the wrong state or a loop one turn short, and each run is
+checked to reach every state or wait of its process.
 
 Most refusals now are of two kinds: expression forms still outside the
-gate's table, a literal in a comparison and a bitwise condition among
-them, which keep most of the units with channels out, and child units,
+gate's table, which keep most of the units with channels out, and
+child units,
 which would need their models joined. Widening the gate for
 them is issue~2112. Units of several processes and units with a
 foreign module are outside the survey altogether.
