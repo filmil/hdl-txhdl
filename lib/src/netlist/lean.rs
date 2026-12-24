@@ -1134,8 +1134,9 @@ impl<'a> Gate<'a> {
     /// one bit wide, as the flags of a handshake are, so that Verilog's
     /// widening of an operand to its context, and `!` against `~`, cannot
     /// differ from the model's. It is a one-bit name, `~` of a one-bit
-    /// name or literal, a comparison, or a bitwise operator again of such
-    /// operands, two numbers alone excepted, as at the top.
+    /// name or literal, a comparison, a choice between one-bit names, or
+    /// a bitwise operator again of such operands, two numbers alone
+    /// excepted, as at the top.
     fn bit_operand(&mut self, x: &Expr) -> Result<(), String> {
         let l = self.l;
         let one = |x: &Expr| l.ewidth(x) == 1;
@@ -1165,9 +1166,42 @@ impl<'a> Gate<'a> {
                 self.bit_operand(p)?;
                 self.bit_operand(q)
             }
+            Expr::Cond(..) => {
+                self.bit_choice(x)?;
+                self.row("bitwise_cond")
+            }
             x => Err(format!(
                 "{} as an operand of a nested bitwise operator, which takes \
                  one bit",
+                kind(x)
+            )),
+        }
+    }
+
+    /// A choice as an operand of a bitwise operator (issue 2112,
+    /// `bitwise_cond`): on a name or a comparison, between one-bit names
+    /// or choices of the same kind.
+    fn bit_choice(&mut self, x: &Expr) -> Result<(), String> {
+        match x {
+            Expr::Cond(c, a, b) => {
+                match &**c {
+                    Expr::Name(n) => self.name(n),
+                    Expr::Bin(op, p, q) if Self::compare_op(op) => {
+                        self.compare(p, q)
+                    }
+                    c => Err(format!(
+                        "{} as the condition of a choice that is an operand \
+                         of a bitwise operator",
+                        kind(c)
+                    )),
+                }?;
+                self.bit_choice(a)?;
+                self.bit_choice(b)
+            }
+            Expr::Name(n) if self.width(n) == 1 => self.name(n),
+            x => Err(format!(
+                "{} as a branch of a choice that is an operand of a bitwise \
+                 operator, which takes a name of one bit",
                 kind(x)
             )),
         }
