@@ -696,8 +696,27 @@ fn a_signed_cell_nothing_reads_is_refused() {
 
 #[test]
 fn a_register_that_is_not_a_plain_dff_is_refused_by_name() {
-    for kind in ["$adff", "$sdff", "$dffe", "$dlatch"] {
+    for kind in ["$adff", "$sdff", "$dffe", "$dlatch", "$ff", "$aldff"] {
         let e = lean(&binary(kind, 4)).unwrap_err();
+        assert!(e.contains(kind) && e.contains("holds state"), "{kind}: {e}");
+    }
+}
+
+#[test]
+fn a_gate_level_state_cell_is_refused_as_holding_state() {
+    // Yosys writes the gate-level names in capitals, and `$_FF_` has no
+    // clock port to name it by: each is refused for what it is, and not
+    // for a port it lacks.
+    for kind in [
+        "$_DFF_N_",
+        "$_DFFE_PP_",
+        "$_ADFF_PP0_",
+        "$_DFFSR_PPP_",
+        "$_DLATCH_P_",
+        "$_SR_PP_",
+        "$_FF_",
+    ] {
+        let e = lean(&gate_register(kind, "\\clk")).unwrap_err();
         assert!(e.contains(kind) && e.contains("holds state"), "{kind}: {e}");
     }
 }
@@ -735,6 +754,35 @@ fn a_derived_clock_is_refused() {
          end\n";
     let e = lean(net).unwrap_err();
     assert!(e.contains("$n") && e.contains("clk"), "{e}");
+}
+
+#[test]
+fn a_clock_of_two_bits_is_refused() {
+    let net = DIGIT.replace("wire input 1 \\clk", "wire width 2 input 1 \\clk");
+    let e = translate(&net, "Digit", &["rst".to_string()]).unwrap_err();
+    assert!(e.contains("one-bit input port clk"), "{e}");
+}
+
+#[test]
+fn a_wire_named_clk_that_is_not_an_input_is_refused() {
+    let net = DIGIT.replace("wire input 1 \\clk", "wire \\clk");
+    let e = translate(&net, "Digit", &["rst".to_string()]).unwrap_err();
+    assert!(e.contains("one-bit input port clk"), "{e}");
+}
+
+#[test]
+fn a_clock_declared_inout_is_refused() {
+    let net = DIGIT.replace("wire input 1 \\clk", "wire inout 1 \\clk");
+    let e = translate(&net, "Digit", &["rst".to_string()]).unwrap_err();
+    assert!(e.contains("inout"), "{e}");
+}
+
+#[test]
+fn a_connection_that_drives_the_clock_is_refused() {
+    let (head, _) = DIGIT.rsplit_once("end\n").unwrap();
+    let net = format!("{head}  connect \\clk \\over\nend\n");
+    let e = translate(&net, "Digit", &["rst".to_string()]).unwrap_err();
+    assert!(e.contains("clk"), "{e}");
 }
 
 #[test]
@@ -803,6 +851,45 @@ fn an_undefined_initial_value_is_refused() {
     );
 }
 
+#[test]
+fn some_registers_with_an_initial_value_and_some_without_is_refused() {
+    let net = "module \\m\n\
+         \x20 wire input 1 \\a\n\
+         \x20 wire input 2 \\clk\n\
+         \x20 wire output 3 \\y\n\
+         \x20 wire output 4 \\z\n\
+         \x20 attribute \\init 1'0\n\
+         \x20 wire \\q\n\
+         \x20 wire \\q2\n\
+         \x20 cell $_DFF_P_ $r\n\
+         \x20   connect \\C \\clk\n\
+         \x20   connect \\D \\a\n\
+         \x20   connect \\Q \\q\n\
+         \x20 end\n\
+         \x20 cell $_DFF_P_ $r2\n\
+         \x20   connect \\C \\clk\n\
+         \x20   connect \\D \\a\n\
+         \x20   connect \\Q \\q2\n\
+         \x20 end\n\
+         \x20 connect \\y \\q\n\
+         \x20 connect \\z \\q2\n\
+         end\n";
+    let e = lean(net).unwrap_err();
+    assert!(e.contains("no initial value"), "{e}");
+}
+
+#[test]
+fn an_initial_value_that_is_not_on_a_wire_is_refused() {
+    // An attribute before a cell must not wait for the next wire.
+    let net = DIGIT.replace(
+        "  attribute \\src \"digit.v:35.17-35.42\"\n  cell $add",
+        "  attribute \\init 4'0000\n  cell $add",
+    );
+    assert_ne!(net, DIGIT);
+    let e = translate(&net, "Digit", &["rst".to_string()]).unwrap_err();
+    assert!(e.contains("not on a wire"), "{e}");
+}
+
 /// A one-bit gate-level register of `kind`, with its clock port `C`
 /// connected to `clock`, over a one-bit input `a` and the clock `clk`.
 fn gate_register(kind: &str, clock: &str) -> String {
@@ -844,7 +931,7 @@ fn a_gate_flip_flop_that_reads_the_clock_in_logic_is_refused() {
 #[test]
 fn a_falling_edge_gate_flip_flop_is_refused_by_name() {
     let e = lean(&gate_register("$_DFF_N_", "\\clk")).unwrap_err();
-    assert!(e.contains("$_DFF_N_"), "{e}");
+    assert!(e.contains("$_DFF_N_") && e.contains("holds state"), "{e}");
 }
 
 #[test]
