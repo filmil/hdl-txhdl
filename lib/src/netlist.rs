@@ -300,7 +300,16 @@ impl<T: Value + Copy + 'static, const D: usize, const N: usize, C: Clock> Port
             .collect()
     }
 }
-impl<T> Port for PhantomData<T> {}
+/// A type argument held and no value: nothing the netlist has, so the
+/// field is in no list of fields. By its type and not for want of a
+/// kind, which a constant or a child has too (issue 2112).
+impl<T> Port for PhantomData<T> {
+    fn entries(
+        _: &'static str,
+    ) -> Vec<(&'static str, Option<Kind>, usize, usize)> {
+        Vec::new()
+    }
+}
 macro_rules! plain {
     ($($t:ty),*) => { $( impl Port for $t {} )* };
 }
@@ -641,13 +650,14 @@ pub fn moved_index(at: i128, what: &str, var: i128) -> usize {
 
 /// The fields of `F` that are arrays of registers or memories, with
 /// their lengths: a field not declared under its own name whose
-/// elements `name_0` onward are (#1853).
+/// elements `name_0` onward are (#1853). A `PhantomData`, which has no
+/// entry at all, is none, whatever register stands beside it.
 #[doc(hidden)]
 pub fn arrays_of<F: Fields>() -> Vec<(String, usize)> {
     let entries: Vec<&str> = F::fields().into_iter().map(|e| e.0).collect();
     F::NAMES
         .iter()
-        .filter(|n| !entries.contains(n))
+        .filter(|n| !entries.contains(n) && !F::entries_of(n).is_empty())
         .map(|n| {
             let len = (0..)
                 .take_while(|k| entries.contains(&&*format!("{n}_{k}")))

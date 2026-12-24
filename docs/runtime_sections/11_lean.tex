@@ -188,6 +188,12 @@ which are pulses of the step they are asserted in, from
 where a waveform samples them. A part whose name another port already
 has is refused, since the model would declare it twice.
 
+A field that is neither a register nor a memory is refused, by name: a
+wire of the unit's own, or a constant. A \code{PhantomData} is not one
+of them. It holds a type argument and no value, so its type says that
+the netlist has no such field, and it reaches neither emitter nor the
+gate.
+
 The gate's rows for the conditions of a unit of several waits are
 \code{logic\_nested}, an operand of \code{\&\&} or \code{||} that is
 a name, a comparison, \code{!} of a comparison, or \code{\&\&} and
