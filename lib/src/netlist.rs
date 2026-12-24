@@ -5841,33 +5841,77 @@ mod tests {
         assert!(matches!(Expr::name("x").typed(true), Expr::Name(_)));
     }
 
-    /// Every VHDL signal declaration (registers, wires, temporaries,
-    /// nets) has an initial value so no signal starts as `U` at time 0
-    /// (issue 2088).
+    /// Every VHDL signal declaration has an initial value of its type, so
+    /// no signal starts as `U` at time 0 (issue 2088): a wire field, a
+    /// combinational wire, a hoisted temporary, a net between children,
+    /// a channel's nets, and a port group's whole, each one checked by
+    /// its line, `'0'` for `std_logic` and `(others => '0')` for
+    /// `unsigned`.
     #[test]
     fn every_vhdl_signal_has_an_initial_value() {
         let mut net = three_regs();
         net.fields.push(("w1", Some(Kind::Wire), 1, 0));
         net.fields.push(("w8", Some(Kind::Wire), 8, 0));
-        net.wires.push((
-            "comb".into(),
-            Expr::Bin(
-                "+",
-                Box::new(Expr::name("count")),
-                Box::new(Expr::Num(1)),
-            ),
-        ));
+        let sum = Expr::Bin(
+            "+",
+            Box::new(Expr::name("count")),
+            Box::new(Expr::Num(1)),
+        );
+        net.wires.push(("comb".into(), sum.clone()));
+        // A slice of a sum is hoisted into a temporary, `slN`.
+        net.wires
+            .push(("lo4".into(), Expr::Slice(Box::new(sum), 0, 4)));
         net.nets.push(("link".into(), Kind::Tx, 8, "clk"));
         net.nets.push(("sig1".into(), Kind::In, 1, "clk"));
+        net.nets.push(("sig8".into(), Kind::In, 8, "clk"));
+        net.ports.push(("pg".into(), Kind::In, 8, "clk"));
+        net.groups.push(PortGroup {
+            port: "pg".into(),
+            fields: vec![("pg_a".into(), 4), ("pg_b".into(), 4)],
+            parts: vec!["a", "b"],
+            split: false,
+        });
         let h = net.vhdl();
         let sigs: Vec<&str> = h
             .lines()
             .map(str::trim)
             .filter(|l| l.starts_with("signal "))
             .collect();
-        assert!(!sigs.is_empty(), "{h}");
+        let zero1 = ":= '0';";
+        let zerow = ":= (others => '0');";
         for s in &sigs {
-            assert!(s.contains(" := "), "missing initial value: {s}\n{h}");
+            if s.contains(": std_logic") {
+                assert!(s.ends_with(zero1), "not '0': {s}\n{h}");
+            } else if s.contains(": unsigned(") {
+                assert!(s.ends_with(zerow), "not others => '0': {s}\n{h}");
+            } else {
+                assert!(s.contains(" := "), "no initial value: {s}\n{h}");
+            }
+        }
+        for want in [
+            "signal w1 : std_logic := '0';",
+            "signal w8 : unsigned(7 downto 0) := (others => '0');",
+            "signal link_tx_data, link_rx_data : unsigned(7 downto 0) := \
+             (others => '0');",
+            "signal sig1 : std_logic := '0';",
+            "signal sig8 : unsigned(7 downto 0) := (others => '0');",
+            "signal pg : unsigned(7 downto 0) := (others => '0');",
+        ] {
+            assert!(sigs.contains(&want), "missing `{want}`:\n{h}");
+        }
+        assert!(
+            h.contains(
+                "signal link_tx_valid, link_tx_ready, link_rx_valid, \
+                 link_rx_ready : std_logic := '0';"
+            ),
+            "{h}"
+        );
+        for name in ["comb", "sl0"] {
+            let line = sigs
+                .iter()
+                .find(|s| s.starts_with(&format!("signal {name} : ")))
+                .unwrap_or_else(|| panic!("no signal `{name}`:\n{h}"));
+            assert!(line.ends_with(zerow), "{line}\n{h}");
         }
     }
 
