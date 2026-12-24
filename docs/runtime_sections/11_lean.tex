@@ -256,8 +256,11 @@ one bit it is \code{!}, and a wider name's is refused.
 A sum may be an operand of a sum: the row \code{arith\_nested}. The
 printer evaluates the inner one at the width of the whole's context, as
 Verilog does, so that a carry out of the inner sum's own width is kept
-where there is room for it. No other operator is taken inside
-arithmetic.
+where there is room for it. The row \code{arith\_not} is
+\code{\~{}} of a name as an operand of a sum, which is how a value is
+negated, where the sum's context is no wider than the name: in a wider
+one Verilog inverts the bits it adds as well. No other operator is taken
+inside arithmetic.
 
 The gate's rows for the conditions of a unit of several waits are
 \code{logic\_nested}, an operand of \code{\&\&} or \code{||} that is

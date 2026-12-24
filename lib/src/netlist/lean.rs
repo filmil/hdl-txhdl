@@ -2349,7 +2349,26 @@ impl<'a> Gate<'a> {
                 self.sum_operand(q)?;
                 self.row("arith_nested")
             }
+            // Only of a name, and, as `value` checks, one as wide as the
+            // sum's context (`arith_not`): in a wider one `~` sets the
+            // bits the context adds.
+            Expr::Not(y) if matches!(**y, Expr::Name(_)) => {
+                self.named(y)?;
+                self.row("arith_not")
+            }
             x => self.operand(x),
+        }
+    }
+
+    /// The width of the narrowest name under a `~` in a sum.
+    fn least_not(&self, x: &Expr) -> Option<usize> {
+        match x {
+            Expr::Bin("+", p, q) => {
+                let both = [self.least_not(p), self.least_not(q)];
+                both.into_iter().flatten().min()
+            }
+            Expr::Not(y) => Some(self.l.ewidth(y)),
+            _ => None,
         }
     }
 
@@ -2392,6 +2411,14 @@ impl<'a> Gate<'a> {
                 if *op == "+" {
                     self.sum_operand(a)?;
                     self.sum_operand(b)?;
+                    // The context is the wider of what is driven and what
+                    // the writer makes of the sum.
+                    let own = Model { l: self.l }.sw(e);
+                    if self.least_not(e).is_some_and(|n| w.max(own) > n) {
+                        return Err("`~` of a name narrower than the sum it \
+                                    is in"
+                            .into());
+                    }
                 } else {
                     self.operand(a)?;
                     self.operand(b)?;
@@ -2482,7 +2509,7 @@ impl<'a> Gate<'a> {
                 // the other branch and an inner choice included.
                 let own = Model { l: self.l }.sw(e);
                 if w.max(own) > 1 && (inverts(a) || inverts(b)) {
-                    return Err("`~` in a bitwise operator as a branch of a \
+                    return Err("`~` under an operator as a branch of a \
                                 choice sized wider than one bit"
                         .into());
                 }
@@ -2591,17 +2618,18 @@ fn kind(e: &Expr) -> String {
 
 /// Whether a branch of a choice has a `~` or a `!` that Verilog sizes by
 /// the choice's context: the branch itself, an operand of its bitwise
-/// operator at any depth, or a branch of a choice in it. What a comparison
-/// compares, and what a choice chooses on, has a width of its own and is
-/// not looked into. Verilog sizes the operands of arithmetic and what a
-/// shift shifts by the context too, but no `~` gets here under those:
-/// `Gate::operand` refuses a `~` in arithmetic, a shift takes only a name,
-/// and `Gate::bit_operand` refuses both inside a bitwise operator. A row
-/// that admits one of them has to be looked into here.
+/// operator or its sum at any depth, or a branch of a choice in it. What a
+/// comparison compares, and what a choice chooses on, has a width of its
+/// own and is not looked into. Verilog sizes the operands of the other
+/// arithmetic and what a shift shifts by the context too, but no `~` gets
+/// here under those: `Gate::operand` refuses it in arithmetic, a shift
+/// takes only a name, and `Gate::bit_operand` refuses both inside a
+/// bitwise operator. A row that admits one of them has to be looked into
+/// here.
 fn inverts(branch: &Expr) -> bool {
     match branch {
         Expr::Not(_) => true,
-        Expr::Bin("&" | "|" | "^", p, q) | Expr::Cond(_, p, q) => {
+        Expr::Bin("&" | "|" | "^" | "+", p, q) | Expr::Cond(_, p, q) => {
             inverts(p) || inverts(q)
         }
         _ => false,
