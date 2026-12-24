@@ -74,10 +74,10 @@ Table~\ref{tab:w-units} details the hardware units lowered to Verilog and VHDL,
 while Table~\ref{tab:w-systems} catalogues the integrated systems composed from
 them. These tables reflect the documented corpus baseline; ongoing peripheral
 development is tracked via active repository issues. In aggregate, the
-implementation spans 135\,190 physical lines of Rust: 24\,579 across runtime
-abstractions and procedural macros, 32\,861 in reusable subsystem parts,
-21\,796 distributed across 138 compiled examples, 40\,182 comprising the
-Vreteno processor and its FPGA board envelope, and 15\,772 spanning the Razboj
+implementation spans 146\,412 physical lines of Rust: 30\,756 across runtime
+abstractions and procedural macros, 35\,223 in reusable subsystem parts,
+24\,034 distributed across 146 compiled examples, 40\,624 comprising the
+Vreteno processor and its FPGA board envelope, and 15\,775 spanning the Razboj
 GPU, DDR3 controller, Ethernet MAC, HDMI rasterizer, PCIe bridge, and unified
 SoC.
 
@@ -96,8 +96,8 @@ Memory engines, 3; tie-offs, 2 & parts & the engines \\
 A scanout from memory: two lines, each asked one or two rows ahead, their fetch, and the video peripheral it joins & parts & all three \\
 Stations of 2 to 10 inputs & parts & 2 and 3 \\
 A set-associative table in block RAM & parts & not yet \\
-An AXI router, one unit for N peripherals & parts & 3 \\
-An AXI arbiter, one unit for 2 to 8 hosts & parts & 2 \\
+An AXI router, one unit for N peripherals, also as two halves & parts & 3; halves \\
+An AXI arbiter, one unit for 2 to 8 hosts, also as two halves & parts & 2; halves \\
 AXI host and peripheral trackers, the peripheral's also as two halves & parts & both \\
 An AXI-Lite bridge, one unit for N peripherals; a slot split in two & parts & 1 and 2; the split in a parent \\
 AXI to Wishbone bridge & parts & yes \\
@@ -126,7 +126,7 @@ Vreteno, a hart with its Sv32 unit and data cache; boot and data memory, timer, 
 The board, one unit of units, with two harts and DDR3 & \code{cpu} & under Vivado \\
 Rasteriser; framebuffer & \code{gpu} & both \\
 PCIe BAR registers; the BAR as one unit & \code{pcie} & not yet \\
-The examples' own units & examples & 114, in 79 files, all 79 \\
+The examples' own units & examples & 118, in 81 files, all 81 \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -447,17 +447,18 @@ divergence between text and reality. Each lowered module in
 Table~\ref{tab:w-units} is verified twice in parallel: as VHDL under \code{nvc}
 and as Verilog under Verilator, with port transitions asserted against the
 golden trace captured during native Rust simulation. Running \code{bazel test
-//...} invokes 921 automated targets, including 312 co-simulated netlists, the
+//...} invokes 969 automated targets, including 318 co-simulated netlists, the
 golden ISA CPU model, bare-metal software test programs, in-circuit debug
 sessions linking OpenOCD and GDB over the JTAG transport, Razboj graphics
 regressions, peripheral unit tests, full SoC integration runs, ten formal
 property proofs, automated diagram boundary checks, and compiler toolchains.
-Twenty-six long-running targets are reserved for manual or nightly
+Twenty-nine long-running targets are reserved for manual or nightly
 qualification: optimized board simulations, the mipmapped GL test's plain
 build, DDR3 memory controller verification under the Vivado simulator,
 standalone and root-port PCIe endpoint regressions, randomized AXI link
 fuzzing, datasheet completeness audits, four clock generators simulated under
-Vivado, bitstream flash preservation and programming checks, and nine Linux
+Vivado, bitstream flash preservation and programming checks, three kernel and
+OpenSBI path checks, and nine Linux
 runs: six boots verifying networking, interactive shell responsiveness and a
 deflated kernel, the console demo, the initramfs, and the root on NFS.
 
