@@ -31,9 +31,19 @@ jobs:
       # (filmil/serving#58): the installer archive and the install cache at
       # the paths MODULE.bazel names, and the lock below. A host that does
       # not is stopped here with the reason, rather than deep in a build.
+      #
+      # .ci/steps.log is for the record below: each step names itself in it
+      # as it starts, and this one, the next and the query leave what they
+      # print there too, so that a run that stops before the build says
+      # where and why. The checkout leaves its name alone: what git prints
+      # can hold the URL, and the URL holds the token.
       - name: Check the host against the Vivado contract
         run: |
           set -o errexit -o nounset -o pipefail
+          mkdir -p .ci
+          rm -f .ci/steps.log .ci/targets .ci/bazel.log
+          {
+          echo "== check the host"
           archive=/data/tools/archives/FPGAs_AdaptiveSoCs_Unified_SDI_2025.2_1114_2157_1.tar
           fail=0
           for p in "$archive" "$archive.sha256"; do
@@ -49,12 +59,15 @@ jobs:
             echo "this host does not meet filmil/serving#58; see that issue"
             exit 1
           fi
+          } 2>&1 | tee -a .ci/steps.log
 
       # Pinned and checksummed, into $HOME/.local/bin: a host job has no
       # root. As HDL/bazel_rules_vivado_ci does it.
       - name: Install bazelisk
         run: |
           set -o errexit -o nounset -o pipefail
+          {
+          echo "== install bazelisk"
           readonly _sha256="5a408715e932c0250d28bd84555f12edbf70117de42f9181691c736eacc4a992"
           readonly _dest="${HOME}/.local/bin/bazel"
           mkdir -p "${HOME}/.local/bin"
@@ -68,6 +81,7 @@ jobs:
           printf '%s  %s\n' "${_sha256}" "${_dest}.tmp" | sha256sum -c
           chmod +x "${_dest}.tmp"
           mv "${_dest}.tmp" "${_dest}"
+          } 2>&1 | tee -a .ci/steps.log
 
       # Not actions/checkout: that is a Node action, and the host has no
       # Node, so it fails before anything else runs (runs 1650 and 1651).
@@ -77,6 +91,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -o errexit -o nounset -o pipefail
+          echo "== checkout" >> .ci/steps.log
           url="https://ci:${GITHUB_TOKEN}@git.hdlfactory.com/${GITHUB_REPOSITORY}.git"
           [ -d .git ] || git init -q .
           git fetch -q --depth 1 "$url" "$GITHUB_SHA"
@@ -100,7 +115,13 @@ jobs:
           set -o errexit -o nounset -o pipefail
           export PATH="$HOME/.local/bin:$PATH"
           b() { bazel ${RUNNER_BAZEL_STARTUP_FLAGS:-} "$@"; }
-          targets=$(b query 'attr(tags, vivado_ci, //...)')
+          echo "== query the targets" >> .ci/steps.log
+          targets=$(b query 'attr(tags, vivado_ci, //...)' 2>.ci/query.err) || {
+            tee -a .ci/steps.log < .ci/query.err
+            exit 1
+          }
+          cat .ci/query.err
+          echo "== build" >> .ci/steps.log
           echo "$targets" > .ci/targets
           if [ -z "$targets" ]; then
             echo "no target carries vivado_ci"
@@ -126,6 +147,13 @@ jobs:
           {
             echo "vivado run ${GITHUB_RUN_NUMBER} on ${GITHUB_SHA} (${GITHUB_EVENT_NAME}, ${GITHUB_REF_NAME}): ${{ job.status }}"
             echo "host: $(hostname)"
+            # The last step named is the one the run ended in.
+            echo "=== steps ==="
+            if [ -s .ci/steps.log ]; then
+              tail -n 25 .ci/steps.log | cut -c1-300
+            else
+              echo "(no step started)"
+            fi
             echo "=== target, WNS, WHS, LUTs, flip-flops ==="
             bin=$(bazel ${RUNNER_BAZEL_STARTUP_FLAGS:-} info bazel-bin 2>/dev/null || true)
             while read -r t; do
