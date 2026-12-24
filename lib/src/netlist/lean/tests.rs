@@ -153,6 +153,27 @@ fn g_counter() -> Lowered {
     counter("counter")
 }
 
+/// A unit of one child and nothing else: its ports are the child's.
+fn g_children() -> Lowered {
+    let mut top = unit(
+        "top",
+        &[],
+        &[("step", 2)],
+        &[("value", 4)],
+        Vec::new(),
+        Vec::new(),
+    );
+    top.instances.push(super::super::Instance {
+        name: "c".into(),
+        unit: counter("c"),
+        conns: vec![
+            ("step".into(), "step".into()),
+            ("value".into(), "value".into()),
+        ],
+    });
+    top
+}
+
 fn g_when_else() -> Lowered {
     unit(
         "when_else",
@@ -820,6 +841,11 @@ fn g_index_compound() -> Lowered {
 #[allow(clippy::type_complexity)]
 const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
     (
+        "children",
+        g_children,
+        include_str!("../../../lean/children.lean"),
+    ),
+    (
         "counter",
         g_counter,
         include_str!("../../../lean/counter.lean"),
@@ -1020,6 +1046,7 @@ fn every_row_of_the_gate_has_a_golden() {
         "bitwise_bits",
         "compare_bits",
         "cond_bitwise",
+        "children",
     ] {
         assert!(rows.contains(&r), "no golden shows the row `{r}`");
     }
@@ -1866,6 +1893,84 @@ refused!(
             unit: counter("c"),
             conns: Vec::new(),
         })
+    })
+);
+/// The golden unit of one child, with `f` applied to it.
+fn parent(f: impl FnOnce(&mut Lowered)) -> Lowered {
+    let mut u = g_children();
+    f(&mut u);
+    u
+}
+
+refused!(
+    a_parent_that_has_a_wire_of_its_own,
+    "a wire of its own",
+    parent(|u| u.wires.push(("w".into(), num(1))))
+);
+refused!(
+    a_parent_that_has_a_register_of_its_own,
+    "a register",
+    parent(|u| u.fields.push(("r", Some(Kind::Reg), 1, 0)))
+);
+refused!(
+    a_parent_that_has_a_process_of_its_own,
+    "a process",
+    parent(|u| push(u, drive("value", num(1))))
+);
+refused!(
+    a_parent_with_a_net_between_children,
+    "children joined by a net",
+    parent(|u| u.nets.push(("link".into(), Kind::Out, 1, "clk")))
+);
+refused!(
+    a_child_the_gate_refuses,
+    "a child `c` that the gate refuses: a falling edge",
+    parent(|u| u.instances[0].unit.procs[0].falling = true)
+);
+refused!(
+    a_child_joined_to_a_name_that_is_no_port,
+    "which is no port of the parent",
+    parent(|u| u.instances[0].conns[0].1 = "five".into())
+);
+refused!(
+    a_child_input_joined_to_a_parent_output,
+    "against its direction",
+    parent(|u| u.instances[0].conns[0].1 = "value".into())
+);
+refused!(
+    a_child_input_joined_to_nothing,
+    "joined to nothing",
+    parent(|u| {
+        u.instances[0].conns.remove(0);
+    })
+);
+refused!(
+    an_output_driven_by_no_child,
+    "driven 0 times",
+    parent(|u| u.ports.push(("z".into(), Kind::Out, 1, "clk")))
+);
+refused!(
+    an_output_driven_by_two_children,
+    "driven 2 times",
+    parent(|u| {
+        let mut again = u.instances[0].clone();
+        again.name = "d".into();
+        again.unit.name = "d".into();
+        u.instances.push(again);
+    })
+);
+refused!(
+    children_on_two_clocks,
+    "more than one clock",
+    parent(|u| u.ports[0].3 = "other")
+);
+refused!(
+    two_children_of_one_module_name,
+    "give the namespace",
+    parent(|u| {
+        let mut again = u.instances[0].clone();
+        again.name = "d".into();
+        u.instances.push(again);
     })
 );
 refused!(
