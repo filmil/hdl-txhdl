@@ -21,7 +21,7 @@ ex_hold	hold	admitted	replayed; phase_held set to 2 instead of 1
 ex_if	pulser	admitted	replayed; the chain cut at its second arm or its third, the third arm before the second, or a negation dropped
 ex_imm	decoder	an expression form outside the table	an extension of a slice that does not widen it, in the wire imm_i
 ex_inplace	window	an expression form outside the table	& as a choice's branch
-ex_lanes	lanes	child units	children joined by a net or a channel of the parent's, which the model does not hold yet
+ex_lanes	lanes	admitted	replayed through its ring, the channel buffers not compared; the planted copies change what a lane gets
 ex_lanes	lanes_lanes_0	admitted	replayed as one lane alone; a sender's data changed where it offers
 ex_lanes	lanes_lanes_1	admitted	replayed as one lane alone; a sender's data changed where it offers
 ex_lanes	lanes_lanes_2	admitted	replayed as one lane alone; a sender's data changed where it offers
@@ -31,7 +31,7 @@ ex_loop	merge	admitted	replayed between sources and a sink; output data changed 
 ex_map	decode	an expression form outside the table	& where a name is required, in the wire hit_l0
 ex_mem	scratch	admitted	replayed; four planted copies
 ex_mems	ways	a synchroniser or an array of registers	a synchroniser's registers or an array of registers
-ex_mesh	mesh	child units	children joined by a net or a channel of the parent's, which the model does not hold yet
+ex_mesh	mesh	child units	children and a wire `nodes_0_tie0` of its own
 ex_mesh	mesh_nodes_0	admitted	model elaborated, no replay of its own; its switches are replayed alone
 ex_mesh	mesh_nodes_0_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
 ex_mesh	mesh_nodes_0_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
