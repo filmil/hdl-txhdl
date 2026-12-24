@@ -1418,6 +1418,21 @@ lean_check(
     srcs = [":ex_cast_lean"],
 )
 
+# The top of ex_ports, a wrapper of the subtractor, admitted by the Lean
+# gate with the subtractor as its child: its model alone is elaborated,
+# the subtractor's replay being a run of the subtractor alone (issue 2112).
+genrule(
+    name = "ex_ports_lean",
+    outs = ["ex_ports_model.lean"],
+    cmd = "$(execpath :ex_ports) --lean > $@",
+    tools = [":ex_ports"],
+)
+
+lean_check(
+    name = "ex_ports_lean_test",
+    srcs = [":ex_ports_lean"],
+)
+
 # The binary that prints an example's replay, where it is not the
 # example's own: ex_cheat.rs is shown whole in the tutorial and the cheat
 # sheet, so its run for the replay is in a binary of its own.

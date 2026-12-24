@@ -54,7 +54,7 @@ ex_mul	mac	an expression form outside the table	an extension of a zero extension
 ex_names	names	an expression form outside the table	a slice where a name is required
 ex_ops	ops	a value hoisted into a temporary	a value the netlist hoists into a temporary
 ex_ownrst	fetch	admitted	replayed; a reset vector one off
-ex_ports	ports	admitted	not replayed itself; its child is, alone
+ex_ports	ports	admitted	model elaborated; not replayed itself, its child is, alone
 ex_ports	ports_diff	admitted	replayed alone; a sender's data changed where it offers
 ex_queue	queue4	an expression form outside the table	| as a choice's branch
 ex_range	classify	admitted	replayed; the end of the digits one off

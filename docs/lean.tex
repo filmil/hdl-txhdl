@@ -214,6 +214,11 @@ printer raises Lean's recursion depth for the 256-word literal of its
 starting words. A replay that states a memory's changes per edge
 instead is tracked in issue~2112.
 
+The top of \code{ex\_ports}, a wrapper of the subtractor, is admitted with
+the subtractor as its child, and its model alone is elaborated, by
+\code{//lib/examples:ex\_ports\_lean\_test}.
+The subtractor's own replay is of the subtractor alone.
+
 \begin{table}[t]
 \centering
 \caption{The units the gate refuses, by reason}

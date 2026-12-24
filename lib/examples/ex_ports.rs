@@ -209,6 +209,12 @@ fn main() {
         lean_replay_run();
         return;
     }
+    // With --lean, the Lean model of the top alone, the subtractor
+    // inside it as a child, which Lean elaborates (issue 2112).
+    if std::env::args().any(|a| a == "--lean") {
+        print!("{}", lean(&Top::lowered("ports")));
+        return;
+    }
     let (source, sink) = Operands::new();
     let (res_tx, res_rx) = chan::<U<8>, DefaultClock>();
     let (borrow_out, borrow) = signal::<Bit, DefaultClock>();
