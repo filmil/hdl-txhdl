@@ -1647,6 +1647,38 @@ lean_check(
     },
 )
 
+# One switch of ex_mesh's lattice (issue 2112, `compare_zext` and
+# `bitwise_cond`). A planted copy for each row: the first reads the bit
+# below the packet's row, the second swaps the last two branches of the
+# room the north input is given.
+genrule(
+    name = "ex_mesh_replay",
+    outs = ["ex_mesh_replay.lean"],
+    cmd = "$(execpath :ex_mesh_lean) > $@",
+    tools = [":ex_mesh_lean"],
+)
+
+_MESH_WRONG = {
+    "bit": "s/(«n_in_data».getLsbD 57)/(«n_in_data».getLsbD 56)/g",
+    "room": "s/\\(«dn» == 1#3)) != 0#1)\\) then «n_out_ready» else «x_out_ready»/\\1 then «x_out_ready» else «n_out_ready»/",
+}
+
+[genrule(
+    name = "ex_mesh_replay_wrong_" + which,
+    srcs = [":ex_mesh_replay"],
+    outs = ["ex_mesh_replay_wrong_%s.lean" % which],
+    cmd = "sed \"%s\" $< > $@ && ! cmp -s $< $@" % patch,
+) for which, patch in _MESH_WRONG.items()]
+
+lean_check(
+    name = "ex_mesh_replay_test",
+    srcs = [":ex_mesh_replay"],
+    rejects = {
+        ":ex_mesh_replay_wrong_" + which: "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected"
+        for which in _MESH_WRONG
+    },
+)
+
 [genrule(
     name = ex + "_replay",
     outs = [ex + "_replay.lean"],
@@ -2115,6 +2147,22 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# One switch of ex_mesh's lattice replayed in Lean (issue 2112).
+rust_binary(
+    name = "ex_mesh_lean",
+    srcs = [
+        "ex_mesh.rs",
+        "ex_mesh_lean.rs",
+    ],
+    crate_root = "ex_mesh_lean.rs",
+    edition = "2021",
+    deps = [
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # Arrays of ports inside a struct of ports, and field paths in an array
 # passed to a child (issue 1636):
 #   bazel run //lib/examples:ex_port_arrays
@@ -2192,6 +2240,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_phases_lean.rs",
         "ex_cond_bitwise_lean.rs",
         "ex_alu_lean.rs",
+        "ex_mesh_lean.rs",
         "ex_group.rs",
         "ex_port_arrays.rs",
         "ex_value_arrays.rs",

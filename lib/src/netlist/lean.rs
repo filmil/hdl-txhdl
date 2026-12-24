@@ -50,15 +50,16 @@
 //! unit with a sending end compares the sender's data only where the
 //! run recorded its valid high, as the Verilog testbench does.
 //!
-//! A memory is a `Vector` of its words in `State`, starting at the words
-//! `Mem::with` gave it, given once, and nought after them, as the
+//! A memory is a `Vector` of its words in `State`, starting at the
+//! words `Mem::with` gave it, given once, and nought after them, as the
 //! writer's `initial` loop has it. It is read and written only at an
 //! address that cannot fall outside it, a name whose every value is
 //! below the number of words or a number below it, since a read outside
-//! is `x` in Verilog. A read sees the words before the edge; a write is
-//! of a whole word, for the next edge, where a register's drive is
-//! admitted, and two writes on one edge land in order, the last winning,
-//! as two non-blocking assignments do.
+//! is `x` in Verilog; a bit of a name is held to the same. A read sees
+//! the words before the edge; a write is of a whole word, for the next
+//! edge, where a register's drive is admitted, and two writes on one
+//! edge land in order, the last winning, as two non-blocking
+//! assignments do.
 //!
 //! The reset follows the netlist. Where the netlist adds the reset port,
 //! `Inputs.rst` is a `Bool`, and a reset puts every register back to the
@@ -1369,17 +1370,20 @@ impl<'a> Gate<'a> {
             .map(|(_, _, _, d)| *d)
     }
 
+    /// Whether every value the name `i` can hold is below `n`: the words
+    /// of a memory it addresses, or the bits of a name it indexes. Past
+    /// either, Verilog reads `x`, which the model does not hold.
+    fn all_below(&self, i: &str, n: u128) -> bool {
+        self.width(i) < 128 && 1u128 << self.width(i) <= n
+    }
+
     /// An address of the memory `m` that cannot fall outside it: a name
     /// whose every value is below the depth, or a number below it. A
     /// read outside is `x` in Verilog, which the model does not hold.
     fn address(&mut self, m: &str, a: &Expr) -> Result<(), String> {
         let d = self.mem(m).unwrap_or(0) as u128;
         match a {
-            Expr::Name(n)
-                if self.width(n) < 128 && 1u128 << self.width(n) <= d =>
-            {
-                self.name(n)
-            }
+            Expr::Name(n) if self.all_below(n, d) => self.name(n),
             Expr::Num(k) if *k < d => self.row("num"),
             a => Err(format!(
                 "{} as an address of the memory `{m}` of {d} words, which \
@@ -1516,9 +1520,16 @@ impl<'a> Gate<'a> {
         matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=")
     }
 
-    /// A comparison of a name and a name, a number, or a `Bits` literal.
+    /// A comparison of a name, or a zero extension of one or of a part
+    /// of one, and a name, a number, or a `Bits` literal.
     fn compare(&mut self, a: &Expr, b: &Expr) -> Result<(), String> {
-        self.named(a)?;
+        match a {
+            Expr::Zext(x, m) => {
+                self.widened(x, *m)?;
+                self.row("compare_zext")?;
+            }
+            a => self.named(a)?,
+        }
         match b {
             Expr::Num(k) => self.num(*k)?,
             Expr::Bits(..) => {
@@ -1528,6 +1539,57 @@ impl<'a> Gate<'a> {
             b => self.named(b)?,
         }
         self.row("compare")
+    }
+
+    /// What a zero extension to `m` bits on the left of a comparison
+    /// extends (issue 2112, `compare_zext`): a name, a slice of a name
+    /// inside its width, or a bit of a name at a number below its width,
+    /// each narrower than `m`. The comparison is evaluated at the wider
+    /// of its two sides, as Verilog has it.
+    fn widened(&mut self, x: &Expr, m: usize) -> Result<(), String> {
+        let (n, w) = match x {
+            Expr::Name(n) => (n, self.width(n)),
+            Expr::Slice(a, lo, len) => match &**a {
+                Expr::Name(n) if *len >= 1 && lo + len <= self.width(n) => {
+                    (n, *len)
+                }
+                a => {
+                    return Err(format!(
+                        "a slice of {}, or past the top, widened on the \
+                         left of a comparison",
+                        kind(a)
+                    ))
+                }
+            },
+            Expr::Index(a, i) => match (&**a, &**i) {
+                (Expr::Name(n), Expr::Num(k))
+                    if self.mem(n).is_none() && *k < self.width(n) as u128 =>
+                {
+                    (n, 1)
+                }
+                _ => {
+                    return Err(format!(
+                        "a bit of {} at {}, or past the top, widened on the \
+                         left of a comparison",
+                        kind(a),
+                        kind(i)
+                    ))
+                }
+            },
+            x => {
+                return Err(format!(
+                    "a zero extension of {} on the left of a comparison",
+                    kind(x)
+                ))
+            }
+        };
+        if m <= w {
+            return Err(format!(
+                "a zero extension of {w} bits to {m}, which does not widen \
+                 it, on the left of a comparison"
+            ));
+        }
+        self.name(n)
     }
 
     fn num(&mut self, k: u128) -> Result<(), String> {
@@ -1597,8 +1659,9 @@ impl<'a> Gate<'a> {
     /// one bit wide, as the flags of a handshake are, so that Verilog's
     /// widening of an operand to its context, and `!` against `~`, cannot
     /// differ from the model's. It is a one-bit name, `~` of a one-bit
-    /// name or literal, a comparison, or a bitwise operator again of such
-    /// operands, two numbers alone excepted, as at the top.
+    /// name or literal, a comparison, a choice between one-bit names, or
+    /// a bitwise operator again of such operands, two numbers alone
+    /// excepted, as at the top.
     fn bit_operand(&mut self, x: &Expr) -> Result<(), String> {
         let l = self.l;
         let one = |x: &Expr| l.ewidth(x) == 1;
@@ -1628,9 +1691,42 @@ impl<'a> Gate<'a> {
                 self.bit_operand(p)?;
                 self.bit_operand(q)
             }
+            Expr::Cond(..) => {
+                self.bit_choice(x)?;
+                self.row("bitwise_cond")
+            }
             x => Err(format!(
                 "{} as an operand of a nested bitwise operator, which takes \
                  one bit",
+                kind(x)
+            )),
+        }
+    }
+
+    /// A choice as an operand of a bitwise operator (issue 2112,
+    /// `bitwise_cond`): on a name or a comparison, between one-bit names
+    /// or choices of the same kind.
+    fn bit_choice(&mut self, x: &Expr) -> Result<(), String> {
+        match x {
+            Expr::Cond(c, a, b) => {
+                match &**c {
+                    Expr::Name(n) => self.name(n),
+                    Expr::Bin(op, p, q) if Self::compare_op(op) => {
+                        self.compare(p, q)
+                    }
+                    c => Err(format!(
+                        "{} as the condition of a choice that is an operand \
+                         of a bitwise operator",
+                        kind(c)
+                    )),
+                }?;
+                self.bit_choice(a)?;
+                self.bit_choice(b)
+            }
+            Expr::Name(n) if self.width(n) == 1 => self.name(n),
+            x => Err(format!(
+                "{} as a branch of a choice that is an operand of a bitwise \
+                 operator, which takes a name of one bit",
                 kind(x)
             )),
         }
@@ -1763,7 +1859,10 @@ impl<'a> Gate<'a> {
                     self.name(n)?;
                     self.row("index_const")
                 }
-                (Expr::Name(n), Expr::Name(_)) => {
+                // At a name only where it cannot pass the top (#2134).
+                (Expr::Name(n), Expr::Name(j))
+                    if self.all_below(j, self.width(n) as u128) =>
+                {
                     self.name(n)?;
                     self.named(i)?;
                     self.row("index_var")

@@ -68,23 +68,29 @@ genrule(
         "//lib:lean/ex_formal.lean",
         ":digit_net.lean",
         ":digit_agrees.lean",
+        ":digit_init.lean",
     ],
     outs = ["digit_net_agrees.lean"],
     cmd = "cat $(location //lib:lean/ex_formal.lean) " +
           "$(location :digit_net.lean) " +
-          "$(location :digit_agrees.lean) > $@",
+          "$(location :digit_agrees.lean) " +
+          "$(location :digit_init.lean) > $@",
 )
 
 # The Verilog writer's bugs, planted: each sed changes the Verilog the
 # way its name says, and Lean must find that the netlist and the model
-# no longer agree. A planted copy's genrule fails when its patch changed
-# nothing, so the test cannot pass on an unchanged unit.
-# name, the patch of the Verilog.
+# no longer agree, by the theorem named beside it: the words of its
+# statement, as Lean prints them when `decide` finds it false. A planted
+# copy's genrule fails when its patch changed nothing, so the test cannot
+# pass on an unchanged unit.
+# name, the patch of the Verilog, the words of the statement it breaks.
+_EDGE = "Net.edge { count := c } { step := st, rst := r } ="
 _DIGIT_PLANTED = [
-    ("wrap9", "s/(sum - 4'ha)/(sum - 4'h9)/"),
-    ("cmp10", "s/(sum > 4'h9)/(sum >= 4'h9)/"),
-    ("reset1", "s/count <= 0;/count <= 1;/"),
-    ("value_next", "s/assign value = count;/assign value = next_w;/"),
+    ("wrap9", "s/(sum - 4'ha)/(sum - 4'h9)/", _EDGE),
+    ("cmp10", "s/(sum > 4'h9)/(sum >= 4'h9)/", _EDGE),
+    ("reset1", "s/count <= 0;/count <= 1;/", _EDGE),
+    ("value_next", "s/assign value = count;/assign value = next_w;/", _EDGE),
+    ("init1", "s/count = 4'h0;/count = 4'h1;/", "Net.init = init"),
 ]
 
 [genrule(
@@ -92,7 +98,7 @@ _DIGIT_PLANTED = [
     srcs = ["//docs:formal.v"],
     outs = ["digit_planted_%s.v" % name],
     cmd = "sed \"%s\" $< > $@ && ! cmp -s $< $@" % patch,
-) for name, patch in _DIGIT_PLANTED]
+) for name, patch, _ in _DIGIT_PLANTED]
 
 [genrule(
     name = "digit_planted_%s_il" % name,
@@ -103,7 +109,7 @@ _DIGIT_PLANTED = [
         ":rtlil.sh",
         "//third_party/yosys:tree",
     ],
-) for name, _ in _DIGIT_PLANTED]
+) for name, _, _ in _DIGIT_PLANTED]
 
 [genrule(
     name = "digit_planted_%s_net" % name,
@@ -111,7 +117,7 @@ _DIGIT_PLANTED = [
     outs = ["digit_planted_%s_net.lean" % name],
     cmd = "$(location :netlist_lean) Digit $< --bool-input rst > $@",
     tools = [":netlist_lean"],
-) for name, _ in _DIGIT_PLANTED]
+) for name, _, _ in _DIGIT_PLANTED]
 
 [genrule(
     name = "digit_planted_%s" % name,
@@ -119,12 +125,14 @@ _DIGIT_PLANTED = [
         "//lib:lean/ex_formal.lean",
         ":digit_planted_%s_net.lean" % name,
         ":digit_agrees.lean",
+        ":digit_init.lean",
     ],
     outs = ["digit_planted_%s.lean" % name],
     cmd = "cat $(location //lib:lean/ex_formal.lean) " +
           "$(location :digit_planted_%s_net.lean) " % name +
-          "$(location :digit_agrees.lean) > $@",
-) for name, _ in _DIGIT_PLANTED]
+          "$(location :digit_agrees.lean) " +
+          "$(location :digit_init.lean) > $@",
+) for name, _, _ in _DIGIT_PLANTED]
 
 # A planted copy must be rejected for the right reason: by `decide`, which
 # found the theorem's statement false. Lean prints that verdict and the
@@ -136,9 +144,8 @@ lean_check(
     name = "digit_agrees_test",
     srcs = [":digit_agrees"],
     rejects = {
-        ":digit_planted_" + name: "Tactic `decide` proved that the proposition && " +
-                                  "Net.edge { count := c } { step := st, rst := r } ="
-        for name, _ in _DIGIT_PLANTED
+        ":digit_planted_" + name: "Tactic `decide` proved that the proposition && " + words
+        for name, _, words in _DIGIT_PLANTED
     },
 )
 
@@ -180,6 +187,15 @@ genrule(
 
 # The same four Verilog bugs, plus a synthesis bug planted directly in
 # the synthesized gate netlist (flipping the first `$_XOR_` to `$_XNOR_`).
+# The gate-level file has no theorem about the start, so the copy with
+# another initial value has nothing to break there, and no gate-level
+# netlist is made of it.
+_DIGIT_GATES_COPIES = [
+    name
+    for name, _, _ in _DIGIT_PLANTED
+    if name != "init1"
+]
+
 [genrule(
     name = "digit_gates_planted_%s_il" % name,
     srcs = [":digit_planted_%s.v" % name],
@@ -189,7 +205,7 @@ genrule(
         ":rtlil.sh",
         "//third_party/yosys:tree",
     ],
-) for name, _ in _DIGIT_PLANTED]
+) for name in _DIGIT_GATES_COPIES]
 
 genrule(
     name = "digit_gates_planted_synth_il",
@@ -198,7 +214,7 @@ genrule(
     cmd = "sed '0,/cell \\$$_XOR_ /s//cell \\$$_XNOR_ /' $< > $@ && ! cmp -s $< $@",
 )
 
-_DIGIT_GATES_PLANTED = [name for name, _ in _DIGIT_PLANTED] + ["synth"]
+_DIGIT_GATES_PLANTED = _DIGIT_GATES_COPIES + ["synth"]
 
 [genrule(
     name = "digit_gates_planted_%s_net" % name,

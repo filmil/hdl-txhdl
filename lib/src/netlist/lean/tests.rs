@@ -784,6 +784,86 @@ fn g_compares() -> Lowered {
     )
 }
 
+/// Comparisons whose left side is zero-extended (issue 2112,
+/// `compare_zext`): a name, a slice and a bit, against a right side of
+/// the extension's width, a wider one, a narrower one, a number, a
+/// number past the extension's width, which widens both sides as the
+/// Verilog writer has it, and a literal.
+fn g_compare_zext() -> Lowered {
+    let zext = |x: Expr, m: usize| Expr::Zext(Box::new(x), m);
+    let slice = |x: &str, lo, len| Expr::Slice(Box::new(n(x)), lo, len);
+    let bit = |x: &str, k| Expr::Index(Box::new(n(x)), Box::new(num(k)));
+    unit(
+        "compare_zext",
+        &[("r", 8)],
+        &[("s", 2), ("d", 8), ("c", 8), ("f", 1)],
+        &[
+            ("name", 1),
+            ("part", 1),
+            ("one", 1),
+            ("wider", 1),
+            ("narrower", 1),
+            ("number", 1),
+            ("past", 1),
+            ("lit", 1),
+        ],
+        Vec::new(),
+        vec![
+            drive("r", n("c")),
+            drive("name", bin(">", zext(n("s"), 8), n("c"))),
+            drive("part", bin("<", zext(slice("d", 6, 2), 8), n("c"))),
+            drive("one", bin("==", zext(bit("d", 5), 8), n("c"))),
+            drive("wider", bin("<", zext(n("s"), 4), n("c"))),
+            drive("narrower", bin(">", zext(n("s"), 8), n("f"))),
+            drive("number", bin("==", zext(n("s"), 8), num(3))),
+            drive("past", bin("==", zext(n("s"), 8), num(256))),
+            drive(
+                "lit",
+                bin("==", zext(n("s"), 8), Expr::Bits(8, "00000101".into())),
+            ),
+        ],
+    )
+}
+
+/// The Verilog gives a number past the extension's width its own width,
+/// nine bits here, as the model of `compare_zext` does: neither cuts it.
+#[test]
+fn a_number_past_an_extension_keeps_its_bits_in_the_verilog() {
+    let e = bin("==", Expr::Zext(Box::new(n("s")), 8), num(256));
+    let v = super::super::vexpr(&e, &g_compare_zext());
+    assert_eq!(v, "({{6{1'b0}}, s} == 9'h100)");
+}
+
+/// A choice as an operand of a bitwise operator (issue 2112,
+/// `bitwise_cond`): on comparisons, one inside another; on a name, as
+/// the left operand; and driven into a wider output.
+fn g_bitwise_cond() -> Lowered {
+    let cond = |c: Expr, a: Expr, b: Expr| {
+        Expr::Cond(Box::new(c), Box::new(a), Box::new(b))
+    };
+    let eq = |k: u128| bin("==", n("d"), num(k));
+    unit(
+        "bitwise_cond",
+        &[("r", 1)],
+        &[("v", 1), ("a", 1), ("b", 1), ("c", 1), ("d", 2)],
+        &[("deep", 1), ("left", 1), ("wide", 4)],
+        Vec::new(),
+        vec![
+            drive("r", n("v")),
+            drive(
+                "deep",
+                bin(
+                    "&",
+                    n("v"),
+                    cond(eq(2), n("a"), cond(eq(1), n("b"), n("c"))),
+                ),
+            ),
+            drive("left", bin("|", cond(n("d"), n("b"), n("c")), n("v"))),
+            drive("wide", bin("^", n("v"), cond(n("a"), n("b"), n("c")))),
+        ],
+    )
+}
+
 fn g_shift_wide() -> Lowered {
     unit(
         "shift_wide",
@@ -987,6 +1067,16 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         include_str!("../../../lean/chan_parts.lean"),
     ),
     ("forms", g_forms, include_str!("../../../lean/forms.lean")),
+    (
+        "compare_zext",
+        g_compare_zext,
+        include_str!("../../../lean/compare_zext.lean"),
+    ),
+    (
+        "bitwise_cond",
+        g_bitwise_cond,
+        include_str!("../../../lean/bitwise_cond.lean"),
+    ),
 ];
 
 /// Each golden unit prints the model checked in for it, and is admitted.
@@ -1047,6 +1137,8 @@ fn every_row_of_the_gate_has_a_golden() {
         "compare_bits",
         "cond_bitwise",
         "children",
+        "compare_zext",
+        "bitwise_cond",
     ] {
         assert!(rows.contains(&r), "no golden shows the row `{r}`");
     }
@@ -1079,6 +1171,9 @@ fn nothing_is_admitted_that_no_golden_covers() {
         Expr::Cat(b(n("f")), b(n("f"))),
         Expr::Cond(b(n("f")), b(n("a")), b(n("r"))),
         Expr::Cast(b(n("a")), 2),
+        Expr::Zext(b(Expr::Slice(b(n("a")), 1, 2)), 4),
+        Expr::Zext(b(Expr::Index(b(n("a")), b(num(3)))), 4),
+        Expr::Cond(b(n("a")), b(n("f")), b(n("f"))),
     ];
     let ops = [
         "+", "-", "*", "/", "%", "&", "|", "^", "==", "!=", "<", ">", "<=",
@@ -1644,6 +1739,45 @@ refused!(
     })
 );
 
+/// A counter with a one-bit flag `f` and an output that is `f` and the
+/// choice `c ? a : b`.
+fn flag_and_choice(c: Expr, a: Expr, b: Expr) -> Lowered {
+    with(|u| {
+        u.ports.push(("f".to_string(), Kind::In, 1, "clk"));
+        u.ports.push(("q".to_string(), Kind::Out, 1, "clk"));
+        let choice = Expr::Cond(Box::new(c), Box::new(a), Box::new(b));
+        push(u, drive("q", bin("&", n("f"), choice)));
+    })
+}
+refused!(
+    a_choice_with_a_wide_branch_in_a_bitwise,
+    "the name `count` as a branch of a choice that is an operand",
+    flag_and_choice(n("f"), n("f"), n("count"))
+);
+refused!(
+    a_choice_with_a_literal_branch_in_a_bitwise,
+    "a literal of 1 bits as a branch of a choice that is an operand",
+    flag_and_choice(n("f"), Expr::Bits(1, "1".into()), n("f"))
+);
+refused!(
+    a_choice_on_a_bitwise_condition_in_a_bitwise,
+    "`&` as the condition of a choice that is an operand",
+    flag_and_choice(bin("&", n("f"), n("f")), n("f"), n("f"))
+);
+refused!(
+    an_inner_choice_on_a_logic_condition_in_a_bitwise,
+    "`&&` as the condition of a choice that is an operand",
+    flag_and_choice(
+        n("f"),
+        n("f"),
+        Expr::Cond(
+            Box::new(bin("&&", n("f"), n("f"))),
+            Box::new(n("f")),
+            Box::new(n("f")),
+        )
+    )
+);
+
 /// A unit with a receiving end alone: a register loaded from its data,
 /// its ready driven.
 fn rx_only() -> Lowered {
@@ -2166,6 +2300,23 @@ refused!(
     "starts at",
     with(|u| u.init_regs.push(("count".into(), "10000".into())))
 );
+// The golden `bits` has the index that just fits, three bits into eight
+// (#2134).
+refused!(
+    a_bit_at_a_name_that_can_pass_the_top,
+    "a bit of the name `x` at the name `i`, or past the top",
+    unit(
+        "u",
+        &[("r", 1)],
+        &[("x", 8), ("i", 4)],
+        &[("q", 1)],
+        Vec::new(),
+        vec![
+            drive("r", n("i")),
+            drive("q", Expr::Index(Box::new(n("x")), Box::new(n("i")))),
+        ],
+    )
+);
 refused!(
     a_bit_index_beyond_64_bits,
     "a bit of",
@@ -2284,6 +2435,62 @@ refused!(
             drive("q", bin("==", Expr::Bits(4, "0001".into()), n("count"))),
         )
     })
+);
+
+/// A counter with a one-bit output that is `x < count`.
+fn below_count(x: Expr) -> Lowered {
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 1, "clk"));
+        push(u, drive("q", bin("<", x, n("count"))));
+    })
+}
+refused!(
+    a_compared_extension_that_does_not_widen,
+    "which does not widen it, on the left of a comparison",
+    below_count(Expr::Zext(Box::new(n("count")), 4))
+);
+refused!(
+    a_compared_extension_of_a_slice_past_the_top,
+    "or past the top, widened on the left of a comparison",
+    below_count(Expr::Zext(
+        Box::new(Expr::Slice(Box::new(n("count")), 3, 2)),
+        4
+    ))
+);
+refused!(
+    a_compared_extension_of_a_bit_past_the_top,
+    "or past the top, widened on the left of a comparison",
+    below_count(Expr::Zext(
+        Box::new(Expr::Index(Box::new(n("count")), Box::new(num(4)))),
+        4
+    ))
+);
+refused!(
+    a_compared_extension_of_a_bit_at_a_name,
+    "a bit of the name `count` at the name `step`",
+    below_count(Expr::Zext(
+        Box::new(Expr::Index(Box::new(n("count")), Box::new(n("step")))),
+        4
+    ))
+);
+refused!(
+    a_compared_extension_of_a_memorys_word,
+    "widened on the left of a comparison",
+    with_mem(
+        below_count(Expr::Zext(Box::new(read("m", num(1))), 4)),
+        2,
+        4
+    )
+);
+refused!(
+    a_compared_extension_of_a_computed_value,
+    "a zero extension of `+` on the left of a comparison",
+    below_count(Expr::Zext(Box::new(bin("+", n("step"), num(1))), 4))
+);
+refused!(
+    a_compared_sign_extension,
+    "a sign extension where a name is required",
+    below_count(Expr::Sext(Box::new(n("step")), 4))
 );
 refused!(
     an_operator_between_two_numbers,
