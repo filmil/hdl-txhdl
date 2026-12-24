@@ -2126,9 +2126,9 @@ impl<'a> Gate<'a> {
     /// one bit wide, as the flags of a handshake are, so that Verilog's
     /// widening of an operand to its context, and `!` against `~`, cannot
     /// differ from the model's. It is a one-bit name, `~` of a one-bit
-    /// name or literal, a comparison, a choice between one-bit names, or
-    /// a bitwise operator again of such operands, two numbers alone
-    /// excepted, as at the top.
+    /// name or literal, a comparison, a choice between one-bit names, a bit
+    /// of a name at a number, or a bitwise operator again of such operands,
+    /// two numbers alone excepted, as at the top.
     fn bit_operand(&mut self, x: &Expr) -> Result<(), String> {
         let l = self.l;
         let one = |x: &Expr| l.ewidth(x) == 1;
@@ -2152,6 +2152,14 @@ impl<'a> Gate<'a> {
                 self.value(y, 1, false)
             }
             Expr::Bin(op, p, q) if Self::compare_op(op) => self.compare(p, q),
+            // A bit of a name at a number (issue 2112, `bitwise_bit`), as
+            // a parity has them.
+            Expr::Index(y, i)
+                if matches!(**i, Expr::Num(_)) && self.bit_inside(y, i) =>
+            {
+                self.value(x, 1, false)?;
+                self.row("bitwise_bit")
+            }
             Expr::Bin("&" | "|" | "^", p, q)
                 if !matches!((&**p, &**q), (Expr::Num(_), Expr::Num(_))) =>
             {

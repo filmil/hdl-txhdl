@@ -424,6 +424,24 @@ fn g_cond_bit() -> Lowered {
     )
 }
 
+/// A bit of a name as an operand of a bitwise operator (issue 2112,
+/// `bitwise_bit`): a parity, and one driven into a wider output.
+fn g_bitwise_bit() -> Lowered {
+    let bit = |k| Expr::Index(Box::new(n("v")), Box::new(num(k)));
+    unit(
+        "bitwise_bit",
+        &[("r", 1)],
+        &[("f", 1), ("v", 8)],
+        &[("odd", 1), ("wider", 4)],
+        Vec::new(),
+        vec![
+            drive("r", n("f")),
+            drive("odd", bin("^", bin("^", bit(0), bit(1)), bit(2))),
+            drive("wider", bin("&", n("f"), bit(7))),
+        ],
+    )
+}
+
 fn g_checks() -> Lowered {
     unit(
         "checks",
@@ -1154,6 +1172,11 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         include_str!("../../../lean/cond_bit.lean"),
     ),
     (
+        "bitwise_bit",
+        g_bitwise_bit,
+        include_str!("../../../lean/bitwise_bit.lean"),
+    ),
+    (
         "checks",
         g_checks,
         include_str!("../../../lean/checks.lean"),
@@ -1317,6 +1340,7 @@ fn every_row_of_the_gate_has_a_golden() {
         "cond_not",
         "cond_operator",
         "cond_bit",
+        "bitwise_bit",
         "check",
         "name",
         "bits",
@@ -3024,6 +3048,25 @@ refused!(
     a_branch_that_is_a_memorys_word,
     "a bit as a choice's branch",
     with_mem(chosen(4, n("count"), read("m", num(1))), 4, 4)
+);
+refused!(
+    a_bitwise_operand_that_is_a_bit_at_a_name,
+    "a bit as an operand of a nested bitwise operator",
+    drives_count(bin("^", count_at(n("step")), count_at(num(0))))
+);
+refused!(
+    a_bitwise_operand_that_is_a_bit_past_the_top,
+    "a bit as an operand of a nested bitwise operator",
+    drives_count(bin("^", count_at(num(0)), count_at(num(4))))
+);
+refused!(
+    a_bitwise_operand_that_is_a_memorys_word,
+    "a bit as an operand of a nested bitwise operator",
+    with_mem(
+        drives_count(bin("^", count_at(num(0)), read("m", num(1)))),
+        1,
+        4
+    )
 );
 refused!(
     a_choice_of_a_join,
