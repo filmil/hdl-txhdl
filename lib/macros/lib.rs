@@ -1130,6 +1130,17 @@ pub fn derive_trace(input: TokenStream) -> TokenStream {
         })
         .collect::<Vec<_>>()
         .join("\n");
+    // The fields whose type says they hold no value (issue 2112).
+    let holds_nothing = names
+        .iter()
+        .zip(&types)
+        .map(|(n, t)| {
+            format!(
+                "\"{n}\" => <{t} as ::txhdl::netlist::Port>::HOLDS_NOTHING,"
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     let generated = format!(
         "impl{b} ::txhdl::comp::trace::Traceable for {n}{a}{w} {{\n\
          fn trace(&self, scope: &::txhdl::comp::trace::Scope) {{\n\
@@ -1148,7 +1159,9 @@ pub fn derive_trace(input: TokenStream) -> TokenStream {
          Option<::txhdl::comp::trace::Kind>, usize, usize)> {{ \
          let mut __v = Vec::new(); {fields} __v }}\n\
          fn entries_of(f: &'static str) -> Vec<&'static str> {{ \
-         match f {{ {entries_of} _ => vec![f] }} }}\n}}\n\
+         match f {{ {entries_of} _ => vec![f] }} }}\n\
+         fn holds_nothing(f: &str) -> bool {{ \
+         match f {{ {holds_nothing} _ => false }} }}\n}}\n\
          impl{b} ::txhdl::netlist::Port for {n}{a}{w} {{}}",
         b = item.bounds,
         n = item.name,
