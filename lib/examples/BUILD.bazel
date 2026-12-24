@@ -2135,7 +2135,11 @@ rust_binary(
 # One switch of ex_mesh's lattice replayed in Lean (issue 2112).
 rust_binary(
     name = "ex_mesh_lean",
-    srcs = ["ex_mesh_lean.rs"],
+    srcs = [
+        "ex_mesh.rs",
+        "ex_mesh_lean.rs",
+    ],
+    crate_root = "ex_mesh_lean.rs",
     edition = "2021",
     deps = [
         "//lib:txhdl",

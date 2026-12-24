@@ -14,32 +14,23 @@
 //!
 //! The replay stands for all twelve, so the run also lowers the lattice
 //! and asserts that each switch has the model printed here, but for the
-//! name.
+//! name. The lattice is `ex_mesh`'s own, its file included as a module.
+#[path = "ex_mesh.rs"]
+#[allow(dead_code)]
+mod mesh_ex;
+
 use txhdl::comp::trace::{collect, keep, stop, Probe};
 use txhdl::comp::{
     chan, join2, now, signal, Clock, DefaultClock, Running, Unit,
 };
 use txhdl::netlist::lean::{lean, lean_replay, Cycle};
 use txhdl::types::{Bit, U};
-use txhdl_parts::bus::noc::mesh::Mesh;
 use txhdl_parts::bus::noc::pkt::{Chan, Pkt};
 use txhdl_parts::bus::noc::switch::Switch;
 
 type P = Pkt![X_BITS = 2, Y_BITS = 1, ADDR = 8, DATA = 8, STRB = 1, ID = 2];
 type S = Switch![X_BITS = 2, Y_BITS = 1, ADDR = 8, DATA = 8, STRB = 1, ID = 2];
-/// `ex_mesh`'s lattice.
-type M = Mesh![
-    COLS = 3,
-    ROWS = 2,
-    NODES = 6,
-    X_BITS = 2,
-    Y_BITS = 1,
-    ADDR = 8,
-    DATA = 8,
-    STRB = 1,
-    ID = 2
-];
-/// The name of the first of its twelve switches.
+/// The name of the first of the lattice's twelve switches.
 const FIRST: &str = "mesh_nodes_0_req";
 
 /// The edges replayed, and the one the switch's row changes at.
@@ -223,7 +214,7 @@ fn main() {
 /// Each of the lattice's twelve switches has the model `text`, once it
 /// is given the first one's name.
 fn same_model(text: &str) {
-    let mesh = M::lowered("mesh");
+    let mesh = mesh_ex::M::lowered("mesh");
     let mut names = Vec::new();
     for i in mesh.instances.iter().flat_map(|n| &n.unit.instances) {
         let mut unit = i.unit.clone();

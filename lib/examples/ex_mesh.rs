@@ -23,7 +23,7 @@ const W: usize = 3;
 const H: usize = 2;
 const N: usize = 6;
 type P = Pkt![X_BITS = 2, Y_BITS = 1, ADDR = 8, DATA = 8, STRB = 1, ID = 2];
-type M = Mesh![
+pub type M = Mesh![
     COLS = W,
     ROWS = H,
     NODES = N,
