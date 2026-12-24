@@ -837,6 +837,18 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
         clocks.extend(cl.ports.iter().map(|(_, _, _, c)| *c));
         let mut ins: Vec<(String, String)> = Vec::new();
         let mut outs: Vec<(String, String)> = Vec::new();
+        // A port the child does not have is refused here: `joins` panics
+        // on it, which `admitted`'s `Result` must not.
+        if let Some((cp, _)) = inst
+            .conns
+            .iter()
+            .find(|(cp, _)| !inst.unit.ports.iter().any(|(n, ..)| n == cp))
+        {
+            return Err(format!(
+                "a joined port `{cp}` of `{name}`, which the child does not \
+                 have"
+            ));
+        }
         for (cp, pp) in l.joins(inst) {
             let c =
                 cl.ports.iter().find(|(n, ..)| *n == cp).ok_or_else(|| {
@@ -1028,6 +1040,18 @@ fn comp_lean(c: &Comp) -> String {
             };
             args.push(format!("{} := {v}", id(reset)));
         }
+        // The only local names of `step` are `s'`, `i'` and one `r_<child>`
+        // for each child. The parent's own names are never locals: a port
+        // is read as `i'.<name>` and driven as a field of the record of
+        // outputs, and the parent has no register, wire or temporary, for
+        // `wiring` refuses each. So `r_<child>` meets no local name of
+        // the parent's: a port named `r_a` beside a child `a` is a field
+        // label of a record next to a local of that name, which Lean
+        // keeps apart (`{ x := x }`). That is stated here and shown by a
+        // test of the printed text only, not elaborated by Lean.
+        // `r_<child>` is no namespace, which `camel` writes without an
+        // underscore, and no name of `SHADOWED`; two children's differ
+        // since their names do.
         let _ = writeln!(
             o,
             "  let {} := {}.step s'.{} {{ {} }}",
