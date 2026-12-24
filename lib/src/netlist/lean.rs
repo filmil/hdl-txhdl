@@ -2199,6 +2199,20 @@ impl<'a> Gate<'a> {
         }
     }
 
+    /// Whether `x` at `i` is a bit of a name, not a word of a memory, and
+    /// `i` a number below the name's width or a name that holds no other:
+    /// a bit past the top is `x` in Verilog and nought in the model.
+    fn bit_inside(&self, x: &Expr, i: &Expr) -> bool {
+        let Expr::Name(n) = x else { return false };
+        let w = self.width(n) as u128;
+        self.mem(n).is_none()
+            && match i {
+                Expr::Num(k) => *k < w,
+                Expr::Name(i) => self.all_below(i, w),
+                _ => false,
+            }
+    }
+
     /// An operand of `arith` or `bitwise`: a name, a number, or an
     /// extension of a name.
     fn operand(&mut self, x: &Expr) -> Result<(), String> {
@@ -2317,6 +2331,11 @@ impl<'a> Gate<'a> {
                         Expr::Bin("&" | "|" | "^", ..) => self
                             .value(x, w, false)
                             .and_then(|_| self.row("cond_operator")),
+                        // A bit of a name (issue 2112), a memory's word
+                        // not among them.
+                        Expr::Index(y, i) if self.bit_inside(y, i) => self
+                            .value(x, w, false)
+                            .and_then(|_| self.row("cond_bit")),
                         x => Err(format!("{} as a choice's branch", kind(x))),
                     }?;
                 }

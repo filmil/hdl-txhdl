@@ -401,6 +401,29 @@ fn g_cond_operator() -> Lowered {
     )
 }
 
+/// A bit of a name as a choice's branch (issue 2112, `cond_bit`): at a
+/// number, at a name whose every value is below the width, and driven
+/// into a wider output.
+fn g_cond_bit() -> Lowered {
+    let bit = |i: Expr| Expr::Index(Box::new(n("v")), Box::new(i));
+    let cond = |a: Expr, b: Expr| {
+        Expr::Cond(Box::new(n("f")), Box::new(a), Box::new(b))
+    };
+    unit(
+        "cond_bit",
+        &[("r", 1)],
+        &[("f", 1), ("v", 8), ("i", 3), ("a", 4)],
+        &[("fixed", 1), ("chosen", 1), ("wider", 4)],
+        Vec::new(),
+        vec![
+            drive("r", n("f")),
+            drive("fixed", cond(bit(num(3)), Expr::Bits(1, "0".into()))),
+            drive("chosen", cond(bit(n("i")), bit(num(0)))),
+            drive("wider", cond(n("a"), bit(n("i")))),
+        ],
+    )
+}
+
 fn g_checks() -> Lowered {
     unit(
         "checks",
@@ -1126,6 +1149,11 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         include_str!("../../../lean/cond_operator.lean"),
     ),
     (
+        "cond_bit",
+        g_cond_bit,
+        include_str!("../../../lean/cond_bit.lean"),
+    ),
+    (
         "checks",
         g_checks,
         include_str!("../../../lean/checks.lean"),
@@ -1288,6 +1316,7 @@ fn every_row_of_the_gate_has_a_golden() {
         "else_if",
         "cond_not",
         "cond_operator",
+        "cond_bit",
         "check",
         "name",
         "bits",
@@ -2971,6 +3000,30 @@ refused!(
     a_branch_that_is_a_not,
     "`!` or `~` as a choice's branch",
     chosen(4, n("count"), Expr::Not(Box::new(n("count"))))
+);
+/// `count` at `i`.
+fn count_at(i: Expr) -> Expr {
+    Expr::Index(Box::new(n("count")), Box::new(i))
+}
+refused!(
+    a_branch_that_is_a_bit_past_the_top,
+    "a bit as a choice's branch",
+    chosen(1, n("f"), count_at(num(4)))
+);
+refused!(
+    a_branch_that_is_a_bit_at_a_name_that_can_pass_the_top,
+    "a bit as a choice's branch",
+    chosen(1, n("f"), count_at(n("count")))
+);
+refused!(
+    a_branch_that_is_a_bit_at_a_sum,
+    "a bit as a choice's branch",
+    chosen(1, n("f"), count_at(bin("+", n("step"), num(1))))
+);
+refused!(
+    a_branch_that_is_a_memorys_word,
+    "a bit as a choice's branch",
+    with_mem(chosen(4, n("count"), read("m", num(1))), 4, 4)
 );
 refused!(
     a_choice_of_a_join,
