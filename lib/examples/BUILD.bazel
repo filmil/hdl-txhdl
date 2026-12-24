@@ -1402,6 +1402,58 @@ lean_check(
     },
 )
 
+# The three lanes of ex_lanes in their ring, replayed in the model of
+# Lanes<3>, whose channels are the ring's (issue 2112). The replay
+# compares the parent's ports and each lane's register by its path; the
+# channels' buffers are no run's to show, so the replay states them as
+# they start and does not compare them, and the tail of a channel, which
+# only a stalled one uses, is reached by no run of the lanes. Each copy
+# of the model below changes what a lane gets through the ring, which the
+# run's inputs, all different, show: a lane that takes the data of the
+# wrong channel, a channel that shows its data an edge late, a channel
+# that loses what it is given, and a lane that sends on another's.
+genrule(
+    name = "ex_lanes_top_replay",
+    outs = ["ex_lanes_top_replay.lean"],
+    cmd = "$(execpath :ex_lanes_lean) --top > $@",
+    tools = [":ex_lanes_lean"],
+)
+
+_LANES_TOP_COPIES = [
+    (
+        "join",
+        "s/«left_data» := «c_ring_2».«rx_data»/«left_data» := «c_ring_1».«rx_data»/",
+    ),
+    (
+        "late",
+        "s/«rx_valid» := s.«head_v»/«rx_valid» := s.«tail_v»/",
+    ),
+    (
+        "lost",
+        "s/«head» := if hv1 != 0#1 then h1 else i.«tx_data»/«head» := if hv1 != 0#1 then h1 else 0#8/",
+    ),
+    (
+        "sender",
+        "s/«tx_data» := «r_lanes_0».out.«right_data»/«tx_data» := «r_lanes_1».out.«right_data»/",
+    ),
+]
+
+[genrule(
+    name = "ex_lanes_top_replay_" + name,
+    srcs = [":ex_lanes_top_replay"],
+    outs = ["ex_lanes_top_replay_%s.lean" % name],
+    cmd = "sed \"%s\" $< > $@ && ! cmp -s $< $@" % patch,
+) for name, patch in _LANES_TOP_COPIES]
+
+lean_check(
+    name = "ex_lanes_top_test",
+    srcs = [":ex_lanes_top_replay"],
+    rejects = {
+        ":ex_lanes_top_replay_" + name: "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected"
+        for name, _ in _LANES_TOP_COPIES
+    },
+)
+
 # The ring of ex_cast, admitted by the Lean gate and not replayed, since
 # deciding a replay of its 256 words takes minutes: its model alone is
 # elaborated, so that what the printer makes of it is at least well
