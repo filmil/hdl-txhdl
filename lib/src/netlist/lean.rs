@@ -863,15 +863,27 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
                     c.2, p.2
                 ));
             }
-            if c.1 == Kind::In {
-                if ins.iter().any(|(x, _)| *x == cp) {
-                    return Err(format!(
-                        "the port `{cp}` of `{name}` joined twice"
-                    ));
+            // Both ports are of one kind. A channel port is already its
+            // three plain parts here, on both sides, by `channel_parts`,
+            // and `admitted` refuses every other kind of a child's port,
+            // as the loop over the parent's ports does for the parent's:
+            // the last arm is for a kind that gets here by a change.
+            match c.1 {
+                Kind::In => {
+                    if ins.iter().any(|(x, _)| *x == cp) {
+                        return Err(format!(
+                            "the port `{cp}` of `{name}` joined twice"
+                        ));
+                    }
+                    ins.push((cp, pp));
                 }
-                ins.push((cp, pp));
-            } else {
-                outs.push((pp, cp));
+                Kind::Out => outs.push((pp, cp)),
+                k => {
+                    return Err(format!(
+                        "the port `{cp}` of `{name}` is of kind {k:?}, \
+                         joined to `{pp}`"
+                    ))
+                }
             }
         }
         if let Some((n, ..)) = cl.ports.iter().find(|(n, k, ..)| {
