@@ -11,17 +11,36 @@
 //! comparisons both ways, the room chosen at each of the five ports, and
 //! each input moving a packet. The row changes once, so that one switch
 //! routes both north and south.
+//!
+//! The replay stands for all twelve, so the run also lowers the lattice
+//! and asserts that each switch has the model printed here, but for the
+//! name.
 use txhdl::comp::trace::{collect, keep, stop, Probe};
 use txhdl::comp::{
     chan, join2, now, signal, Clock, DefaultClock, Running, Unit,
 };
 use txhdl::netlist::lean::{lean, lean_replay, Cycle};
 use txhdl::types::{Bit, U};
+use txhdl_parts::bus::noc::mesh::Mesh;
 use txhdl_parts::bus::noc::pkt::{Chan, Pkt};
 use txhdl_parts::bus::noc::switch::Switch;
 
 type P = Pkt![X_BITS = 2, Y_BITS = 1, ADDR = 8, DATA = 8, STRB = 1, ID = 2];
 type S = Switch![X_BITS = 2, Y_BITS = 1, ADDR = 8, DATA = 8, STRB = 1, ID = 2];
+/// `ex_mesh`'s lattice.
+type M = Mesh![
+    COLS = 3,
+    ROWS = 2,
+    NODES = 6,
+    X_BITS = 2,
+    Y_BITS = 1,
+    ADDR = 8,
+    DATA = 8,
+    STRB = 1,
+    ID = 2
+];
+/// The name of the first of its twelve switches.
+const FIRST: &str = "mesh_nodes_0_req";
 
 /// The edges replayed, and the one the switch's row changes at.
 const EDGES: usize = 30;
@@ -195,9 +214,27 @@ fn main() {
     stop();
     covered(&cycles);
 
-    // The name of the first of the twelve; their netlists are the same.
-    let net = S::lowered("mesh_nodes_0_req");
-    print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
+    let net = S::lowered(FIRST);
+    let model = lean(&net);
+    same_model(&model);
+    print!("{model}{}", lean_replay(&net, &init, &[], &cycles));
+}
+
+/// Each of the lattice's twelve switches has the model `text`, once it
+/// is given the first one's name.
+fn same_model(text: &str) {
+    let mesh = M::lowered("mesh");
+    let mut names = Vec::new();
+    for i in mesh.instances.iter().flat_map(|n| &n.unit.instances) {
+        let mut unit = i.unit.clone();
+        let name = std::mem::replace(&mut unit.name, FIRST.to_string());
+        assert!(lean(&unit) == text, "{name} has another model than {FIRST}");
+        names.push(name);
+    }
+    names.sort();
+    let of = |n: u32| ["req", "rsp"].map(|c| format!("mesh_nodes_{n}_{c}"));
+    let want: Vec<String> = (0..6).flat_map(of).collect();
+    assert_eq!(names, want, "the lattice's switches");
 }
 
 /// Holds the run to what the replay is for, on the edges where the

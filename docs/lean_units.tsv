@@ -33,22 +33,22 @@ ex_mems	ways	a synchroniser or an array of registers	a synchroniser's registers 
 ex_mesh	mesh	child units	children
 ex_mesh	mesh_nodes_0	child units	children
 ex_mesh	mesh_nodes_0_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
-ex_mesh	mesh_nodes_0_rsp	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
+ex_mesh	mesh_nodes_0_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mesh	mesh_nodes_1	child units	children
-ex_mesh	mesh_nodes_1_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
-ex_mesh	mesh_nodes_1_rsp	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
+ex_mesh	mesh_nodes_1_req	admitted	same model as mesh_nodes_0_req, checked; replayed through it
+ex_mesh	mesh_nodes_1_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mesh	mesh_nodes_2	child units	children
-ex_mesh	mesh_nodes_2_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
-ex_mesh	mesh_nodes_2_rsp	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
+ex_mesh	mesh_nodes_2_req	admitted	same model as mesh_nodes_0_req, checked; replayed through it
+ex_mesh	mesh_nodes_2_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mesh	mesh_nodes_3	child units	children
-ex_mesh	mesh_nodes_3_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
-ex_mesh	mesh_nodes_3_rsp	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
+ex_mesh	mesh_nodes_3_req	admitted	same model as mesh_nodes_0_req, checked; replayed through it
+ex_mesh	mesh_nodes_3_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mesh	mesh_nodes_4	child units	children
-ex_mesh	mesh_nodes_4_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
-ex_mesh	mesh_nodes_4_rsp	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
+ex_mesh	mesh_nodes_4_req	admitted	same model as mesh_nodes_0_req, checked; replayed through it
+ex_mesh	mesh_nodes_4_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mesh	mesh_nodes_5	child units	children
-ex_mesh	mesh_nodes_5_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
-ex_mesh	mesh_nodes_5_rsp	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
+ex_mesh	mesh_nodes_5_req	admitted	same model as mesh_nodes_0_req, checked; replayed through it
+ex_mesh	mesh_nodes_5_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mul	mac	an expression form outside the table	an extension of a zero extension that does not widen it, in the wire product
 ex_names	names	an expression form outside the table	a slice where a name is required
 ex_ops	ops	a value hoisted into a temporary	a value the netlist hoists into a temporary
