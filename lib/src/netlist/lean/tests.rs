@@ -245,6 +245,38 @@ fn g_else_if() -> Lowered {
     )
 }
 
+/// `~` of a one-bit name where a condition stands (issue 2112,
+/// `cond_not`): in an arm, doubled, and under `&&` and `||`.
+fn g_cond_not() -> Lowered {
+    let not = |x: Expr| Expr::Not(Box::new(x));
+    unit(
+        "cond_not",
+        &[("r", 4)],
+        &[("a", 1), ("b", 1), ("d", 2), ("x", 4)],
+        &[("q", 4), ("both", 1), ("mixed", 1)],
+        Vec::new(),
+        vec![
+            Stmt::If(
+                vec![
+                    (not(n("a")), vec![drive("r", n("x"))]),
+                    (not(not(n("b"))), vec![drive("r", num(0))]),
+                ],
+                Vec::new(),
+            ),
+            drive("q", n("r")),
+            drive("both", bin("&&", not(n("a")), not(not(n("b"))))),
+            drive(
+                "mixed",
+                bin(
+                    "&&",
+                    bin("||", not(n("b")), bin("==", n("d"), num(1))),
+                    n("a"),
+                ),
+            ),
+        ],
+    )
+}
+
 fn g_checks() -> Lowered {
     unit(
         "checks",
@@ -870,6 +902,11 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         include_str!("../../../lean/else_if.lean"),
     ),
     (
+        "cond_not",
+        g_cond_not,
+        include_str!("../../../lean/cond_not.lean"),
+    ),
+    (
         "checks",
         g_checks,
         include_str!("../../../lean/checks.lean"),
@@ -1020,6 +1057,7 @@ fn every_row_of_the_gate_has_a_golden() {
         "case",
         "if",
         "else_if",
+        "cond_not",
         "check",
         "name",
         "bits",
@@ -1076,6 +1114,8 @@ fn nothing_is_admitted_that_no_golden_covers() {
         bin("+", n("a"), n("r")),
         bin("<s", n("a"), n("r")),
         Expr::Not(b(n("a"))),
+        Expr::Not(b(n("f"))),
+        Expr::Not(b(Expr::Not(b(n("f"))))),
         Expr::Zext(b(n("f")), 4),
         Expr::Sext(b(n("a")), 2),
         Expr::Index(b(n("a")), b(num(1))),
@@ -2140,6 +2180,40 @@ refused!(
             Stmt::If(vec![(n("step"), vec![]), (sum, vec![])], Vec::new()),
         )
     })
+);
+/// A counter with an `if` on `~x`.
+fn if_not(x: Expr) -> Lowered {
+    let arm = (Expr::Not(Box::new(x)), vec![drive("count", num(0))]);
+    with(|u| push(u, Stmt::If(vec![arm], Vec::new())))
+}
+refused!(
+    a_condition_that_is_not_of_a_wide_name,
+    "`!` of the name `count`",
+    if_not(n("count"))
+);
+refused!(
+    a_condition_that_is_not_not_of_a_wide_name,
+    "`!` of the name `count`",
+    if_not(Expr::Not(Box::new(n("count"))))
+);
+refused!(
+    a_condition_that_is_not_of_a_bitwise,
+    "`!` of `&`",
+    if_not(bin("&", n("count"), n("step")))
+);
+refused!(
+    a_condition_that_is_not_not_of_a_comparison,
+    "`!` of `!` or `~`",
+    if_not(Expr::Not(Box::new(bin("==", n("count"), num(1)))))
+);
+refused!(
+    an_operand_of_logic_that_is_not_of_a_wide_name,
+    "`!` of the name `count`",
+    drives_count(bin(
+        "&&",
+        Expr::Not(Box::new(n("count"))),
+        bin("==", n("count"), num(1))
+    ))
 );
 refused!(
     an_output_driven_in_an_else_if,

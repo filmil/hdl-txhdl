@@ -198,7 +198,9 @@ An \code{if} may have any number of arms: the row \code{else\_if} is
 an arm past the first, which is taken only where no arm before it was,
 in Lean as in Verilog. An arm may hold what the first may, so an output
 driven in any of them is refused, as a wire is driven once, outside the
-chain.
+chain. The row \code{cond\_not} is \code{\~{}} of a one-bit name, or
+\code{\~{}} of that again, as a condition or an operand of \code{\&\&}
+or \code{||}; at one bit it is \code{!}, and a wider name's is refused.
 
 The gate's rows for the conditions of a unit of several waits are
 \code{logic\_nested}, an operand of \code{\&\&} or \code{||} that is
