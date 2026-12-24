@@ -144,15 +144,16 @@ sysroot)
       mkdir -p "$khdr/${f%/*}"
       cp -P "$f" "$khdr/$f"
     done)
-  # The copy is exactly the headers that were generated: one lost on the
-  # way fails the build, and so does an empty list.
+  # The headers copied are the .h files that `make headers` wrote, each
+  # once: one lost on the way fails the build, and so does an empty
+  # list. The final merge below is plain cp, and is not compared.
   want=$(cd "$work/kheaders/usr" && find include \! -type d -name '*.h' |
     LC_ALL=C sort)
   got=$(cd "$khdr" && find include \! -type d -name '*.h' | LC_ALL=C sort)
   if [ -z "$want" ] || [ "$want" != "$got" ]; then
     echo "userspace.sh: the kernel headers copied are not the headers" \
-      "generated: $(printf '%s\n' "$want" | wc -l) generated," \
-      "$(printf '%s\n' "$got" | wc -l) copied" >&2
+      "generated: $(printf '%s' "$want" | grep -c '') generated," \
+      "$(printf '%s' "$got" | grep -c '') copied" >&2
     exit 1
   fi
   cp -R "$khdr/include/." "$sys/include/"
