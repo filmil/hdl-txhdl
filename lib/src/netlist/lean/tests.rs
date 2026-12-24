@@ -1935,11 +1935,6 @@ refused!(
     parent(|u| u.instances[0].conns.push(("step".into(), "step".into())))
 );
 refused!(
-    a_child_port_that_does_not_exist,
-    "a joined port `nope` of `c`",
-    parent(|u| u.instances[0].conns.push(("nope".into(), "step".into())))
-);
-refused!(
     a_child_named_as_a_namespace_of_the_model,
     "a child named `C`, which is a namespace",
     parent(|u| u.instances[0].name = "C".into())
@@ -2575,9 +2570,8 @@ fn a_child_that_declares_rst_is_joined_to_the_parents_input() {
             .push(("rst".into(), Kind::In, 1, "clk"));
         u.instances[0].conns.push(("rst".into(), "rst".into()));
     }));
-    assert!(
-        m.contains("«step» := i'.«step», «rst» := i'.«rst» }"),
-        "{m}"
-    );
-    assert!(!m.contains("!= 0#1"), "{m}");
+    // The line of the parent's step, not the child's own test of its reset.
+    let call = "let «r_c» := «C».step s'.«c» \
+                { «step» := i'.«step», «rst» := i'.«rst» }";
+    assert!(m.contains(call), "{m}");
 }

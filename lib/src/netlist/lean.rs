@@ -848,6 +848,14 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
                      the parent: a tie, a wire or another child"
                 )
                 })?;
+            // The direction first: a join against it is refused for that,
+            // whatever the widths are.
+            if c.1 != p.1 {
+                return Err(format!(
+                    "the port `{cp}` of `{name}` joined to `{pp}`, against \
+                     its direction"
+                ));
+            }
             if c.2 != p.2 {
                 return Err(format!(
                     "the port `{cp}` of `{name}` is {} bits wide, joined to \
@@ -855,22 +863,15 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
                     c.2, p.2
                 ));
             }
-            match (c.1, p.1) {
-                (Kind::In, Kind::In) => {
-                    if ins.iter().any(|(x, _)| *x == cp) {
-                        return Err(format!(
-                            "the port `{cp}` of `{name}` joined twice"
-                        ));
-                    }
-                    ins.push((cp, pp));
-                }
-                (Kind::Out, Kind::Out) => outs.push((pp, cp)),
-                _ => {
+            if c.1 == Kind::In {
+                if ins.iter().any(|(x, _)| *x == cp) {
                     return Err(format!(
-                        "the port `{cp}` of `{name}` joined to `{pp}`, \
-                         against its direction"
-                    ))
+                        "the port `{cp}` of `{name}` joined twice"
+                    ));
                 }
+                ins.push((cp, pp));
+            } else {
+                outs.push((pp, cp));
             }
         }
         if let Some((n, ..)) = cl.ports.iter().find(|(n, k, ..)| {
