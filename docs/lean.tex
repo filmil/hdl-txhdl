@@ -165,9 +165,15 @@ A unit of children and nothing else is covered too (issue~2112), when
 each child is admitted on its own and the parent only joins them to its
 own ports: its model holds the children's models, each printed as it
 is printed alone, and its step calls each child's step with the inputs
-the Verilog joins to the child's ports. A tie, a wire between
-children, an unregistered channel, or a child beside logic of the
-parent's own, is refused by name.
+the Verilog joins to the child's ports.
+A tie, the constant that \code{tie(v)} joins to a child's input, is a wire
+of the parent's that holds the writer's own bits, and the step passes
+those bits as a literal where the input would have come from a port.
+The wire must be as wide as the input, hold nothing but 0s and 1s, and
+be joined only to inputs; any other wire of the parent's is refused by
+name.
+A wire between children, an unregistered channel, or a child beside
+logic of the parent's own, is refused by name too.
 
 A registered channel between two children of the parent is held too.
 Its model, a buffer of two, is printed once for its width, the parent's
@@ -344,8 +350,8 @@ Most refusals now are of two kinds: expression forms still outside the
 gate's table, a literal in a comparison and a bitwise condition among
 them, which keep most of the units with channels out, and child units,
 of which those whose children are joined only to the parent's ports or
-by a registered channel are admitted, and the rest wait for the
-constant tie and the units under them. Widening the
+by a registered channel, or have an input tied to a constant, are
+admitted, and the rest wait for the units under them. Widening the
 gate for them is issue~2112. Units of several processes and units with a
 foreign module are outside the survey altogether.
 
