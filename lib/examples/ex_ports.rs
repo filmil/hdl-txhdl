@@ -98,6 +98,44 @@ impl Unit for Top {
 const PAIRS: [(u8, u8); 6] =
     [(9, 4), (3, 7), (200, 56), (0, 1), (15, 15), (128, 1)];
 
+/// The edges the two replays run, and the edges on which their sink
+/// takes nothing, as `main` drives it.
+const EDGES: usize = 16;
+const NO_TAKE: std::ops::Range<usize> = 6..9;
+
+/// The source of both replays: a minuend on every edge there is room
+/// for one, and a subtrahend on every other edge, until each pair is
+/// sent.
+async fn feed(min_tx: Tx<U<8>>, sub_tx: Tx<U<8>>) {
+    let (mut m, mut s) = (0, 0);
+    for t in 0..EDGES {
+        DefaultClock::rising().await;
+        if m < PAIRS.len() && min_tx.ready().to_bool() {
+            min_tx.send(U::<8>::from(PAIRS[m].0));
+            m += 1;
+        }
+        if s < PAIRS.len() && t % 2 == 0 && sub_tx.ready().to_bool() {
+            sub_tx.send(U::<8>::from(PAIRS[s].1));
+            s += 1;
+        }
+    }
+    loop {
+        DefaultClock::rising().await;
+    }
+}
+
+/// The sink of both replays: it takes a result on every edge but the
+/// ones of `NO_TAKE`.
+async fn drain(res_rx: Rx<U<8>>) {
+    for t in 0..EDGES {
+        DefaultClock::rising().await;
+        let _ = res_rx.recv_if(Bit::from_bool(!NO_TAKE.contains(&t)));
+    }
+    loop {
+        DefaultClock::rising().await;
+    }
+}
+
 /// The value a probe holds now, as a number.
 fn value(probes: &[Probe], path: &str) -> u128 {
     let p = probes.iter().find(|p| p.path == path).expect(path);
@@ -135,33 +173,7 @@ fn lean_replay_run() {
     let mut diff = Diff::<8>::default();
     let count = diff.count;
     let init = vec![("count", count.get().raw())];
-    let edges = 16;
-    let source = async move {
-        let (mut m, mut s) = (0, 0);
-        for t in 0..edges {
-            DefaultClock::rising().await;
-            if m < PAIRS.len() && min_tx.ready().to_bool() {
-                min_tx.send(U::<8>::from(PAIRS[m].0));
-                m += 1;
-            }
-            if s < PAIRS.len() && t % 2 == 0 && sub_tx.ready().to_bool() {
-                sub_tx.send(U::<8>::from(PAIRS[s].1));
-                s += 1;
-            }
-        }
-        loop {
-            DefaultClock::rising().await;
-        }
-    };
-    let sink = async move {
-        for t in 0..edges {
-            DefaultClock::rising().await;
-            let _ = res_rx.recv_if(Bit::from_bool(!(6..9).contains(&t)));
-        }
-        loop {
-            DefaultClock::rising().await;
-        }
-    };
+    let (source, sink) = (feed(min_tx, sub_tx), drain(res_rx));
     let ins = DiffIn {
         minuend: min_rx,
         subtrahend: sub_rx,
@@ -173,7 +185,7 @@ fn lean_replay_run() {
     let run = diff.run(ins, outs);
     let mut sim = Running::new(join2(run, join2(source, sink)));
     let mut cycles = Vec::new();
-    for _ in 0..edges {
+    for _ in 0..EDGES {
         let inputs = vec![
             ("minuend_data", value(&mi, "minuend.rx_data")),
             ("minuend_valid", value(&mi, "minuend.rx_valid")),
@@ -203,8 +215,9 @@ fn lean_replay_run() {
 }
 
 /// The run for `--lean-top-replay`: the wrapper `Top` itself, with the
-/// subtractor as its child, over the run `main` drives and the edges
-/// `lean_replay_run` replays: the operands come in at the wrapper's own
+/// subtractor as its child, over the same source and sink, `feed` and
+/// `drain`, and the same edges as `lean_replay_run`, which are the run
+/// `main` drives: the operands come in at the wrapper's own
 /// ports, `inp_minuend` and `inp_subtrahend`, and the model compares the
 /// wrapper's ports and the child's register, `diff.count`, on each edge.
 /// What it holds that the subtractor's replay does not is the joins of
@@ -230,36 +243,8 @@ fn lean_top_replay_run() {
     let mut top = Top::default();
     let count = top.diff.count;
     let init = vec![("diff.count", count.get().raw())];
-    let edges = 16;
-    let sender = async move {
-        let (mut m, mut s) = (0, 0);
-        for t in 0..edges {
-            DefaultClock::rising().await;
-            if m < PAIRS.len() && source.minuend.ready().to_bool() {
-                source.minuend.send(U::<8>::from(PAIRS[m].0));
-                m += 1;
-            }
-            if s < PAIRS.len()
-                && t % 2 == 0
-                && source.subtrahend.ready().to_bool()
-            {
-                source.subtrahend.send(U::<8>::from(PAIRS[s].1));
-                s += 1;
-            }
-        }
-        loop {
-            DefaultClock::rising().await;
-        }
-    };
-    let taker = async move {
-        for t in 0..edges {
-            DefaultClock::rising().await;
-            let _ = res_rx.recv_if(Bit::from_bool(!(6..9).contains(&t)));
-        }
-        loop {
-            DefaultClock::rising().await;
-        }
-    };
+    let (sender, taker) =
+        (feed(source.minuend, source.subtrahend), drain(res_rx));
     let out = DiffOut {
         diff: res_tx,
         borrow: borrow_out,
@@ -267,7 +252,7 @@ fn lean_top_replay_run() {
     let run = top.run(sink, out);
     let mut sim = Running::new(join2(run, join2(sender, taker)));
     let mut cycles = Vec::new();
-    for _ in 0..edges {
+    for _ in 0..EDGES {
         let inputs = vec![
             ("inp_minuend_data", value(&mi, "inp_minuend.rx_data")),
             ("inp_minuend_valid", value(&mi, "inp_minuend.rx_valid")),
