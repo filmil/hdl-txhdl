@@ -348,6 +348,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# A `PhantomData` field is no part of the netlist, and the Lean gate
+# still refuses a wire or a constant field (issue 2112).
+rust_test(
+    name = "phantom_test",
+    srcs = ["tests/phantom.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # `#[derive(Link)]`: the other side's struct, arrays and nested bundles
 # turned round, and `link` in a run and a unit of units (issue 1695).
 rust_test(

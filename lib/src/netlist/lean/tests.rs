@@ -220,6 +220,73 @@ fn g_if_nested() -> Lowered {
     )
 }
 
+/// An `if` of three arms and an else (issue 2112, `else_if`): the second
+/// arm does nothing, and the third holds an `if` of its own. More than
+/// one condition may hold at an edge, and the first that does wins.
+fn g_else_if() -> Lowered {
+    let inner = Stmt::If(vec![(n("d"), vec![drive("r", num(0))])], Vec::new());
+    unit(
+        "else_if",
+        &[("r", 4)],
+        &[("a", 1), ("b", 1), ("d", 2), ("x", 4)],
+        &[("q", 4)],
+        Vec::new(),
+        vec![
+            Stmt::If(
+                vec![
+                    (n("a"), vec![drive("r", n("x"))]),
+                    (bin("==", n("d"), num(2)), Vec::new()),
+                    (n("b"), vec![inner]),
+                ],
+                vec![drive("r", bin("+", n("r"), num(1)))],
+            ),
+            drive("q", n("r")),
+        ],
+    )
+}
+
+/// `~` of a one-bit name where a condition stands (issue 2112,
+/// `cond_not`): in an arm, doubled, under `&&` and `||`, as what a choice
+/// chooses on, and in a check.
+fn g_cond_not() -> Lowered {
+    let not = |x: Expr| Expr::Not(Box::new(x));
+    unit(
+        "cond_not",
+        &[("r", 4)],
+        &[("a", 1), ("b", 1), ("d", 2), ("x", 4)],
+        &[("q", 4), ("both", 1), ("mixed", 1), ("picked", 4)],
+        Vec::new(),
+        vec![
+            Stmt::If(
+                vec![
+                    (not(n("a")), vec![drive("r", n("x"))]),
+                    (not(not(n("b"))), vec![drive("r", num(0))]),
+                ],
+                Vec::new(),
+            ),
+            drive("q", n("r")),
+            drive("both", bin("&&", not(n("a")), not(not(n("b"))))),
+            drive(
+                "mixed",
+                bin(
+                    "&&",
+                    bin("||", not(n("b")), bin("==", n("d"), num(1))),
+                    n("a"),
+                ),
+            ),
+            drive(
+                "picked",
+                Expr::Cond(
+                    Box::new(not(n("a"))),
+                    Box::new(n("x")),
+                    Box::new(n("r")),
+                ),
+            ),
+            Stmt::Check(Checked::Assert, not(n("b")), "b is low".into()),
+        ],
+    )
+}
+
 fn g_checks() -> Lowered {
     unit(
         "checks",
@@ -920,6 +987,16 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         include_str!("../../../lean/if_nested.lean"),
     ),
     (
+        "else_if",
+        g_else_if,
+        include_str!("../../../lean/else_if.lean"),
+    ),
+    (
+        "cond_not",
+        g_cond_not,
+        include_str!("../../../lean/cond_not.lean"),
+    ),
+    (
         "checks",
         g_checks,
         include_str!("../../../lean/checks.lean"),
@@ -1079,6 +1156,8 @@ fn every_row_of_the_gate_has_a_golden() {
         "when",
         "case",
         "if",
+        "else_if",
+        "cond_not",
         "check",
         "name",
         "bits",
@@ -1137,6 +1216,8 @@ fn nothing_is_admitted_that_no_golden_covers() {
         bin("+", n("a"), n("r")),
         bin("<s", n("a"), n("r")),
         Expr::Not(b(n("a"))),
+        Expr::Not(b(n("f"))),
+        Expr::Not(b(Expr::Not(b(n("f"))))),
         Expr::Zext(b(n("f")), 4),
         Expr::Sext(b(n("a")), 2),
         Expr::Index(b(n("a")), b(num(1))),
@@ -1738,6 +1819,11 @@ refused!(
     flag_and_choice(bin("&", n("f"), n("f")), n("f"), n("f"))
 );
 refused!(
+    a_choice_on_a_not_in_a_bitwise,
+    "`!` or `~` as the condition of a choice that is an operand",
+    flag_and_choice(Expr::Not(Box::new(n("f"))), n("f"), n("f"))
+);
+refused!(
     an_inner_choice_on_a_logic_condition_in_a_bitwise,
     "`&&` as the condition of a choice that is an operand",
     flag_and_choice(
@@ -2251,13 +2337,79 @@ refused!(
     with(|u| push(u, Stmt::Case(Vec::new())))
 );
 refused!(
-    an_else_if,
-    "an else if",
+    an_else_if_on_arithmetic,
+    "`+` as a condition",
     with(|u| {
+        let sum = bin("+", n("count"), num(1));
+        push(
+            u,
+            Stmt::If(vec![(n("step"), vec![]), (sum, vec![])], Vec::new()),
+        )
+    })
+);
+/// A counter with an `if` on `~x`.
+fn if_not(x: Expr) -> Lowered {
+    let arm = (Expr::Not(Box::new(x)), vec![drive("count", num(0))]);
+    with(|u| push(u, Stmt::If(vec![arm], Vec::new())))
+}
+refused!(
+    a_condition_that_is_not_of_a_wide_name,
+    "`!` of the name `count`",
+    if_not(n("count"))
+);
+refused!(
+    a_condition_that_is_not_not_of_a_wide_name,
+    "`!` of the name `count`",
+    if_not(Expr::Not(Box::new(n("count"))))
+);
+refused!(
+    a_condition_that_is_not_of_a_bitwise,
+    "`!` of `&`",
+    if_not(bin("&", n("count"), n("step")))
+);
+refused!(
+    a_condition_that_is_not_not_of_a_comparison,
+    "`!` of `!` or `~`",
+    if_not(Expr::Not(Box::new(bin("==", n("count"), num(1)))))
+);
+refused!(
+    an_operand_of_logic_that_is_not_not_of_a_comparison,
+    "`!` of `!` or `~`",
+    drives_count(bin(
+        "&&",
+        Expr::Not(Box::new(Expr::Not(Box::new(bin("==", n("count"), num(1)))))),
+        bin("==", n("count"), num(1))
+    ))
+);
+refused!(
+    a_condition_that_is_not_of_an_output,
+    "a read of `flag`, which is no register, input or wire",
+    with(|u| {
+        u.ports.push(("flag".to_string(), Kind::Out, 1, "clk"));
+        let arm =
+            (Expr::Not(Box::new(n("flag"))), vec![drive("count", num(0))]);
+        push(u, Stmt::If(vec![arm], Vec::new()));
+    })
+);
+refused!(
+    an_operand_of_logic_that_is_not_of_a_wide_name,
+    "`!` of the name `count`",
+    drives_count(bin(
+        "&&",
+        Expr::Not(Box::new(n("count"))),
+        bin("==", n("count"), num(1))
+    ))
+);
+refused!(
+    an_output_driven_in_an_else_if,
+    "of an output under a condition",
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 4, "clk"));
+        let second = vec![drive("q", n("count"))];
         push(
             u,
             Stmt::If(
-                vec![(n("step"), vec![]), (n("count"), vec![])],
+                vec![(n("step"), vec![]), (n("count"), second)],
                 Vec::new(),
             ),
         )

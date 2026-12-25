@@ -328,6 +328,26 @@ impl Unit<In<U<8>>, Out<U<8>>> for Beyond {
     }
 }
 
+/// An array of no registers beside a field `r_0`, which `self.r[0]`
+/// would fold into. It has no entries, as a `PhantomData` has none, and
+/// is refused all the same (#2142).
+#[derive(Trace, Default)]
+pub struct NoneBeside {
+    pub r: txhdl::comp::Regs<U<8>, 0>,
+    pub r_0: txhdl::comp::Reg<U<8>>,
+}
+
+#[lower]
+impl Unit<In<U<8>>, Out<U<8>>> for NoneBeside {
+    async fn run(&mut self, x: In<U<8>>, o: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            with!(self <= { r_0: x.get() });
+            o.set(self.r_0.get());
+        }
+    }
+}
+
 /// A field `r` of one register beside a field `r_0`: no array, so
 /// nothing is named twice, and it lowers (#1858).
 #[derive(Trace, Default)]
@@ -356,13 +376,17 @@ fn a_field_beside_a_lone_register_of_its_base_name_lowers() {
 
 #[test]
 fn a_field_named_like_an_element_is_refused() {
-    let cases: [(fn() -> txhdl::netlist::Lowered, &str); 3] = [
+    let cases: [(fn() -> txhdl::netlist::Lowered, &str); 4] = [
         (|| DupReg::lowered("dup_reg"), "a field `r_3` beside `r`"),
         (
             || DupMem::lowered("dup_mem"),
             "a field `way_1` beside `way`",
         ),
         (|| Beyond::lowered("beyond"), "a field `r_4` beside `r`"),
+        (
+            || NoneBeside::lowered("none_beside"),
+            "a field `r_0` beside `r`, an array whose elements",
+        ),
     ];
     for (k, (lower, want)) in cases.into_iter().enumerate() {
         let Err(e) = std::panic::catch_unwind(lower) else {

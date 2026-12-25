@@ -202,6 +202,10 @@ pub trait Port {
     const WIDTH: usize = 0;
     /// Words, for a memory; zero for everything else.
     const DEPTH: usize = 0;
+    /// Whether the field holds no value at all, which only a
+    /// `PhantomData` does (issue 2112). An array of no elements has no
+    /// entries either, and is an array all the same.
+    const HOLDS_NOTHING: bool = false;
     /// The netlist's fields this one is, under the name `name`: itself
     /// alone, or for an array of registers `name_0` onward (issue 594).
     fn entries(
@@ -300,7 +304,17 @@ impl<T: Value + Copy + 'static, const D: usize, const N: usize, C: Clock> Port
             .collect()
     }
 }
-impl<T> Port for PhantomData<T> {}
+/// A type argument held and no value: nothing the netlist has, so the
+/// field is in no list of fields. By its type and not for want of a
+/// kind, which a constant or a child has too (issue 2112).
+impl<T: ?Sized> Port for PhantomData<T> {
+    const HOLDS_NOTHING: bool = true;
+    fn entries(
+        _: &'static str,
+    ) -> Vec<(&'static str, Option<Kind>, usize, usize)> {
+        Vec::new()
+    }
+}
 macro_rules! plain {
     ($($t:ty),*) => { $( impl Port for $t {} )* };
 }
@@ -354,6 +368,11 @@ pub trait Fields {
     /// that an impl without it is a compile error rather than a field
     /// whose attributes reach none of its memories.
     fn entries_of(f: &'static str) -> Vec<&'static str>;
+    /// Whether field `f` holds no value, its type's
+    /// [`Port::HOLDS_NOTHING`]. The derive writes it.
+    fn holds_nothing(_f: &str) -> bool {
+        false
+    }
 }
 
 /// The name a wire takes: `want`, unless a field of the unit already
@@ -641,13 +660,14 @@ pub fn moved_index(at: i128, what: &str, var: i128) -> usize {
 
 /// The fields of `F` that are arrays of registers or memories, with
 /// their lengths: a field not declared under its own name whose
-/// elements `name_0` onward are (#1853).
+/// elements `name_0` onward are (#1853). A `PhantomData`, which holds
+/// nothing, is none, whatever register stands beside it.
 #[doc(hidden)]
 pub fn arrays_of<F: Fields>() -> Vec<(String, usize)> {
     let entries: Vec<&str> = F::fields().into_iter().map(|e| e.0).collect();
     F::NAMES
         .iter()
-        .filter(|n| !entries.contains(n))
+        .filter(|n| !entries.contains(n) && !F::holds_nothing(n))
         .map(|n| {
             let len = (0..)
                 .take_while(|k| entries.contains(&&*format!("{n}_{k}")))
