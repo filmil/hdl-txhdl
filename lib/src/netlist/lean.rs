@@ -2382,6 +2382,26 @@ impl<'a> Gate<'a> {
                 self.named(b)?;
                 self.row("cat")
             }
+            // A comparison, one bit, extended by noughts to more (issue
+            // 2148, `zext_compare`). Signed, it takes two names of one
+            // width, as `slt` does.
+            Expr::Zext(a, m)
+                if *m > 1
+                    && matches!(&**a, Expr::Bin(op, ..)
+                        if Self::compare_op(op)) =>
+            {
+                self.value(a, 1, false)?;
+                self.row("zext_compare")
+            }
+            Expr::Zext(a, m)
+                if *m > 1
+                    && matches!(&**a, Expr::Bin("<s", x, y)
+                        if matches!((&**x, &**y), (Expr::Name(x), Expr::Name(y))
+                            if self.width(x) == self.width(y))) =>
+            {
+                self.value(a, 1, true)?;
+                self.row("zext_compare")
+            }
             Expr::Sext(a, m) | Expr::Zext(a, m) => match &**a {
                 Expr::Name(n) if *m > self.width(n) => {
                     self.name(n)?;
@@ -2670,7 +2690,8 @@ impl Model<'_> {
                 format!("{k}#{w}")
             }
             Expr::Bits(bw, b) => ext(bits_lit(b, *bw), *bw, w),
-            // Only where `assign` takes them whole.
+            // Only where `assign` takes them whole, or an extension of
+            // `<s` does.
             Expr::Bin("<s" | ">>>", ..) => self.refuse(
                 "a signed operator inside another expression or widened",
             ),
@@ -2808,7 +2829,13 @@ impl Model<'_> {
                     } else {
                         "setWidth"
                     };
-                    ext(format!("({}.{f} {m})", atom(self.own(a))), *m, w)
+                    // A signed comparison is printed only whole, as it is
+                    // here: Verilog evaluates it at one bit.
+                    let v = match &**a {
+                        Expr::Bin("<s", ..) => self.assign(a, 1),
+                        a => self.own(a),
+                    };
+                    ext(format!("({}.{f} {m})", atom(v)), *m, w)
                 }
             },
             Expr::Cast(..) => self.refuse("a cast the netlist did not resolve"),

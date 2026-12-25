@@ -1024,6 +1024,27 @@ fn g_bitwise_cond() -> Lowered {
     )
 }
 
+/// A comparison extended to a stated width (issue 2148, `zext_compare`):
+/// unsigned and signed, into the width stated and into more, and as an
+/// operand of a sum.
+fn g_zext_compare() -> Lowered {
+    let to = |op, w| Expr::Zext(Box::new(bin(op, n("a"), n("b"))), w);
+    unit(
+        "zext_compare",
+        &[("r", 4)],
+        &[("a", 4), ("b", 4)],
+        &[("below", 8), ("sbelow", 8), ("more", 8), ("sum", 4)],
+        Vec::new(),
+        vec![
+            drive("r", n("a")),
+            drive("below", to("<", 8)),
+            drive("sbelow", to("<s", 8)),
+            drive("more", to("==", 2)),
+            drive("sum", bin("+", n("a"), to("<", 4))),
+        ],
+    )
+}
+
 fn g_shift_wide() -> Lowered {
     unit(
         "shift_wide",
@@ -1253,6 +1274,11 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         include_str!("../../../lean/compare_zext.lean"),
     ),
     (
+        "zext_compare",
+        g_zext_compare,
+        include_str!("../../../lean/zext_compare.lean"),
+    ),
+    (
         "bitwise_cond",
         g_bitwise_cond,
         include_str!("../../../lean/bitwise_cond.lean"),
@@ -1331,6 +1357,7 @@ fn every_row_of_the_gate_has_a_golden() {
         "cond_bitwise",
         "children",
         "compare_zext",
+        "zext_compare",
         "bitwise_cond",
         "channels",
     ] {
@@ -2761,6 +2788,31 @@ fn below_count(x: Expr) -> Lowered {
         push(u, drive("q", bin("<", x, n("count"))));
     })
 }
+refused!(
+    an_extension_of_a_sum,
+    "an extension of `+`",
+    drives_count(Expr::Zext(Box::new(bin("+", n("step"), n("step"))), 4))
+);
+refused!(
+    an_extension_of_a_bitwise_operator,
+    "an extension of `&`",
+    drives_count(Expr::Zext(Box::new(bin("&", n("step"), n("step"))), 4))
+);
+refused!(
+    an_extension_of_a_comparison_that_does_not_widen,
+    "an extension of `<` that does not widen it",
+    drives_count(Expr::Zext(Box::new(bin("<", n("count"), n("step"))), 1))
+);
+refused!(
+    a_sign_extension_of_a_comparison,
+    "an extension of `<`",
+    drives_count(Expr::Sext(Box::new(bin("<", n("count"), n("step"))), 4))
+);
+refused!(
+    an_extension_of_a_signed_comparison_of_two_widths,
+    "an extension of `<s`",
+    drives_count(Expr::Zext(Box::new(bin("<s", n("count"), n("step"))), 4))
+);
 refused!(
     a_compared_extension_that_does_not_widen,
     "which does not widen it, on the left of a comparison",
