@@ -1951,6 +1951,23 @@ _MESH_TOP_WRONG = {
     # sends it on by a link and not by the exit, and `px_out_3` does not
     # offer it where the run saw it offered.
     "row": "/let «r_nodes_3» := /s/«row» := 0b1#1/«row» := 0#1/",
+    # The joins inside a node (issue 2141), planted on node 0, whose model
+    # is the text of the five others, which ex_mesh_node_lean_test holds
+    # whole. The request switch's south and east data joins swapped: the
+    # run's request of node 2 for node 3 enters node 0 by its east input,
+    # sent west by node 1, and the request of node 5 for node 0 enters by
+    # its south input, sent up by node 3. With the data swapped, each
+    # arrives with the other's data under its own valid, so the switch
+    # routes it by the wrong packet and an exit's valid or data differs
+    # from the run's.
+    "join_req": "/let «r_req» := «MeshNodes0Req»/s/«s_in_data» := i'.«qsi_data»\\(.*\\)«e_in_data» := i'.«qei_data»/«s_in_data» := i'.«qei_data»\\1«e_in_data» := i'.«qsi_data»/",
+    # The response switch's south and local data joins swapped: the
+    # response of node 0 for node 3 enters node 0 by its local input and
+    # leaves south, and the response of node 3 for node 0 enters node 0
+    # by its south input, sent up by node 3, and leaves by its local
+    # exit. Swapped, each takes the other's packet, so `px_out_3` and
+    # `px_out_0` offer the packet the run saw at the other.
+    "join_rsp": "/let «r_rsp» := «MeshNodes0Rsp»/s/«s_in_data» := i'.«psi_data»\\(.*\\)«x_in_data» := i'.«pxi_data»/«s_in_data» := i'.«pxi_data»\\1«x_in_data» := i'.«psi_data»/",
 }
 
 [genrule(
