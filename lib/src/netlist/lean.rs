@@ -980,7 +980,14 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
     // A wire of the parent's is a tie, and a tie is read by a child's
     // input: the parent has no logic of its own to read one (a process,
     // a register and a field of another kind are refused above), and a
-    // wire that nothing reads is refused, whatever it holds.
+    // wire that nothing reads is refused, whatever it holds. Two wires
+    // of one name are refused too, since only the first would be found
+    // where a join names it.
+    for (k, (n, _)) in l.wires.iter().enumerate() {
+        if l.wires[..k].iter().any(|(m, _)| m == n) {
+            return Err(format!("children and two wires named `{n}`"));
+        }
+    }
     if let Some((n, _)) = l.wires.iter().find(|(n, _)| {
         !l.instances
             .iter()
@@ -1049,6 +1056,8 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
     // The strands of each channel joined, once each: (channel, side
     // and strand).
     let mut joined: Vec<(usize, String)> = Vec::new();
+    // The wires that some child's input takes as a tie, by name.
+    let mut tied: Vec<String> = Vec::new();
     for inst in &l.instances {
         let ki = kids.len();
         let name = inst.name.clone();
@@ -1163,6 +1172,7 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
                     ));
                 }
                 ins.push((cp.clone(), Src::Const(tie_literal(&pp, e, c.2)?)));
+                tied.push(pp);
                 continue;
             }
             let p =
@@ -1226,6 +1236,14 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
             ins,
             outs,
         });
+    }
+    // Every wire is validated where an input takes it as a tie. A wire
+    // that a join names but that no input takes, as a channel's name
+    // does, whatever it holds, is refused rather than dropped.
+    if let Some((n, _)) = l.wires.iter().find(|(n, _)| !tied.contains(n)) {
+        return Err(format!(
+            "children and a wire `{n}` that no child input takes as a tie"
+        ));
     }
     // A child's name is a field of the parent's state, in scope for the
     // fields after it: it must not be a namespace of the model, or a name

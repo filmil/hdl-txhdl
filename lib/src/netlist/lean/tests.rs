@@ -2279,8 +2279,7 @@ fn a_tie_is_a_literal_passed_to_the_child() {
     assert!(m.contains("{ «step» := 0#2, "), "{m}");
 }
 
-/// The constants of two ties are two literals, and a wire joined to two
-/// inputs is read twice, each time as its literal.
+/// A wire joined to two inputs is read twice, each time as its literal.
 #[test]
 fn a_tie_joined_to_two_inputs_is_read_twice() {
     let m = lean(&tied_pair(2));
@@ -2401,6 +2400,154 @@ refused!(
         u.instances[0].conns[0].1 = "c_tie0".into();
         u.instances[0].conns.push(("step".into(), "c_tie0".into()));
     })
+);
+
+/// A child with two inputs, `step` of 2 bits and `en` of 1, both read.
+fn counter_en(name: &str) -> Lowered {
+    unit(
+        name,
+        &[("count", 4)],
+        &[("step", 2), ("en", 1)],
+        &[("value", 4), ("flag", 1)],
+        Vec::new(),
+        vec![
+            drive(
+                "count",
+                bin("+", n("count"), Expr::Zext(Box::new(n("step")), 4)),
+            ),
+            drive("value", n("count")),
+            drive("flag", n("en")),
+        ],
+    )
+}
+
+/// A parent of that child with both its inputs tied, to wires `up` and
+/// `hold`: no name of a tie by habit, and one of them one bit wide.
+/// `en` is tied to `en_bit`.
+fn two_ties(en_bit: &str) -> Lowered {
+    let mut top = unit(
+        "two",
+        &[],
+        &[("x", 1)],
+        &[("value", 4), ("flag", 1)],
+        vec![
+            ("up", Expr::Bits(2, "10".into())),
+            ("hold", Expr::Bits(1, en_bit.into())),
+        ],
+        Vec::new(),
+    );
+    top.child(super::super::Instance {
+        name: "c".into(),
+        unit: counter_en("c"),
+        conns: vec![
+            ("step".into(), "up".into()),
+            ("en".into(), "hold".into()),
+            ("value".into(), "value".into()),
+            ("flag".into(), "flag".into()),
+        ],
+    });
+    top
+}
+
+/// Two distinct ties on one child are two literals, found by their
+/// expressions and not by a name with `tie` in it, and a tie of one bit
+/// is a literal of one bit.
+#[test]
+fn two_ties_on_one_child_are_two_literals() {
+    let m = lean(&two_ties("1"));
+    assert!(m.contains("«step» := 0b10#2, «en» := 0b1#1"), "{m}");
+    assert!(!m.contains("«up»") && !m.contains("«hold»"), "{m}");
+    let m = lean(&two_ties("0"));
+    assert!(m.contains("«step» := 0b10#2, «en» := 0#1"), "{m}");
+}
+
+/// The model never prints a tie's name, so a tie named like the binding
+/// of a child's step, `r_c` beside the child `c`, cannot shadow it: the
+/// text is the one of any other name, which the golden `ties` holds to
+/// Lean.
+#[test]
+fn a_tie_named_like_a_childs_binding_has_the_model_of_any_other() {
+    let named = parent(|u| {
+        u.wires.push(("r_c".into(), Expr::Bits(2, "11".into())));
+        u.instances[0].conns[0].1 = "r_c".into();
+    });
+    assert_eq!(lean(&named), lean(&tied("11")));
+}
+
+refused!(
+    a_tie_of_a_literal_of_no_bits,
+    "a wire `c_tie0` of a literal of 0 bits",
+    parent(|u| {
+        u.wires.push(("c_tie0".into(), Expr::Bits(0, "".into())));
+        u.instances[0].conns[0].1 = "c_tie0".into();
+    })
+);
+refused!(
+    a_wire_joined_to_an_output_and_an_input,
+    "the output `value` of `c` joined to the wire `c_tie0`",
+    parent(|u| {
+        u.wires
+            .push(("c_tie0".into(), Expr::Bits(4, "0011".into())));
+        u.instances[0].conns = vec![
+            ("value".into(), "c_tie0".into()),
+            ("step".into(), "c_tie0".into()),
+        ];
+    })
+);
+refused!(
+    an_input_joined_to_a_tie_and_then_to_a_port,
+    "the port `step` of `c` joined twice",
+    parent(|u| {
+        u.wires.push(("c_tie0".into(), Expr::Bits(2, "11".into())));
+        u.instances[0].conns = vec![
+            ("step".into(), "c_tie0".into()),
+            ("step".into(), "step".into()),
+            ("value".into(), "value".into()),
+        ];
+    })
+);
+refused!(
+    an_input_joined_to_a_port_and_then_to_a_tie,
+    "the port `step` of `c` joined twice",
+    parent(|u| {
+        u.wires.push(("c_tie0".into(), Expr::Bits(2, "11".into())));
+        u.instances[0].conns = vec![
+            ("step".into(), "step".into()),
+            ("step".into(), "c_tie0".into()),
+            ("value".into(), "value".into()),
+        ];
+    })
+);
+refused!(
+    two_wires_of_one_name,
+    "two wires named `c_tie0`",
+    parent(|u| {
+        u.wires.push(("c_tie0".into(), Expr::Bits(2, "11".into())));
+        u.wires.push(("c_tie0".into(), Expr::Bits(2, "10".into())));
+        u.instances[0].conns[0].1 = "c_tie0".into();
+    })
+);
+// A join that names a wire only as a channel's name, which the strands
+// are made from, takes the wire as no tie: the wire is refused, and not
+// dropped from the model, whatever it holds.
+refused!(
+    a_wire_named_like_a_channel_that_holds_a_bad_literal,
+    "a wire `link` that no child input takes as a tie",
+    {
+        let mut u = g_channels();
+        u.wires.push(("link".into(), num(1)));
+        u
+    }
+);
+refused!(
+    a_wire_named_like_a_channel_that_holds_a_good_literal,
+    "a wire `link` that no child input takes as a tie",
+    {
+        let mut u = g_channels();
+        u.wires
+            .push(("link".into(), Expr::Bits(8, "00000011".into())));
+        u
+    }
 );
 
 refused!(
