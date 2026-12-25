@@ -953,3 +953,37 @@ fn a_right_shift_of_a_wide_a_brings_its_high_bits_down() {
     let want = ":= (((w0.setWidth 4) >>> w1).setWidth 2)  -- $y";
     assert!(out.contains(want), "{out}");
 }
+
+/// A module the writer's Verilog gives a parameter, set by `chparam`, has
+/// it in the netlist as a line of the module, and the netlist is read as
+/// without it: its widths are numbers (issue 2112).
+#[test]
+fn a_parameter_of_the_module_is_read_and_set_aside() {
+    let net = DIGIT
+        .replace("module \\digit\n", "module \\digit\n  parameter \\W 2\n");
+    assert!(net.contains("parameter \\W 2"));
+    let with = translate(&net, "Digit", &["rst".to_string()]).unwrap();
+    let without = translate(DIGIT, "Digit", &["rst".to_string()]).unwrap();
+    assert_eq!(with, without);
+}
+
+#[test]
+fn a_parameter_of_the_module_with_an_undefined_bit_is_refused() {
+    let net = DIGIT
+        .replace("module \\digit\n", "module \\digit\n  parameter \\W 2'1x\n");
+    let e = translate(&net, "Digit", &["rst".to_string()]).unwrap_err();
+    assert!(
+        e.contains("a module parameter") && e.contains("undefined bit"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_signed_parameter_of_the_module_is_refused() {
+    let net = DIGIT.replace(
+        "module \\digit\n",
+        "module \\digit\n  parameter signed \\W 2\n",
+    );
+    let e = translate(&net, "Digit", &["rst".to_string()]).unwrap_err();
+    assert!(e.contains("a signed module parameter"), "{e}");
+}

@@ -335,7 +335,28 @@ fn parse(text: &str) -> Result<Module> {
                 });
             }
             "parameter" => {
-                let c = cell.as_mut().ok_or("a parameter outside a cell")?;
+                let Some(c) = cell.as_mut() else {
+                    // A parameter of the module itself, which `chparam` has
+                    // set (issue 2112): every width in the netlist is a
+                    // number already, so only its value is read, as one,
+                    // and set aside. It is a record and is checked against
+                    // nothing: a `chparam` that had failed to set it would
+                    // leave the default, and the netlist's widths, which
+                    // are what the model is held to, would then differ
+                    // from the model's, which Lean refuses.
+                    if module.is_none() {
+                        return Err("a parameter outside a module".into());
+                    }
+                    if toks.get(1).map(|s| s.as_str()) == Some("signed") {
+                        return Err(format!(
+                            "a signed module parameter: {line}"
+                        ));
+                    }
+                    let v = toks.get(2).ok_or("a parameter without a value")?;
+                    param_value(v)
+                        .map_err(|e| format!("a module parameter: {e}"))?;
+                    continue;
+                };
                 let mut i = 1;
                 if toks.get(i).map(|s| s.as_str()) == Some("signed") {
                     return Err(format!(
