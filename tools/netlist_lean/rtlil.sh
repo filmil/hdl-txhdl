@@ -10,6 +10,7 @@
 # blocks are not read.
 #
 #   rtlil.sh [--gates] [--param NAME=VALUE] VERILOG TOP OUT
+#   (the options in either order, before the three arguments)
 #
 # Without `--gates`, runs `proc -noopt; flatten; opt_clean` for a
 # word-level netlist. With `--gates`, runs `synth -top TOP; techmap;
@@ -20,14 +21,37 @@
 set -euo pipefail
 
 gates=0
-if [ "${1:-}" = "--gates" ]; then
-  gates=1
-  shift
-fi
 pname=""
-if [ "${1:-}" = "--param" ]; then
-  pname=${2%%=*} pvalue=${2#*=}
-  shift 2
+pvalue=""
+# The options come first, in either order: `--gates`, and `--param` with a
+# name and a value, both non-empty.
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --gates)
+      gates=1
+      shift
+      ;;
+    --param)
+      case "${2:-}" in
+        ?*=?*) ;;
+        *)
+          echo "rtlil.sh: --param takes NAME=VALUE, both non-empty: '${2:-}'" >&2
+          exit 2
+          ;;
+      esac
+      pname=${2%%=*} pvalue=${2#*=}
+      shift 2
+      ;;
+    --*)
+      echo "rtlil.sh: no option $1" >&2
+      exit 2
+      ;;
+    *) break ;;
+  esac
+done
+if [ $# -ne 3 ]; then
+  echo "rtlil.sh: want VERILOG TOP OUT after the options, got $# arguments" >&2
+  exit 2
 fi
 verilog=$1 top=$2 out=$3
 chparam=""
