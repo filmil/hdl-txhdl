@@ -72,10 +72,13 @@
 //! A unit of children and nothing else is a model of models (issue 2112):
 //! each child is printed as it prints alone, and the parent's `State`
 //! holds theirs, its `init` theirs, and its `step` calls theirs with the
-//! inputs the netlist writer joins to each child's ports. Only a unit
-//! that has no logic of its own, no tie, wire or channel between its
-//! children, and children the gate admits on their own, is admitted;
-//! [`wiring`] says why for any other.
+//! inputs the netlist writer joins to each child's ports. A child's input
+//! may be tied to a constant, a wire of the parent's that holds the
+//! writer's own bits and is read by nothing but child inputs; the call
+//! passes the literal. Only a unit that has no logic of its own, no other
+//! wire and no unregistered channel between its children, and children
+//! the gate admits on their own, is admitted; [`wiring`] says why for any
+//! other.
 //!
 //! What the model admits is the closed table of one function, `gate`,
 //! which runs on the unit as the printer sees it and refuses, naming its
@@ -756,6 +759,9 @@ enum Src {
     Port(String),
     /// An output of a channel, by its index and the output's name.
     Chan(usize, &'static str),
+    /// A tie: a constant of the parent's, as the Lean literal the writer's
+    /// bits print as.
+    Const(String),
 }
 
 /// A channel of the parent's between two of its children, a buffer of two
@@ -784,6 +790,35 @@ struct Kid {
     /// Each output of the parent that the child drives, and the child's
     /// output that does.
     outs: Vec<(String, String)>,
+}
+
+/// The Lean literal of the tie `wire`, held by the expression `e`, that is
+/// joined to the input `port` of a child, `width` bits wide: `tie(v)` makes
+/// a wire of the writer's own bits (`Expr::Bits`, most significant first),
+/// as wide as the input. A digit that is not 0 or 1 is refused by name, `x`
+/// and `z` included: the Verilog reads them as unknown or open, and the
+/// model has no such value. Any other expression is no tie.
+fn tie_literal(wire: &str, e: &Expr, width: usize) -> Result<String, String> {
+    let Expr::Bits(bw, bits) = e else {
+        return Err(format!(
+            "a wire `{wire}` that is no literal, joined to a child's input"
+        ));
+    };
+    if let Some(d) = bits.chars().find(|c| !matches!(c, '0' | '1')) {
+        return Err(format!(
+            "a wire `{wire}` of the literal `{bits}`, whose digit `{d}` is \
+             neither 0 nor 1"
+        ));
+    }
+    if *bw == 0 || bits.len() != *bw {
+        return Err(format!("a wire `{wire}` of a literal of {bw} bits"));
+    }
+    if *bw != width {
+        return Err(format!(
+            "a wire `{wire}` of {bw} bits, joined to an input of {width} bits"
+        ));
+    }
+    Ok(bits_lit(bits, width))
 }
 
 /// The names of every unit under `unit` and itself, as Lean's namespaces,
@@ -857,9 +892,11 @@ fn chan_units(unit: &Lowered) -> usize {
 /// units of issue 2112. The children are joined to the parent's own ports,
 /// each child input to a parent input or a channel's output and each
 /// parent output driven by one child output, and to each other by the
-/// registered channels of the parent's, in one unit of the tree at most;
-/// a tie, a wire or an unregistered channel between children is refused by
-/// name, and so is a unit that has children and logic of its own.
+/// registered channels of the parent's, in one unit of the tree at most,
+/// or to a tie, a wire of the parent's that holds a constant of the
+/// input's width (issue 498); any other wire, a wire between children and
+/// an unregistered channel are refused by name, and so is a unit that has
+/// children and logic of its own.
 fn wiring(unit: &Lowered) -> Result<Comp, String> {
     if unit.foreign.is_some() {
         return Err("a foreign module".to_string());
@@ -940,8 +977,18 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
             ));
         }
     }
-    if let Some((n, _)) = l.wires.first() {
-        return Err(format!("children and a wire `{n}` of its own"));
+    // A wire of the parent's is a tie, and a tie is read by a child's
+    // input: the parent has no logic of its own to read one (a process,
+    // a register and a field of another kind are refused above), and a
+    // wire that nothing reads is refused, whatever it holds.
+    if let Some((n, _)) = l.wires.iter().find(|(n, _)| {
+        !l.instances
+            .iter()
+            .any(|i| i.conns.iter().any(|(_, a)| a == n))
+    }) {
+        return Err(format!(
+            "children and a wire `{n}` that no child input reads"
+        ));
     }
     let ns = camel(&l.name);
     if !plain(&ns) || SHADOWED.contains(&ns.as_str()) {
@@ -1093,6 +1140,31 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
                 }
                 continue;
             }
+            // A wire of the parent's own that a child's input is joined
+            // to: a tie, the constant `tie(v)` makes (issue 498). It is
+            // found by the wire's expression and its place in the join,
+            // never by its name.
+            if let Some((_, e)) = l.wires.iter().find(|(w, _)| *w == pp) {
+                if pl.ports.iter().any(|(n, ..)| *n == pp) {
+                    return Err(format!(
+                        "a name `{pp}` that is both a wire and a port of \
+                         the parent"
+                    ));
+                }
+                if c.1 != Kind::In {
+                    return Err(format!(
+                        "the output `{cp}` of `{name}` joined to the wire \
+                         `{pp}`, which only an input may be joined to"
+                    ));
+                }
+                if ins.iter().any(|(x, _)| *x == cp) {
+                    return Err(format!(
+                        "the port `{cp}` of `{name}` joined twice"
+                    ));
+                }
+                ins.push((cp.clone(), Src::Const(tie_literal(&pp, e, c.2)?)));
+                continue;
+            }
             let p =
                 pl.ports.iter().find(|(n, ..)| *n == pp).ok_or_else(|| {
                     format!(
@@ -1214,6 +1286,12 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
     }
     if !chans.is_empty() {
         rows.push("channels");
+    }
+    if kids
+        .iter()
+        .any(|k| k.ins.iter().any(|(_, s)| matches!(s, Src::Const(_))))
+    {
+        rows.push("tie");
     }
     rows.sort_unstable();
     rows.dedup();
@@ -1424,6 +1502,7 @@ fn comp_lean(c: &Comp) -> String {
             .iter()
             .map(|(cp, src)| match src {
                 Src::Port(pp) => format!("{} := i'.{}", id(cp), id(pp)),
+                Src::Const(v) => format!("{} := {v}", id(cp)),
                 Src::Chan(ci, f) => {
                     format!("{} := {}.{}", id(cp), cname(&c.chans[*ci]), id(f))
                 }
