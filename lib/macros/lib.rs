@@ -4823,11 +4823,12 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
                 // lost, and the netlist would size what it extends by
                 // where it goes: a carry kept, `!` of more bits, a short
                 // concatenation (issue 2148).
-                if m == "zext" {
-                    return Err("`zext` needs its width written, as \
-                                `zext::<8>()`: the lowering sees no types, \
-                                so it cannot infer one (see issue 2148)"
-                        .into());
+                if matches!(m.as_str(), "zext" | "sext" | "resize") {
+                    return Err(format!(
+                        "`{m}` needs its width written, as `{m}::<8>()`: the \
+                         lowering sees no types, so it cannot infer one (see \
+                         issue 2148)"
+                    ));
                 }
                 return Ok(match m.as_str() {
                     "sra" => ebin(">>>", &l, &a[0]),

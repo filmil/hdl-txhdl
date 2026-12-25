@@ -4,8 +4,8 @@
 //! sum, inverted the bits above an extended `!`, and joined too few bits
 //! in a concatenation, where the Rust run did none of these. Without the
 //! width the lowering refuses it now, which `probe_infer_zext` in
-//! experiments/rust_embedding shows; here is what it writes with one,
-//! beside what the Rust run gives.
+//! experiments/rust_embedding shows; here is what it writes with one, in
+//! Verilog and in VHDL, beside what the Rust run gives.
 use txhdl::comp::trace::stop;
 use txhdl::comp::{signal, Clock, DefaultClock, In, Out, Reg, Running, Unit};
 use txhdl::types::{Bit, U};
@@ -63,6 +63,18 @@ fn the_verilog_states_each_width() {
         "sum <= {{4{1'b0}}, (a + b)};",
         "inv <= {{4{1'b0}}, (~a)};",
         "cat <= {a, {{3{1'b0}}, (a < b)}};",
+    ] {
+        assert!(v.contains(want), "no `{want}` in\n{v}");
+    }
+}
+
+#[test]
+fn the_vhdl_states_each_width() {
+    let v = Widen::lowered("widen").vhdl();
+    for want in [
+        "sum <= resize((a + b), 8);",
+        "inv <= resize((not a), 8);",
+        "cat <= unsigned'(a & unsigned'(to_unsigned(0, 3) & tobit((a < b))));",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }

@@ -16,6 +16,7 @@ structure Outputs where
   «sbelow» : BitVec 8
   «more» : BitVec 8
   «sum» : BitVec 4
+  «ssum» : BitVec 4
 deriving Repr, DecidableEq
 
 /-- The registers before the first edge. -/
@@ -36,7 +37,7 @@ def step (s' : State) (i' : Inputs) : Result := Id.run do
   let «a» := i'.«a»
   let «b» := i'.«b»
   let mut n' := s'
-  let mut o' : Outputs := { «below» := 0#8, «sbelow» := 0#8, «more» := 0#8, «sum» := 0#4 }
+  let mut o' : Outputs := { «below» := 0#8, «sbelow» := 0#8, «more» := 0#8, «sum» := 0#4, «ssum» := 0#4 }
   let mut asserts' := true
   let mut assumes' := true
   let mut covers' : List String := []
@@ -45,6 +46,7 @@ def step (s' : State) (i' : Inputs) : Result := Id.run do
   o' := { o' with «sbelow» := ((BitVec.ofBool (BitVec.slt «a» «b»)).setWidth 8) }
   o' := { o' with «more» := (((BitVec.ofBool («a» == «b»)).setWidth 2).setWidth 8) }
   o' := { o' with «sum» := («a» + ((BitVec.ofBool (BitVec.ult «a» «b»)).setWidth 4)) }
+  o' := { o' with «ssum» := («a» + ((BitVec.ofBool (BitVec.slt «a» «b»)).setWidth 4)) }
   if i'.«rst» then
     n' := «ZextCompare».init
     asserts' := true

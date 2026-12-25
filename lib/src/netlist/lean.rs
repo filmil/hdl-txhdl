@@ -2831,9 +2831,11 @@ impl Model<'_> {
                     };
                     // A signed comparison is printed only whole, as it is
                     // here: Verilog evaluates it at one bit.
-                    let v = match &**a {
-                        Expr::Bin("<s", ..) => self.assign(a, 1),
-                        a => self.own(a),
+                    let v = match (e, &**a) {
+                        (Expr::Zext(..), Expr::Bin("<s", ..)) => {
+                            self.assign(a, 1)
+                        }
+                        (_, a) => self.own(a),
                     };
                     ext(format!("({}.{f} {m})", atom(v)), *m, w)
                 }

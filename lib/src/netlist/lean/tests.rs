@@ -1025,15 +1025,21 @@ fn g_bitwise_cond() -> Lowered {
 }
 
 /// A comparison extended to a stated width (issue 2148, `zext_compare`):
-/// unsigned and signed, into the width stated and into more, and as an
-/// operand of a sum.
+/// unsigned and signed, into the width stated and into more, and each as
+/// an operand of a sum.
 fn g_zext_compare() -> Lowered {
     let to = |op, w| Expr::Zext(Box::new(bin(op, n("a"), n("b"))), w);
     unit(
         "zext_compare",
         &[("r", 4)],
         &[("a", 4), ("b", 4)],
-        &[("below", 8), ("sbelow", 8), ("more", 8), ("sum", 4)],
+        &[
+            ("below", 8),
+            ("sbelow", 8),
+            ("more", 8),
+            ("sum", 4),
+            ("ssum", 4),
+        ],
         Vec::new(),
         vec![
             drive("r", n("a")),
@@ -1041,6 +1047,7 @@ fn g_zext_compare() -> Lowered {
             drive("sbelow", to("<s", 8)),
             drive("more", to("==", 2)),
             drive("sum", bin("+", n("a"), to("<", 4))),
+            drive("ssum", bin("+", n("a"), to("<s", 4))),
         ],
     )
 }
@@ -2807,6 +2814,24 @@ refused!(
     a_sign_extension_of_a_comparison,
     "an extension of `<`",
     drives_count(Expr::Sext(Box::new(bin("<", n("count"), n("step"))), 4))
+);
+refused!(
+    an_extension_of_a_signed_comparison_that_does_not_widen,
+    "an extension of `<s` that does not widen it",
+    drives_count(Expr::Zext(Box::new(bin("<s", n("count"), n("count"))), 1))
+);
+refused!(
+    a_sign_extension_of_a_signed_comparison,
+    "an extension of `<s`",
+    drives_count(Expr::Sext(Box::new(bin("<s", n("count"), n("count"))), 4))
+);
+refused!(
+    an_extension_of_a_signed_comparison_with_a_literal,
+    "an extension of `<s`",
+    drives_count(Expr::Zext(
+        Box::new(bin("<s", n("count"), Expr::Bits(4, "0101".into()))),
+        4
+    ))
 );
 refused!(
     an_extension_of_a_signed_comparison_of_two_widths,
