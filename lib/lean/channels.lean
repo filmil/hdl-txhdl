@@ -155,7 +155,7 @@ def out (s : State) : Outputs :=
     «rx_valid» := s.«head_v»,
     «tx_ready» := ~~~s.«tail_v» }
 
-/-- One rising edge: a take moves the tail up, and an offer fills the first free place, the take first. An offer is stored only where the tail has room. -/
+/-- One rising edge: a take moves the tail up, and an offer fills the first free place, the take first. A place that holds nothing takes `tx_data`, and its valid bit says whether it holds an offer. -/
 def next (rst : Bool) (s : State) (i : Inputs) : State :=
   if rst then { s with «head_v» := 0#1, «tail_v» := 0#1 } else
   let push := i.«tx_valid» &&& ~~~s.«tail_v»

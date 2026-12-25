@@ -786,12 +786,35 @@ struct Kid {
     outs: Vec<(String, String)>,
 }
 
-/// The names of every unit under `unit` and itself, as Lean's namespaces.
+/// The names of every unit under `unit` and itself, as Lean's namespaces,
+/// and the namespace of the model of a channel once for each width a unit
+/// of the tree has channels of.
 fn namespaces(unit: &Lowered, out: &mut Vec<String>) {
     out.push(camel(&unit.name));
+    let mut widths: Vec<usize> = Vec::new();
+    for (n, k, w, _) in &unit.nets {
+        if *k == Kind::Tx
+            && !unit.unregistered.contains(n)
+            && !widths.contains(w)
+        {
+            widths.push(*w);
+            out.push(chan_ns(*w));
+        }
+    }
     for i in &unit.instances {
         namespaces(&i.unit, out);
     }
+}
+
+/// The index of the instance `name` in the array of children `f`, which
+/// `Units` names `f_<index>`: a number with no sign and no leading zero.
+fn array_index(f: &str, name: &str) -> Option<usize> {
+    let k = name.strip_prefix(f)?.strip_prefix('_')?;
+    (!k.is_empty()
+        && k.chars().all(|c| c.is_ascii_digit())
+        && (k == "0" || !k.starts_with('0')))
+    .then(|| k.parse().ok())
+    .flatten()
 }
 
 /// Whether the field `f`, a field of no kind, is an array of children:
@@ -800,24 +823,29 @@ fn namespaces(unit: &Lowered, out: &mut Vec<String>) {
 /// of that name would be. A constant `f` beside a single child `f_0` is
 /// the second case, and is refused.
 fn array_of_children(l: &Lowered, f: &str) -> bool {
-    let index = |name: &str| -> Option<usize> {
-        let k = name.strip_prefix(f)?.strip_prefix('_')?;
-        (!k.is_empty() && k.chars().all(|c| c.is_ascii_digit()))
-            .then(|| k.parse().ok())
-            .flatten()
-    };
-    let mut at: Vec<usize> =
-        l.instances.iter().filter_map(|i| index(&i.name)).collect();
+    let mut at: Vec<usize> = l
+        .instances
+        .iter()
+        .filter_map(|i| array_index(f, &i.name))
+        .collect();
     at.sort_unstable();
     !at.is_empty()
         && at.iter().enumerate().all(|(k, a)| k == *a)
-        && !l.fields.iter().any(|(n, ..)| index(n).is_some())
+        && !l.fields.iter().any(|(n, ..)| {
+            array_index(f, n).is_some()
+                && l.instances.iter().any(|i| i.name == *n)
+        })
 }
 
-/// How many units of the tree, itself included, have channels between
-/// their children.
+/// How many units of the tree, itself included, have registered channels
+/// between their children; a wire is no channel, and is refused for what
+/// it is where it is read.
 fn chan_units(unit: &Lowered) -> usize {
-    usize::from(!unit.nets.is_empty())
+    let registered = unit
+        .nets
+        .iter()
+        .any(|(n, k, _, _)| *k == Kind::Tx && !unit.unregistered.contains(n));
+    usize::from(registered)
         + unit
             .instances
             .iter()
@@ -825,12 +853,13 @@ fn chan_units(unit: &Lowered) -> usize {
             .sum::<usize>()
 }
 
-/// `unit` as a unit of children and nothing else, or why not: the
-/// first piece of the child units of issue 2112. The children are joined
-/// only to the parent's own ports, each child input to a parent input and
-/// each parent output driven by one child output; a tie, a wire or a
-/// channel between children is refused by name, and so is a unit that has
-/// children and logic of its own.
+/// `unit` as a unit of children and nothing else, or why not: the child
+/// units of issue 2112. The children are joined to the parent's own ports,
+/// each child input to a parent input or a channel's output and each
+/// parent output driven by one child output, and to each other by the
+/// registered channels of the parent's, in one unit of the tree at most;
+/// a tie, a wire or an unregistered channel between children is refused by
+/// name, and so is a unit that has children and logic of its own.
 fn wiring(unit: &Lowered) -> Result<Comp, String> {
     if unit.foreign.is_some() {
         return Err("a foreign module".to_string());
@@ -883,6 +912,34 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
             ));
         }
     }
+    // Every instance is held by one field: the field it is named for, or
+    // the array of children it is an index of. An instance no field holds
+    // is not accounted for, and is refused.
+    for i in &l.instances {
+        let mut holders: Vec<&str> = l
+            .fields
+            .iter()
+            .filter(|(n, k, _, _)| {
+                k.is_none()
+                    && (*n == i.name
+                        || (array_of_children(&l, n)
+                            && array_index(n, &i.name).is_some()))
+            })
+            .map(|(n, ..)| *n)
+            .collect();
+        holders.dedup();
+        if holders.len() != 1 {
+            return Err(format!(
+                "an instance `{}` that {} field holds",
+                i.name,
+                if holders.is_empty() {
+                    "no"
+                } else {
+                    "more than one"
+                }
+            ));
+        }
+    }
     if let Some((n, _)) = l.wires.first() {
         return Err(format!("children and a wire `{n}` of its own"));
     }
@@ -896,7 +953,7 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
         (1..spaces.len()).find(|k| spaces[..*k].contains(&spaces[*k]))
     {
         return Err(format!(
-            "two units that give the namespace `{}`",
+            "two units, or a unit and a channel, that give the namespace `{}`",
             spaces[k]
         ));
     }
@@ -1025,7 +1082,14 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
                     ("tx", "data") => ch.tx_data = Some((ki, cp)),
                     ("tx", "valid") => ch.tx_valid = Some((ki, cp)),
                     ("rx", "ready") => ch.rx_ready = Some((ki, cp)),
-                    _ => ins.push((cp, Src::Chan(ci, field))),
+                    _ => {
+                        if ins.iter().any(|(x, _)| *x == cp) {
+                            return Err(format!(
+                                "the port `{cp}` of `{name}` joined twice"
+                            ));
+                        }
+                        ins.push((cp, Src::Chan(ci, field)));
+                    }
                 }
                 continue;
             }
@@ -1106,13 +1170,25 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
     }
     for (k, ch) in chans.iter().enumerate() {
         let n = &ch.name;
+        let strand = |p: &str| {
+            ["tx", "rx"].iter().any(|side| {
+                ["data", "valid", "ready"]
+                    .iter()
+                    .any(|st| p == format!("{n}_{side}_{st}"))
+            })
+        };
+        if let Some((p, ..)) = pl.ports.iter().find(|(p, ..)| strand(p)) {
+            return Err(format!(
+                "a channel named `{n}`, one of whose strands is the port \
+                 `{p}` of the parent"
+            ));
+        }
         if !plain(n)
             || SHADOWED.contains(&n.as_str())
             || *n == ns
             || spaces.contains(n)
             || kids.iter().any(|x| x.name == *n)
             || chans[..k].iter().any(|x| x.name == *n)
-            || spaces.contains(&chan_ns(ch.width))
         {
             return Err(format!(
                 "a channel named `{n}`, which is a name the model binds or \
@@ -1206,8 +1282,9 @@ fn chan_lean(w: usize) -> String {
          {rxv} := s.{hv},\n    \
          {txr} := ~~~s.{tv} }}\n\n\
          /-- One rising edge: a take moves the tail up, and an offer fills \
-         the first free place, the take first. An offer is stored only \
-         where the tail has room. -/\n\
+         the first free place, the take first. A place that holds nothing \
+         takes `tx_data`, and its valid bit says whether it holds an \
+         offer. -/\n\
          def next (rst : Bool) (s : State) (i : Inputs) : State :=\n  \
          if rst then {{ s with {hv} := 0#1, {tv} := 0#1 }} else\n  \
          let push := i.{txv} &&& ~~~s.{tv}\n  \
