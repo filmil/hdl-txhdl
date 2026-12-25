@@ -1888,6 +1888,56 @@ lean_check(
     },
 )
 
+# The whole mesh of ex_mesh replayed in Lean (issue 2112), for the ties:
+# each node's column and row are constants of the mesh's, which the model
+# passes to the node as literals. Every node sends a request to the next
+# and a response three on, so that all twelve exits offer, as the replay
+# requires. Two planted copies, one for a tie of two bits and one for a
+# tie of one bit. The first gives node 1 the column 2, the literal
+# `0b01#2` of its call changed to `0b10#2` there only. The packet that
+# crosses the tied column is node 0's request for node 1, a packet for
+# column 1: node 1's request switch reads the tie, sees the packet's
+# column equal to its own and sends it out by its exit, where the run saw
+# `qx_out_1_valid` high with that packet's data. With the column 2 the
+# packet's column is below it, so the switch sends it west, back to node
+# 0, and the exit's valid and data the model computes differ from the
+# run's: the statement is false and Lean rejects it.
+genrule(
+    name = "ex_mesh_top_replay",
+    outs = ["ex_mesh_top_replay.lean"],
+    cmd = "$(execpath :ex_mesh_top_lean) > $@",
+    tools = [":ex_mesh_top_lean"],
+)
+
+_MESH_TOP_WRONG = {
+    # Node 1's column, 1, becomes 2.
+    "tie": "/let «r_nodes_1» := /s/«col» := 0b01#2/«col» := 0b10#2/",
+    # Node 3's row, 1, becomes 0: the response of node 0 for node 3, a
+    # packet for column 0 and row 1, goes south from node 0 and reaches
+    # node 3, whose switch compares the packet's row with its own, the
+    # tie. With the row 0 the packet's row is above it, so the switch
+    # sends it on by a link and not by the exit, and `px_out_3` does not
+    # offer it where the run saw it offered.
+    "row": "/let «r_nodes_3» := /s/«row» := 0b1#1/«row» := 0#1/",
+}
+
+[genrule(
+    name = "ex_mesh_top_replay_wrong_" + which,
+    srcs = [":ex_mesh_top_replay"],
+    outs = ["ex_mesh_top_replay_wrong_%s.lean" % which],
+    cmd = "sed \"%s\" $< > $@ && ! cmp -s $< $@" % patch,
+) for which, patch in _MESH_TOP_WRONG.items()]
+
+lean_check(
+    name = "ex_mesh_top_replay_test",
+    srcs = [":ex_mesh_top_replay"],
+    timeout = "moderate",
+    rejects = {
+        ":ex_mesh_top_replay_wrong_" + which: "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected"
+        for which in _MESH_TOP_WRONG
+    },
+)
+
 # The composed model of a node of ex_mesh (issue 2112): Lean elaborates
 # it, and the binary asserts that the six nodes have it.
 genrule(
@@ -2443,6 +2493,22 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# The whole mesh replayed in Lean, for its ties (issue 2112).
+rust_binary(
+    name = "ex_mesh_top_lean",
+    srcs = [
+        "ex_mesh.rs",
+        "ex_mesh_top_lean.rs",
+    ],
+    crate_root = "ex_mesh_top_lean.rs",
+    edition = "2021",
+    deps = [
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # The model of a node of ex_mesh's lattice, a unit of two switches joined
 # only to its own ports, and the six nodes held to it (issue 2112).
 rust_binary(
@@ -2542,6 +2608,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_cond_bitwise_lean.rs",
         "ex_alu_lean.rs",
         "ex_mesh_lean.rs",
+        "ex_mesh_top_lean.rs",
         "ex_mesh_node_lean.rs",
         "ex_group.rs",
         "ex_port_arrays.rs",

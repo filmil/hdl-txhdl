@@ -190,6 +190,17 @@ fn g_children() -> Lowered {
     top
 }
 
+/// A unit of one child whose input is tied to a constant, a wire of
+/// the parent's that holds the writer's bits (issue 498).
+fn g_ties() -> Lowered {
+    let mut top = g_children();
+    top.name = "ties".into();
+    top.wires
+        .push(("c_tie0".into(), Expr::Bits(2, "11".into())));
+    top.instances[0].conns[0].1 = "c_tie0".into();
+    top
+}
+
 /// A unit of two children with a channel between them: the first takes
 /// the parent's `inp` and sends on `link`, and the second receives from
 /// it and sends the parent's `out`.
@@ -1159,6 +1170,7 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         g_channels,
         include_str!("../../../lean/channels.lean"),
     ),
+    ("ties", g_ties, include_str!("../../../lean/ties.lean")),
     (
         "counter",
         g_counter,
@@ -1420,6 +1432,7 @@ fn every_row_of_the_gate_has_a_golden() {
         "zext_compare",
         "bitwise_cond",
         "channels",
+        "tie",
     ] {
         assert!(rows.contains(&r), "no golden shows the row `{r}`");
     }
@@ -2325,10 +2338,305 @@ fn parent(f: impl FnOnce(&mut Lowered)) -> Lowered {
 }
 
 refused!(
-    a_parent_that_has_a_wire_of_its_own,
-    "a wire `w` of its own",
+    a_parent_that_has_a_wire_nothing_reads,
+    "a wire `w` that no child input reads",
     parent(|u| u.wires.push(("w".into(), num(1))))
 );
+/// The golden unit of one child with its input `step` tied to the
+/// constant `bits`, a wire of the parent's that `tie(v)` makes, joined
+/// to that input (issue 498). The parent keeps its own `step` input,
+/// which nothing reads.
+fn tied(bits: &str) -> Lowered {
+    parent(|u| {
+        u.wires
+            .push(("c_tie0".into(), Expr::Bits(bits.len(), bits.into())));
+        u.instances[0].conns[0].1 = "c_tie0".into();
+    })
+}
+
+/// A tie is a constant passed to a child's input: the call of the child
+/// has the literal where it had the parent's input, and the parent has
+/// no state, input or output for it.
+#[test]
+fn a_tie_is_a_literal_passed_to_the_child() {
+    let m = lean(&tied("11"));
+    assert!(m.contains("{ «step» := 0b11#2, "), "{m}");
+    assert!(!m.contains("c_tie0"), "{m}");
+    let m = lean(&tied("00"));
+    assert!(m.contains("{ «step» := 0#2, "), "{m}");
+}
+
+/// A wire joined to two inputs is read twice, each time as its literal.
+#[test]
+fn a_tie_joined_to_two_inputs_is_read_twice() {
+    let m = lean(&tied_pair(2));
+    assert_eq!(m.matches("«step» := 0b11#2").count(), 2, "{m}");
+}
+
+/// The golden unit with a second child `d` beside `c`, both with `step`
+/// joined to the one tie `c_tie0`, `d`'s input `width` bits wide.
+fn tied_pair(width: usize) -> Lowered {
+    let mut u = tied("11");
+    u.ports.push(("value_d".into(), Kind::Out, 4, "clk"));
+    let mut d = counter("d");
+    d.ports
+        .iter_mut()
+        .find(|(n, ..)| n == "step")
+        .expect("the counter's input")
+        .2 = width;
+    u.child(super::super::Instance {
+        name: "d".into(),
+        unit: d,
+        conns: vec![
+            ("step".into(), "c_tie0".into()),
+            ("value".into(), "value_d".into()),
+        ],
+    });
+    u
+}
+
+refused!(
+    a_tie_joined_to_inputs_of_two_widths,
+    "a wire `c_tie0` of 2 bits, joined to an input of 3 bits",
+    tied_pair(3)
+);
+refused!(
+    a_tie_of_another_width_than_its_input,
+    "a wire `c_tie0` of 3 bits, joined to an input of 2 bits",
+    tied("101")
+);
+refused!(
+    a_tie_with_an_x_digit,
+    "a wire `c_tie0` of the literal `1x`, whose digit `x` is neither 0 nor 1",
+    tied("1x")
+);
+refused!(
+    a_tie_with_a_z_digit,
+    "a wire `c_tie0` of the literal `z0`, whose digit `z` is neither 0 nor 1",
+    tied("z0")
+);
+refused!(
+    a_tie_with_an_upper_case_x_digit,
+    "whose digit `X` is neither 0 nor 1",
+    tied("X1")
+);
+refused!(
+    a_tie_of_a_literal_that_is_not_as_long_as_its_width,
+    "a wire `c_tie0` of a literal of 3 bits",
+    parent(|u| {
+        u.wires.push(("c_tie0".into(), Expr::Bits(3, "11".into())));
+        u.instances[0].conns[0].1 = "c_tie0".into();
+    })
+);
+refused!(
+    a_tie_that_is_no_literal,
+    "a wire `c_tie0` that is no literal, joined to a child's input",
+    parent(|u| {
+        u.wires.push(("c_tie0".into(), num(3)));
+        u.instances[0].conns[0].1 = "c_tie0".into();
+    })
+);
+refused!(
+    a_wire_that_reads_the_tie_and_is_joined_to_a_child,
+    "a wire `c_use` that is no literal, joined to a child's input",
+    {
+        let mut u = tied_pair(2);
+        u.wires.push(("c_use".into(), n("c_tie0")));
+        u.instances[0].conns[0].1 = "c_use".into();
+        u
+    }
+);
+refused!(
+    a_wire_that_reads_the_tie_and_nothing_reads,
+    "a wire `c_use` that no child input reads",
+    {
+        let mut u = tied("11");
+        u.wires.push(("c_use".into(), n("c_tie0")));
+        u
+    }
+);
+refused!(
+    a_tie_that_the_parents_own_logic_reads,
+    "a process of its own",
+    {
+        let mut u = tied("11");
+        push(&mut u, drive("value", n("c_tie0")));
+        u
+    }
+);
+refused!(
+    a_tie_joined_to_an_output_of_a_child,
+    "the output `value` of `c` joined to the wire `c_tie0`, which only an \
+     input may be joined to",
+    parent(|u| {
+        u.wires
+            .push(("c_tie0".into(), Expr::Bits(4, "0011".into())));
+        u.instances[0].conns[1].1 = "c_tie0".into();
+    })
+);
+refused!(
+    a_wire_named_like_a_port_of_the_parent,
+    "a name `step` that is both a wire and a port of the parent",
+    parent(|u| u.wires.push(("step".into(), Expr::Bits(2, "11".into()))))
+);
+refused!(
+    a_tie_joined_to_an_input_twice,
+    "the port `step` of `c` joined twice",
+    parent(|u| {
+        u.wires.push(("c_tie0".into(), Expr::Bits(2, "11".into())));
+        u.instances[0].conns[0].1 = "c_tie0".into();
+        u.instances[0].conns.push(("step".into(), "c_tie0".into()));
+    })
+);
+
+/// A child with two inputs, `step` of 2 bits and `en` of 1, both read.
+fn counter_en(name: &str) -> Lowered {
+    unit(
+        name,
+        &[("count", 4)],
+        &[("step", 2), ("en", 1)],
+        &[("value", 4), ("flag", 1)],
+        Vec::new(),
+        vec![
+            drive(
+                "count",
+                bin("+", n("count"), Expr::Zext(Box::new(n("step")), 4)),
+            ),
+            drive("value", n("count")),
+            drive("flag", n("en")),
+        ],
+    )
+}
+
+/// A parent of that child with both its inputs tied, to wires `up` and
+/// `hold`: no name of a tie by habit, and one of them one bit wide.
+/// `en` is tied to `en_bit`.
+fn two_ties(en_bit: &str) -> Lowered {
+    let mut top = unit(
+        "two",
+        &[],
+        &[("x", 1)],
+        &[("value", 4), ("flag", 1)],
+        vec![
+            ("up", Expr::Bits(2, "10".into())),
+            ("hold", Expr::Bits(1, en_bit.into())),
+        ],
+        Vec::new(),
+    );
+    top.child(super::super::Instance {
+        name: "c".into(),
+        unit: counter_en("c"),
+        conns: vec![
+            ("step".into(), "up".into()),
+            ("en".into(), "hold".into()),
+            ("value".into(), "value".into()),
+            ("flag".into(), "flag".into()),
+        ],
+    });
+    top
+}
+
+/// Two distinct ties on one child are two literals, found by their
+/// expressions and not by a name with `tie` in it, and a tie of one bit
+/// is a literal of one bit.
+#[test]
+fn two_ties_on_one_child_are_two_literals() {
+    let m = lean(&two_ties("1"));
+    assert!(m.contains("«step» := 0b10#2, «en» := 0b1#1"), "{m}");
+    assert!(!m.contains("«up»") && !m.contains("«hold»"), "{m}");
+    let m = lean(&two_ties("0"));
+    assert!(m.contains("«step» := 0b10#2, «en» := 0#1"), "{m}");
+}
+
+/// The model never prints a tie's name, so a tie named like the binding
+/// of a child's step, `r_c` beside the child `c`, cannot shadow it: the
+/// text is the one of any other name, which the golden `ties` holds to
+/// Lean.
+#[test]
+fn a_tie_named_like_a_childs_binding_has_the_model_of_any_other() {
+    let named = parent(|u| {
+        u.wires.push(("r_c".into(), Expr::Bits(2, "11".into())));
+        u.instances[0].conns[0].1 = "r_c".into();
+    });
+    assert_eq!(lean(&named), lean(&tied("11")));
+}
+
+refused!(
+    a_tie_of_a_literal_of_no_bits,
+    "a wire `c_tie0` of a literal of 0 bits",
+    parent(|u| {
+        u.wires.push(("c_tie0".into(), Expr::Bits(0, "".into())));
+        u.instances[0].conns[0].1 = "c_tie0".into();
+    })
+);
+refused!(
+    a_wire_joined_to_an_output_and_an_input,
+    "the output `value` of `c` joined to the wire `c_tie0`",
+    parent(|u| {
+        u.wires
+            .push(("c_tie0".into(), Expr::Bits(4, "0011".into())));
+        u.instances[0].conns = vec![
+            ("value".into(), "c_tie0".into()),
+            ("step".into(), "c_tie0".into()),
+        ];
+    })
+);
+refused!(
+    an_input_joined_to_a_tie_and_then_to_a_port,
+    "the port `step` of `c` joined twice",
+    parent(|u| {
+        u.wires.push(("c_tie0".into(), Expr::Bits(2, "11".into())));
+        u.instances[0].conns = vec![
+            ("step".into(), "c_tie0".into()),
+            ("step".into(), "step".into()),
+            ("value".into(), "value".into()),
+        ];
+    })
+);
+refused!(
+    an_input_joined_to_a_port_and_then_to_a_tie,
+    "the port `step` of `c` joined twice",
+    parent(|u| {
+        u.wires.push(("c_tie0".into(), Expr::Bits(2, "11".into())));
+        u.instances[0].conns = vec![
+            ("step".into(), "step".into()),
+            ("step".into(), "c_tie0".into()),
+            ("value".into(), "value".into()),
+        ];
+    })
+);
+refused!(
+    two_wires_of_one_name,
+    "two wires named `c_tie0`",
+    parent(|u| {
+        u.wires.push(("c_tie0".into(), Expr::Bits(2, "11".into())));
+        u.wires.push(("c_tie0".into(), Expr::Bits(2, "10".into())));
+        u.instances[0].conns[0].1 = "c_tie0".into();
+    })
+);
+// A join that names a wire only as a channel's name, which the strands
+// are made from, takes the wire as no tie: the wire is refused, and not
+// dropped from the model, whatever it holds.
+refused!(
+    a_wire_named_like_a_channel_that_holds_a_bad_literal,
+    "a wire `link` that no child input takes as a tie",
+    {
+        let mut u = g_channels();
+        u.wires.push(("link".into(), num(1)));
+        u
+    }
+);
+refused!(
+    a_wire_named_like_a_channel_that_holds_a_good_literal,
+    "a wire `link` that no child input takes as a tie",
+    {
+        let mut u = g_channels();
+        u.wires
+            .push(("link".into(), Expr::Bits(8, "00000011".into())));
+        u
+    }
+);
+
 refused!(
     a_parent_that_has_a_register_of_its_own,
     "a register or a memory `r` of its own",
@@ -3806,7 +4114,7 @@ refused!(
 );
 refused!(
     a_wire_named_like_a_childs_binding,
-    "a wire `r_c` of its own",
+    "a wire `r_c` that no child input reads",
     parent(|u| u.wires.push(("r_c".into(), num(1))))
 );
 
