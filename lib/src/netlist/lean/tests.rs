@@ -412,6 +412,47 @@ fn g_cond_operator() -> Lowered {
     )
 }
 
+/// A bit of a name as a choice's branch (issue 2112, `cond_bit`): at a
+/// number, at a name whose every value is below the width, and driven
+/// into a wider output.
+fn g_cond_bit() -> Lowered {
+    let bit = |i: Expr| Expr::Index(Box::new(n("v")), Box::new(i));
+    let cond = |a: Expr, b: Expr| {
+        Expr::Cond(Box::new(n("f")), Box::new(a), Box::new(b))
+    };
+    unit(
+        "cond_bit",
+        &[("r", 1)],
+        &[("f", 1), ("v", 8), ("i", 3), ("a", 4)],
+        &[("fixed", 1), ("chosen", 1), ("wider", 4)],
+        Vec::new(),
+        vec![
+            drive("r", n("f")),
+            drive("fixed", cond(bit(num(3)), Expr::Bits(1, "0".into()))),
+            drive("chosen", cond(bit(n("i")), bit(num(0)))),
+            drive("wider", cond(n("a"), bit(n("i")))),
+        ],
+    )
+}
+
+/// A bit of a name as an operand of a bitwise operator (issue 2112,
+/// `bitwise_bit`): a parity, and one driven into a wider output.
+fn g_bitwise_bit() -> Lowered {
+    let bit = |k| Expr::Index(Box::new(n("v")), Box::new(num(k)));
+    unit(
+        "bitwise_bit",
+        &[("r", 1)],
+        &[("f", 1), ("v", 8)],
+        &[("odd", 1), ("wider", 4)],
+        Vec::new(),
+        vec![
+            drive("r", n("f")),
+            drive("odd", bin("^", bin("^", bit(0), bit(1)), bit(2))),
+            drive("wider", bin("&", n("f"), bit(7))),
+        ],
+    )
+}
+
 fn g_checks() -> Lowered {
     unit(
         "checks",
@@ -1035,6 +1076,34 @@ fn g_bitwise_cond() -> Lowered {
     )
 }
 
+/// A comparison extended to a stated width (issue 2148, `zext_compare`):
+/// unsigned and signed, into the width stated and into more, and each as
+/// an operand of a sum.
+fn g_zext_compare() -> Lowered {
+    let to = |op, w| Expr::Zext(Box::new(bin(op, n("a"), n("b"))), w);
+    unit(
+        "zext_compare",
+        &[("r", 4)],
+        &[("a", 4), ("b", 4)],
+        &[
+            ("below", 8),
+            ("sbelow", 8),
+            ("more", 8),
+            ("sum", 4),
+            ("ssum", 4),
+        ],
+        Vec::new(),
+        vec![
+            drive("r", n("a")),
+            drive("below", to("<", 8)),
+            drive("sbelow", to("<s", 8)),
+            drive("more", to("==", 2)),
+            drive("sum", bin("+", n("a"), to("<", 4))),
+            drive("ssum", bin("+", n("a"), to("<s", 4))),
+        ],
+    )
+}
+
 fn g_shift_wide() -> Lowered {
     unit(
         "shift_wide",
@@ -1136,6 +1205,16 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         "cond_operator",
         g_cond_operator,
         include_str!("../../../lean/cond_operator.lean"),
+    ),
+    (
+        "cond_bit",
+        g_cond_bit,
+        include_str!("../../../lean/cond_bit.lean"),
+    ),
+    (
+        "bitwise_bit",
+        g_bitwise_bit,
+        include_str!("../../../lean/bitwise_bit.lean"),
     ),
     (
         "checks",
@@ -1265,6 +1344,11 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         include_str!("../../../lean/compare_zext.lean"),
     ),
     (
+        "zext_compare",
+        g_zext_compare,
+        include_str!("../../../lean/zext_compare.lean"),
+    ),
+    (
         "bitwise_cond",
         g_bitwise_cond,
         include_str!("../../../lean/bitwise_cond.lean"),
@@ -1310,6 +1394,8 @@ fn every_row_of_the_gate_has_a_golden() {
         "else_if",
         "cond_not",
         "cond_operator",
+        "cond_bit",
+        "bitwise_bit",
         "check",
         "name",
         "bits",
@@ -1343,6 +1429,7 @@ fn every_row_of_the_gate_has_a_golden() {
         "cond_bitwise",
         "children",
         "compare_zext",
+        "zext_compare",
         "bitwise_cond",
         "channels",
         "tie",
@@ -2859,15 +2946,13 @@ refused!(
     "starts at",
     with(|u| u.init_regs.push(("count".into(), "10000".into())))
 );
-// The golden `bits` has the index that just fits, three bits into eight
-// (#2134).
-refused!(
-    a_bit_at_a_name_that_can_pass_the_top,
-    "a bit of the name `x` at the name `i`, or past the top",
+/// A unit whose output is the input `x`, of `w` bits, at the input `i`,
+/// of `iw`.
+fn x_at_i(w: usize, iw: usize) -> Lowered {
     unit(
         "u",
-        &[("r", 1)],
-        &[("x", 8), ("i", 4)],
+        &[("r", iw)],
+        &[("x", w), ("i", iw)],
         &[("q", 1)],
         Vec::new(),
         vec![
@@ -2875,7 +2960,29 @@ refused!(
             drive("q", Expr::Index(Box::new(n("x")), Box::new(n("i")))),
         ],
     )
+}
+// The golden `bits` has the index that just fits, three bits into eight
+// (#2134).
+refused!(
+    a_bit_at_a_name_that_can_pass_the_top,
+    "a bit of the name `x` at the name `i`, or past the top",
+    x_at_i(8, 4)
 );
+refused!(
+    a_bit_at_a_name_that_can_pass_the_top_by_one,
+    "a bit of the name `x` at the name `i`, or past the top",
+    x_at_i(7, 3)
+);
+refused!(
+    a_bit_of_one_bit_at_a_name,
+    "a bit of the name `x` at the name `i`, or past the top",
+    x_at_i(1, 1)
+);
+#[test]
+fn a_bit_at_a_name_well_inside_is_admitted() {
+    let (.., rows) = admitted(&x_at_i(9, 3)).expect("three bits into nine");
+    assert!(rows.contains(&"index_var"), "through {rows:?}");
+}
 refused!(
     a_bit_index_beyond_64_bits,
     "a bit of",
@@ -3069,6 +3176,49 @@ fn below_count(x: Expr) -> Lowered {
         push(u, drive("q", bin("<", x, n("count"))));
     })
 }
+refused!(
+    an_extension_of_a_sum,
+    "an extension of `+`",
+    drives_count(Expr::Zext(Box::new(bin("+", n("step"), n("step"))), 4))
+);
+refused!(
+    an_extension_of_a_bitwise_operator,
+    "an extension of `&`",
+    drives_count(Expr::Zext(Box::new(bin("&", n("step"), n("step"))), 4))
+);
+refused!(
+    an_extension_of_a_comparison_that_does_not_widen,
+    "an extension of `<` that does not widen it",
+    drives_count(Expr::Zext(Box::new(bin("<", n("count"), n("step"))), 1))
+);
+refused!(
+    a_sign_extension_of_a_comparison,
+    "an extension of `<`",
+    drives_count(Expr::Sext(Box::new(bin("<", n("count"), n("step"))), 4))
+);
+refused!(
+    an_extension_of_a_signed_comparison_that_does_not_widen,
+    "an extension of `<s` that does not widen it",
+    drives_count(Expr::Zext(Box::new(bin("<s", n("count"), n("count"))), 1))
+);
+refused!(
+    a_sign_extension_of_a_signed_comparison,
+    "an extension of `<s`",
+    drives_count(Expr::Sext(Box::new(bin("<s", n("count"), n("count"))), 4))
+);
+refused!(
+    an_extension_of_a_signed_comparison_with_a_literal,
+    "an extension of `<s`",
+    drives_count(Expr::Zext(
+        Box::new(bin("<s", n("count"), Expr::Bits(4, "0101".into()))),
+        4
+    ))
+);
+refused!(
+    an_extension_of_a_signed_comparison_of_two_widths,
+    "an extension of `<s`",
+    drives_count(Expr::Zext(Box::new(bin("<s", n("count"), n("step"))), 4))
+);
 refused!(
     a_compared_extension_that_does_not_widen,
     "which does not widen it, on the left of a comparison",
@@ -3289,6 +3439,81 @@ refused!(
     a_branch_that_is_a_not,
     "`!` or `~` as a choice's branch",
     chosen(4, n("count"), Expr::Not(Box::new(n("count"))))
+);
+/// `count` at `i`.
+fn count_at(i: Expr) -> Expr {
+    Expr::Index(Box::new(n("count")), Box::new(i))
+}
+refused!(
+    a_branch_that_is_a_bit_past_the_top,
+    "a bit as a choice's branch",
+    chosen(1, n("f"), count_at(num(4)))
+);
+refused!(
+    a_branch_that_is_a_bit_at_a_name_that_can_pass_the_top,
+    "a bit as a choice's branch",
+    chosen(1, n("f"), count_at(n("count")))
+);
+refused!(
+    a_branch_that_is_a_bit_at_a_sum,
+    "a bit as a choice's branch",
+    chosen(1, n("f"), count_at(bin("+", n("step"), num(1))))
+);
+refused!(
+    a_branch_that_is_a_memorys_word,
+    "a bit as a choice's branch",
+    with_mem(chosen(4, n("count"), read("m", num(1))), 4, 4)
+);
+/// `~` in a whole value wider than its operands: Verilog widens the name
+/// before it inverts it, which sets the bits above, and so must the model.
+#[test]
+fn a_not_in_a_wide_bitwise_operator_is_of_the_widened_name() {
+    let not_f = Expr::Not(Box::new(n("f")));
+    let u = unit(
+        "u",
+        &[("r", 1)],
+        &[("f", 1), ("v", 8)],
+        &[("q", 4)],
+        Vec::new(),
+        vec![
+            drive("r", n("f")),
+            drive(
+                "q",
+                bin(
+                    "|",
+                    not_f,
+                    Expr::Index(Box::new(n("v")), Box::new(num(7))),
+                ),
+            ),
+        ],
+    );
+    let (.., rows) = admitted(&u).expect("`~` of a one-bit name");
+    assert!(rows.contains(&"bitwise_bit"), "through {rows:?}");
+    let text = lean(&u);
+    let want = "«q» := ((~~~(«f».setWidth 4)) ||| \
+                ((BitVec.ofBool («v».getLsbD 7)).setWidth 4))";
+    assert!(text.contains(want), "{text}");
+}
+refused!(
+    a_bitwise_operand_that_is_a_bit_at_a_name,
+    "a bit as an operand of a nested bitwise operator",
+    drives_count(bin("^", count_at(n("step")), count_at(num(0))))
+);
+refused!(
+    a_bitwise_operand_that_is_a_bit_past_the_top,
+    "a bit as an operand of a nested bitwise operator",
+    drives_count(bin("^", count_at(num(0)), count_at(num(4))))
+);
+// Word 0, so that only the check for a memory refuses it: the words are
+// one bit wide, and a number past that is refused by the width.
+refused!(
+    a_bitwise_operand_that_is_a_memorys_word,
+    "a bit as an operand of a nested bitwise operator",
+    with_mem(
+        drives_count(bin("^", count_at(num(0)), read("m", num(0)))),
+        1,
+        4
+    )
 );
 refused!(
     a_choice_of_a_join,

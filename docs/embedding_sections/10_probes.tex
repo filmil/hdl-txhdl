@@ -133,6 +133,9 @@ Probe & Question & Answer \\
 \code{probe\_infer\_lower}
   & A width Rust would infer, under \code{\#[lower]}?
   & \textbf{Refused:} \code{`slice::<..>` needs its width written: the lowering sees no types}; \code{concat}'s low operand is the one width it does not need \\
+\code{probe\_infer\_zext}
+  & An extension with its width left to inference, \code{x.zext()}, under \code{\#[lower]}?
+  & \textbf{Refused:} \code{`zext` needs its width written, as `zext::<8>()`}; without it the netlist would size what is extended by where it goes, and keep a carry the Rust run cuts \\
 \code{probe\_macro\_in\_macro}
   & Does \code{\#[lower]} written by a macro's output expand, and does a port's field, \code{p.tag}, lower?
   & \textbf{Yes} to both: the unit lowers, and the field is the slice of the port's data the value's layout gives it \\

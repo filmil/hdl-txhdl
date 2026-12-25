@@ -2224,12 +2224,13 @@ impl<'a> Gate<'a> {
     }
 
     /// An operand of a bitwise operator inside another, `bitwise_nested`:
-    /// one bit wide, as the flags of a handshake are, so that Verilog's
-    /// widening of an operand to its context, and `!` against `~`, cannot
-    /// differ from the model's. It is a one-bit name, `~` of a one-bit
-    /// name or literal, a comparison, a choice between one-bit names, or
-    /// a bitwise operator again of such operands, two numbers alone
-    /// excepted, as at the top.
+    /// one bit wide, as the flags of a handshake are. Where the operator
+    /// is sized wider, the model widens each operand before it applies
+    /// `~` to it, as Verilog does. It is a one-bit name, `~` of a one-bit
+    /// name or literal, a comparison, a choice between one-bit names, a bit
+    /// of a name that is no memory, at a number below its width, or a
+    /// bitwise operator again of such operands, two numbers alone excepted,
+    /// as at the top.
     fn bit_operand(&mut self, x: &Expr) -> Result<(), String> {
         let l = self.l;
         let one = |x: &Expr| l.ewidth(x) == 1;
@@ -2253,6 +2254,14 @@ impl<'a> Gate<'a> {
                 self.value(y, 1, false)
             }
             Expr::Bin(op, p, q) if Self::compare_op(op) => self.compare(p, q),
+            // A bit of a name at a number (issue 2112, `bitwise_bit`), as
+            // a parity has them.
+            Expr::Index(y, i)
+                if matches!(**i, Expr::Num(_)) && self.bit_inside(y, i) =>
+            {
+                self.value(x, 1, false)?;
+                self.row("bitwise_bit")
+            }
             Expr::Bin("&" | "|" | "^", p, q)
                 if !matches!((&**p, &**q), (Expr::Num(_), Expr::Num(_))) =>
             {
@@ -2298,6 +2307,20 @@ impl<'a> Gate<'a> {
                 kind(x)
             )),
         }
+    }
+
+    /// Whether `x` at `i` is a bit of a name, not a word of a memory, and
+    /// `i` a number below the name's width or a name that holds no other:
+    /// a bit past the top is `x` in Verilog and nought in the model.
+    fn bit_inside(&self, x: &Expr, i: &Expr) -> bool {
+        let Expr::Name(n) = x else { return false };
+        let w = self.width(n) as u128;
+        self.mem(n).is_none()
+            && match i {
+                Expr::Num(k) => *k < w,
+                Expr::Name(i) => self.all_below(i, w),
+                _ => false,
+            }
     }
 
     /// An operand of `arith` or `bitwise`: a name, a number, or an
@@ -2418,6 +2441,11 @@ impl<'a> Gate<'a> {
                         Expr::Bin("&" | "|" | "^", ..) => self
                             .value(x, w, false)
                             .and_then(|_| self.row("cond_operator")),
+                        // A bit of a name (issue 2112), a memory's word
+                        // not among them.
+                        Expr::Index(y, i) if self.bit_inside(y, i) => self
+                            .value(x, w, false)
+                            .and_then(|_| self.row("cond_bit")),
                         x => Err(format!("{} as a choice's branch", kind(x))),
                     }?;
                 }
@@ -2478,6 +2506,26 @@ impl<'a> Gate<'a> {
                 self.named(a)?;
                 self.named(b)?;
                 self.row("cat")
+            }
+            // A comparison, one bit, extended by noughts to more (issue
+            // 2148, `zext_compare`). Signed, it takes two names of one
+            // width, as `slt` does.
+            Expr::Zext(a, m)
+                if *m > 1
+                    && matches!(&**a, Expr::Bin(op, ..)
+                        if Self::compare_op(op)) =>
+            {
+                self.value(a, 1, false)?;
+                self.row("zext_compare")
+            }
+            Expr::Zext(a, m)
+                if *m > 1
+                    && matches!(&**a, Expr::Bin("<s", x, y)
+                        if matches!((&**x, &**y), (Expr::Name(x), Expr::Name(y))
+                            if self.width(x) == self.width(y))) =>
+            {
+                self.value(a, 1, true)?;
+                self.row("zext_compare")
             }
             Expr::Sext(a, m) | Expr::Zext(a, m) => match &**a {
                 Expr::Name(n) if *m > self.width(n) => {
@@ -2767,7 +2815,8 @@ impl Model<'_> {
                 format!("{k}#{w}")
             }
             Expr::Bits(bw, b) => ext(bits_lit(b, *bw), *bw, w),
-            // Only where `assign` takes them whole.
+            // Only where `assign` takes them whole, or an extension of
+            // `<s` does.
             Expr::Bin("<s" | ">>>", ..) => self.refuse(
                 "a signed operator inside another expression or widened",
             ),
@@ -2905,7 +2954,15 @@ impl Model<'_> {
                     } else {
                         "setWidth"
                     };
-                    ext(format!("({}.{f} {m})", atom(self.own(a))), *m, w)
+                    // A signed comparison is printed only whole, as it is
+                    // here: Verilog evaluates it at one bit.
+                    let v = match (e, &**a) {
+                        (Expr::Zext(..), Expr::Bin("<s", ..)) => {
+                            self.assign(a, 1)
+                        }
+                        (_, a) => self.own(a),
+                    };
+                    ext(format!("({}.{f} {m})", atom(v)), *m, w)
                 }
             },
             Expr::Cast(..) => self.refuse("a cast the netlist did not resolve"),
