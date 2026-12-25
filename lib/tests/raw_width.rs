@@ -13,6 +13,13 @@ use txhdl::comp::{
 use txhdl::types::U;
 use txhdl::{lower, with, Trace};
 
+/// An integer from a helper with a `let`, which is a wire of the unit.
+#[lower]
+fn mix(v: U<4>) -> u128 {
+    let t = v.raw() | 2;
+    t ^ (t >> 1)
+}
+
 #[derive(Trace, Default)]
 pub struct Cut {
     pub sum: Reg<U<8>>,
@@ -25,8 +32,13 @@ pub struct Cut {
     pub pick: Reg<U<8>>,
     pub cut: Reg<U<2>>,
     pub half: Reg<U<8>>,
+    pub through: Reg<U<8>>,
+    pub late: Reg<U<8>>,
+    pub via: Reg<U<8>>,
 }
 
+// `acc = acc | ..`: the lowering takes no `|=`.
+#[allow(clippy::assign_op_pattern)]
 #[lower]
 impl Unit for Cut {
     async fn run(
@@ -41,6 +53,17 @@ impl Unit for Cut {
             let d = c.get();
             // A name for a register's or a port's integer is no wire.
             let k = a.get().raw();
+            // A wire that holds an integer, read by another of a wider one.
+            let odd = x.raw() | 1;
+            let met = odd & d.raw();
+            // And one that reads the last value of a loop.
+            let mut acc = x.raw();
+            for i in 0..2 {
+                acc = acc | (y.raw() >> i);
+            }
+            let late = acc & d.raw();
+            // The helper's wire is listed after this one, which reads it.
+            let via = mix(x);
             with!(self <= {
                 sum: (x + y).raw(),
                 eq: mux((x + y).raw() == d.raw(), d, d + 1),
@@ -52,6 +75,9 @@ impl Unit for Cut {
                 pick: if x == y { x.raw() } else { d.raw() },
                 cut: d.raw(),
                 half: ((x + y) >> 1usize).raw(),
+                through: met,
+                late: late,
+                via: via,
             });
             q.set(self.sum.get());
         }
@@ -59,15 +85,25 @@ impl Unit for Cut {
 }
 
 /// The registers after an edge with `a`, `b` and `c` at the inputs.
-fn after(a: u8, b: u8, c: u8) -> [u128; 10] {
+fn after(a: u8, b: u8, c: u8) -> [u128; 13] {
     let (a_out, a_in) = signal::<U<4>, DefaultClock>();
     let (b_out, b_in) = signal::<U<4>, DefaultClock>();
     let (c_out, c_in) = signal::<U<8>, DefaultClock>();
     let (q_out, _q) = signal::<U<8>, DefaultClock>();
     let mut unit = Cut::default();
     let regs = [
-        unit.sum, unit.eq, unit.inv, unit.amt, unit.low, unit.wide, unit.both,
-        unit.pick, unit.half,
+        unit.sum,
+        unit.eq,
+        unit.inv,
+        unit.amt,
+        unit.low,
+        unit.wide,
+        unit.both,
+        unit.pick,
+        unit.half,
+        unit.through,
+        unit.late,
+        unit.via,
     ];
     let cut = unit.cut;
     let mut sim = Running::new(unit.run((a_in, b_in, c_in), q_out));
@@ -76,18 +112,22 @@ fn after(a: u8, b: u8, c: u8) -> [u128; 10] {
     c_out.set(U::from(c));
     sim.cycle();
     stop();
-    let r = regs.map(|r| r.get().raw());
-    let cut = cut.get().raw();
-    [r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], cut]
+    let mut all = [0; 13];
+    all[..12].copy_from_slice(&regs.map(|r| r.get().raw()));
+    all[12] = cut.get().raw();
+    all
 }
 
 #[test]
 fn the_rust_run_cuts_at_raw() {
     // 15 + 15 is 14 and equals 14; `!15` is 0 and is less. Half of 14 is
     // 7, and not the 15 that the carry shifted down would make it.
-    assert_eq!(after(15, 15, 14), [14, 14, 14, 0, 15, 15, 15, 15, 7, 2]);
+    assert_eq!(
+        after(15, 15, 14),
+        [14, 14, 14, 0, 15, 15, 15, 15, 7, 14, 14, 8, 2]
+    );
     // 9 + 8 is 1: the amount is one, not seventeen.
-    assert_eq!(after(9, 8, 9), [1, 10, 9, 18, 9, 9, 9, 9, 0, 1]);
+    assert_eq!(after(9, 8, 9), [1, 10, 9, 18, 9, 9, 9, 9, 0, 9, 9, 14, 1]);
 }
 
 #[test]
@@ -107,6 +147,10 @@ fn the_verilog_has_a_wire_for_each_cut() {
         "cut <= c[1:0];",
         "wire [3:0] sl2 = ((a + b) >> 4'h1);",
         "half <= {{4{1'b0}}, sl2};",
+        "assign met = ({{4{1'b0}}, odd} & c);",
+        "through <= met;",
+        "= ({{4{1'b0}}, acc_l",
+        "via <= {{4{1'b0}}, via_w};",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
@@ -130,6 +174,10 @@ fn the_vhdl_has_a_signal_for_each_cut() {
         "cut <= c(1 downto 0);",
         "sl2 <= shift_right((a + b), 1);",
         "half <= resize(sl2, 8);",
+        "met <= (resize(odd, 8) and c);",
+        "through <= met;",
+        "<= (resize(acc_l",
+        "via <= resize(via_w, 8);",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }

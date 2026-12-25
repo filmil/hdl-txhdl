@@ -58,13 +58,26 @@ impl Lowered {
             l: &self,
             raw: Vec::new(),
         };
-        for (n, e) in &mut wires {
+        // Which wires hold integers, first, and until no more are found:
+        // a helper's wires are listed after the `let` that calls it, so
+        // one may read another that comes after it.
+        loop {
+            let found: Vec<String> = wires
+                .iter()
+                .filter(|(n, _)| !s.raw.contains(n))
+                .filter(|(_, e)| s.settle(&mut e.clone(), true) == Held::Raw)
+                .map(|(n, _)| n.clone())
+                .collect();
+            if found.is_empty() {
+                break;
+            }
+            s.raw.extend(found);
+        }
+        for (_, e) in &mut wires {
             // A named wire is declared at its value's own width, so it is
             // the cut. The lowering refuses a type on a `let`, so none is
             // wider than its value.
-            if s.settle(e, true) == Held::Raw {
-                s.raw.push(n.clone());
-            }
+            s.settle(e, true);
         }
         for p in &mut procs {
             s.settle_body(&mut p.body);

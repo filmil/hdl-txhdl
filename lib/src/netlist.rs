@@ -721,7 +721,12 @@ pub fn inlined_end() -> Vec<(String, Expr)> {
 /// (issues 126 and 504).
 #[doc(hidden)]
 pub fn inline_bind(hint: &str, e: Expr, reads: usize) -> Expr {
-    let cheap = matches!(e, Expr::Name(_) | Expr::Num(_) | Expr::Bits(..));
+    // The mark of a `.raw()` costs nothing to read again (issue 2151).
+    let bare = match &e {
+        Expr::Raw(a) => &**a,
+        e => e,
+    };
+    let cheap = matches!(bare, Expr::Name(_) | Expr::Num(_) | Expr::Bits(..));
     if reads < 2 || cheap {
         return e;
     }
