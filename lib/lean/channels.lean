@@ -141,6 +141,7 @@ structure Inputs where
   «tx_data» : BitVec 8
   «tx_valid» : BitVec 1
   «rx_ready» : BitVec 1
+  «rst» : Bool
 deriving Repr, DecidableEq
 
 structure Outputs where
@@ -156,8 +157,8 @@ def out (s : State) : Outputs :=
     «tx_ready» := ~~~s.«tail_v» }
 
 /-- One rising edge: a take moves the tail up, and an offer fills the first free place, the take first. A place that holds nothing takes `tx_data`, and its valid bit says whether it holds an offer. -/
-def next (rst : Bool) (s : State) (i : Inputs) : State :=
-  if rst then { s with «head_v» := 0#1, «tail_v» := 0#1 } else
+def next (s : State) (i : Inputs) : State :=
+  if i.«rst» then { s with «head_v» := 0#1, «tail_v» := 0#1 } else
   let push := i.«tx_valid» &&& ~~~s.«tail_v»
   let pop := i.«rx_ready» &&& s.«head_v»
   let hv1 := if pop != 0#1 then s.«tail_v» else s.«head_v»
@@ -210,7 +211,7 @@ def step (s' : State) (i' : Inputs) : Result :=
   let «c_link» := «Chan8».out s'.«link»
   let «r_a» := «Ca».step s'.«a» { «inp_data» := i'.«inp_data», «inp_valid» := i'.«inp_valid», «out_ready» := «c_link».«tx_ready», «rst» := i'.«rst» }
   let «r_b» := «Cb».step s'.«b» { «inp_data» := «c_link».«rx_data», «inp_valid» := «c_link».«rx_valid», «out_ready» := i'.«out_ready», «rst» := i'.«rst» }
-  { state := { «a» := «r_a».state, «b» := «r_b».state, «link» := «Chan8».next i'.«rst» s'.«link» { «tx_data» := «r_a».out.«out_data», «tx_valid» := «r_a».out.«out_valid», «rx_ready» := «r_b».out.«inp_ready» } }, out := { «inp_ready» := «r_a».out.«inp_ready», «out_data» := «r_b».out.«out_data», «out_valid» := «r_b».out.«out_valid» },
+  { state := { «a» := «r_a».state, «b» := «r_b».state, «link» := «Chan8».next s'.«link» { «tx_data» := «r_a».out.«out_data», «tx_valid» := «r_a».out.«out_valid», «rx_ready» := «r_b».out.«inp_ready», «rst» := i'.«rst» } }, out := { «inp_ready» := «r_a».out.«inp_ready», «out_data» := «r_b».out.«out_data», «out_valid» := «r_b».out.«out_valid» },
     asserts := «r_a».asserts && «r_b».asserts, assumes := «r_a».assumes && «r_b».assumes,
     covers := «r_a».covers ++ «r_b».covers }
 

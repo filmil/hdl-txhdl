@@ -203,6 +203,8 @@ exports_files([
     "macros/seq.rs",
     # For a document built outside the tree to quote (#1892).
     "foreign.bzl",
+    "lean/chan1.lean",
+    "lean/chan2.lean",
 ])
 
 # The peak memory of a run with a pipeline, against its length (issue
