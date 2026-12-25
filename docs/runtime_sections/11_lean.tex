@@ -255,6 +255,8 @@ one-bit name, once or more, or \code{\&\&} and \code{||} again;
 may be when it is the whole value, but for \code{\~{}} under it where
 the choice is sized wider than one bit, since Verilog widens a branch
 before it evaluates it;
+\code{cond\_bit}, a bit of a name as a choice's branch,
+at a number below the name's width or at a name that holds no other;
 \code{cond\_nested}, a literal or a choice as a choice's branch;
 \code{bitwise\_nested}, an operand of a bitwise operator
 inside another that is one bit wide: a one-bit name, \code{\~{}} of a
@@ -262,6 +264,8 @@ one-bit name or literal, a comparison, or a bitwise operator again;
 \code{bitwise\_cond}, a choice as an operand of a bitwise operator,
 itself inside another or not, on a name or a comparison, between one-bit
 names or choices of the same kind;
+\code{bitwise\_bit}, a bit of a name at a number below its width as such
+an operand, or as one of the two alone;
 \code{bitwise\_bits}, a one-bit literal as an operand of a nested
 bitwise operator (wide literals stay refused under the one-bit rule);
 \code{compare\_bits}, a \code{Bits} literal on the right of a
