@@ -1,7 +1,7 @@
 # The Lean gate's verdict on every unit of the single-process examples
 # (no join, no foreign module), measured with the gate of issue 2112
 # (PhantomData fields, else_if and cond_not, children joined to the
-# parent's ports or by its channels, cond_operator, cond_bit,
+# parent's ports or by its channels, a tie, cond_operator, cond_bit,
 # bitwise_bit, arith_nested and arith_not) by lowering each and asking
 # the gate.
 # Columns: example, unit, group, and for an admitted unit its replay,

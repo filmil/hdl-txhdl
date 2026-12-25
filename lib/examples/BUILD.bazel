@@ -1847,13 +1847,19 @@ lean_check(
 )
 
 # The units admitted by a sum inside a sum and by `~` in one (issue
-# 2112): ex_tie's Acc, alone, and ex_arith's Arith. The planted copies:
-# Acc without the step; Arith's sum without the `~` of `b`, and without
-# the one added to it. No run keeps a carry of an inner sum: every value
+# 2112): ex_tie's Acc, alone, and the Stepped that holds it, and
+# ex_arith's Arith. The planted copies: Acc without the step; Stepped with
+# four tied to the step and not three, and with the child's sum without
+# the step, so that the parent's replay is seen to reach into the child;
+# Arith's sum without the `~` of `b`, and without the one added to it. No run keeps a carry of an inner sum: every value
 # is eight bits wide, and the gate refuses a sum that could keep one.
 _SUM_REPLAYS = {
     "tie_acc": ("--acc", {
         "step": "s/ + «step»)/ + 0#8)/",
+    }),
+    "tie_stepped": ("--stepped", {
+        "tie": "s/«step» := 0b00000011#8/«step» := 0b00000100#8/",
+        "child": "s/ + «step»)/ + 0#8)/",
     }),
     "arith": ("--arith", {
         "not": "s/((~~~«b») + 1#8)/(«b» + 1#8)/",
@@ -2577,7 +2583,8 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
-# ex_tie's Acc and ex_arith's unit replayed in Lean (issue 2112).
+# ex_tie's Acc and Stepped and ex_arith's unit replayed in Lean (issue
+# 2112).
 rust_binary(
     name = "ex_sum_lean",
     srcs = [

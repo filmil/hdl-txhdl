@@ -2,12 +2,14 @@
 //! The units admitted by `arith_nested`, a sum inside a sum, and by
 //! `arith_not`, `~` in one (issue 2112): `ex_tie`'s `Acc`, replayed
 //! alone, with its step and its enable driven by the bench and not tied;
-//! and `ex_arith`'s `Arith`, which negates. Each example is included
-//! unchanged as a module; pass `--acc` or `--arith`.
+//! `Stepped`, which holds an `Acc` and ties both, replayed with it; and
+//! `ex_arith`'s `Arith`, which negates. Each example is included unchanged
+//! as a module; pass `--acc`, `--stepped` or `--arith`.
 //!
 //! The runs assert that they have edges where a sum passes 255 and is
-//! cut, edges without `Acc`'s enable, where the total stays, and edges
-//! where `Arith`'s difference is below nought.
+//! cut, edges without `Acc`'s enable, where the total stays, edges where
+//! the tied step moves the total, and edges where `Arith`'s difference is
+//! below nought.
 #[path = "ex_arith.rs"]
 #[allow(dead_code)]
 mod arith_ex;
@@ -65,6 +67,41 @@ fn replay_acc() {
     assert!(cut, "an edge where the sum passes 255");
     assert!(held, "an edge without the enable");
     let net = tie_ex::Acc::lowered("stepped_acc");
+    print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
+}
+
+/// `Stepped` with the `Acc` in it: the total is compared by its path,
+/// `acc.total`, and the step of three and the enable are in the model of
+/// the parent alone.
+fn replay_stepped() {
+    let (x_out, x) = signal::<U<8>, DefaultClock>();
+    let (y_out, y) = signal::<U<8>, DefaultClock>();
+    let mut top = tie_ex::Stepped::default();
+    let total = top.acc.total;
+    let init = vec![("acc.total", total.get().raw())];
+    let mut sim = Running::new(top.run(x, y_out));
+    let mut cycles = Vec::new();
+    let (mut stepped, mut cut) = (false, false);
+    for v in [10u8, 0, 100, 139, 0, 200, 47, 5] {
+        x_out.set(U::from(v));
+        let was = total.get().raw();
+        sim.cycle();
+        let now = total.get().raw();
+        // The state compared after this edge has the step in it.
+        stepped |= now != (was + u128::from(v)) % 256;
+        cut |= now < was;
+        cycles.push(Cycle {
+            inputs: vec![("x", u128::from(v))],
+            reset: false,
+            state: vec![("acc.total", now)],
+            words: vec![],
+            outputs: vec![("y", y.get().raw())],
+        });
+    }
+    stop();
+    assert!(stepped, "an edge whose total the tied step moves");
+    assert!(cut, "an edge where the sum passes 255");
+    let net = tie_ex::Stepped::lowered("stepped");
     print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
 }
 
@@ -134,9 +171,11 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--acc") {
         replay_acc();
+    } else if args.iter().any(|a| a == "--stepped") {
+        replay_stepped();
     } else if args.iter().any(|a| a == "--arith") {
         replay_arith();
     } else {
-        panic!("expected --acc or --arith");
+        panic!("expected --acc, --stepped or --arith");
     }
 }
