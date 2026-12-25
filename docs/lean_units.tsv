@@ -32,7 +32,7 @@ ex_loop	merge	admitted	replayed between sources and a sink; output data changed 
 ex_map	decode	an expression form outside the table	& where a name is required, in the wire hit_l0
 ex_mem	scratch	admitted	replayed; four planted copies
 ex_mems	ways	a synchroniser or an array of registers	a synchroniser's registers or an array of registers
-ex_mesh	mesh	child units	children and a wire `nodes_0_tie0` of its own
+ex_mesh	mesh	admitted	replayed whole, its nodes' channels not compared; a node's column or a node's row changed in the call of its node
 ex_mesh	mesh_nodes_0	admitted	model elaborated, no replay of its own; its switches are replayed alone
 ex_mesh	mesh_nodes_0_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
 ex_mesh	mesh_nodes_0_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
@@ -76,7 +76,7 @@ ex_start	shell_ticker	admitted	replayed inside shell; a different start
 ex_stream_alu	stream_alu	an expression form outside the table	a literal of 4 bits where a name is required, in the wire claim
 ex_subfield	subfield	admitted	replayed; a field one bit off its place
 ex_tie	stepped_acc	an expression form outside the table	+ as an operand of arithmetic
-ex_tie	stepped	child units	children and a wire `acc_tie0` of its own
+ex_tie	stepped	child units	a child `acc` that the gate refuses: `+` as an operand of arithmetic
 ex_valif	choose	admitted	replayed; its exclusive or, or its and, read as an or
 ex_value_arrays	bright	an expression form outside the table	a slice where a name is required, in the wire more_l1
 ex_wide	acc	admitted	replayed; a sum differing only above bit 128

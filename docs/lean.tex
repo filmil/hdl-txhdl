@@ -165,9 +165,17 @@ A unit of children and nothing else is covered too (issue~2112), when
 each child is admitted on its own and the parent only joins them to its
 own ports: its model holds the children's models, each printed as it
 is printed alone, and its step calls each child's step with the inputs
-the Verilog joins to the child's ports. A tie, a wire between
-children, an unregistered channel, or a child beside logic of the
-parent's own, is refused by name.
+the Verilog joins to the child's ports.
+A tie, the constant that \code{tie(v)} joins to a child's input, is a wire
+of the parent's that holds the writer's own bits, and the step passes
+those bits as a literal where the input would have come from a port.
+The wire must be as wide as the input, hold nothing but 0s and 1s, be
+joined only to inputs and be taken as a tie by some child's input, and
+share its name with no port of the parent and with no other wire; a
+wire that does not meet them, and any other wire of the parent's, is
+refused by name.
+A wire between children, an unregistered channel, or a child beside
+logic of the parent's own, is refused by name too.
 
 A registered channel between two children of the parent is held too.
 Its model, a buffer of two, is printed once for its width, the parent's
@@ -194,12 +202,12 @@ lanes are held by their replay.
 
 There are 55 examples with one process and no foreign module. Of them,
 50 lower 77 units between them, four lower none, and one,
-\code{ex\_clock}, is not built as a program. The gate admits 56 of the
+\code{ex\_clock}, is not built as a program. The gate admits 57 of the
 77 units, listed in
-Table~\ref{tab:l-admitted}, and refuses 21, grouped by reason in
+Table~\ref{tab:l-admitted}, and refuses 20, grouped by reason in
 Table~\ref{tab:l-refused}. Both tables are rendered from
 \code{docs/lean\_units.tsv}, which records the gate's verdict on every
-one of those units. Eleven of the 56 are switches of \code{ex\_mesh}
+one of those units. Eleven of the 57 are switches of \code{ex\_mesh}
 that have the same model as its first, and a twelfth, the unit
 \code{blinky} of \code{ex\_blinky}, has that of \code{blinky\_sim}.
 Each of the twelve is checked to have it, and is replayed through it.
@@ -299,8 +307,23 @@ wrapper of \code{ex\_ports} has none: its two switches are replayed
 alone, and the joins of the node's ports to them are held only by Lean
 accepting the model, which catches an ill-typed join and no other: a
 swap of two channels of one type, made alike in all six nodes, is not
-caught, since the six are compared only with each other (issue~2141). The lattice itself,
-whose nodes are joined by channels, is refused. The gate
+caught, since the six are compared only with each other (issue~2141).
+The lattice itself, whose nodes are joined by channels and given their
+column and row by constants of its own, is admitted and replayed whole.
+A third program sends a request and a response from every node, so
+that each of the twelve exits offers, and compares the lattice's own
+ports and the register of each of the twelve switches, by path; the
+channels between the nodes are stated as they start, as for the lanes'
+ring.
+Two planted copies are each rejected for the replay's statement: one
+gives node 1 another column, a constant of two bits, and one gives node
+3 another row, a constant of one bit, each in the call of its node.
+They show that those two constants are read, and the other ten are read
+in the same way and are not planted.
+The replay does not plant a change of a join inside a node, and no
+traffic goes east or west on the response switches, since every response
+goes from node $k$ to node $k+3$ and so only north or south (issue~2141).
+The gate
 has a row for each of the two forms the switch needs: a zero extension
 on the left of a comparison (\code{compare\_zext}), for a route read
 from a part of the packet, and a choice under a bitwise operator
@@ -344,8 +367,8 @@ Most refusals now are of two kinds: expression forms still outside the
 gate's table, a literal in a comparison and a bitwise condition among
 them, which keep most of the units with channels out, and child units,
 of which those whose children are joined only to the parent's ports or
-by a registered channel are admitted, and the rest wait for the
-constant tie and the units under them. Widening the
+by a registered channel, or have an input tied to a constant, are
+admitted, and the rest wait for the units under them. Widening the
 gate for them is issue~2112. Units of several processes and units with a
 foreign module are outside the survey altogether.
 

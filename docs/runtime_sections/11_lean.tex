@@ -73,11 +73,11 @@ end in a prime.
 
 A unit of children and nothing else (issue 2112) is one more row,
 \code{children}, in the same function's neighbour, \code{wiring}.
-The unit has no register, wire or process of its own, no wire or
+The unit has no register or process of its own, no wire but a tie, no wire or
 unregistered channel between its children, no port group and one clock;
 each child is admitted on its own, each input of a child is joined, by the
-netlist writer's own \code{joins}, to an input of the parent or to what a
-channel shows, and each output of the parent is driven by one output of
+netlist writer's own \code{joins}, to an input of the parent, to what a
+channel shows or to a tie, and each output of the parent is driven by one output of
 one child, in the direction of the port. The
 model prints each child's model first, in its namespace, and then the
 parent's: its \code{State} holds each child's \code{State} under the
@@ -93,6 +93,13 @@ other.
 Each child is held by one field of the parent, the field it is named for
 or the array of children it is an index of, and a child that no field
 holds is refused by name.
+A tie (issue 498) is a wire of the parent's that holds the writer's own bits, joined to a child's input.
+The gate finds it by the wire's expression and by the join, never by its name.
+The call passes the bits as a Lean literal, so a tie adds no state, input or output to the model.
+The wire is refused unless its expression is bits of the input's width with no digit but 0 and 1, so \code{x} and \code{z} are refused by name, it is joined only to inputs, some child's input takes it as a tie, no port of the parent has its name, and no other wire has.
+A wire that a join names only as a channel's name is taken by no input, and is refused and not dropped.
+The parent has no logic that could read it, since a process of its own is refused.
+This row is \code{tie}.
 A port of a child and the port of the parent it is joined to are of one
 width, or the unit is refused. A replay of such a unit takes the parent's inputs and
 outputs, and each child's registers and memories by path, the
