@@ -8,7 +8,7 @@
 //! also writes the model it printed into Bazel's undeclared outputs, so a
 //! changed model can be read there.
 use super::super::{Checked, Expr, Lowered, Process, Stmt, Target};
-use super::{admitted, lean, lean_replay, Cycle};
+use super::{admitted, chan_lean, lean, lean_replay, Cycle};
 use crate::comp::trace::Kind;
 use std::panic::AssertUnwindSafe;
 
@@ -1325,6 +1325,16 @@ fn every_golden_unit_prints_its_model() {
         }
     }
     assert!(wrong.is_empty(), "these models are now other: {wrong:?}");
+}
+
+/// The model of the channel, for the two widths its proof is of, is the
+/// one checked in: `//tools/netlist_lean` holds these very files to the
+/// netlist's own channel module, so a model that changed must change the
+/// file and its proof with it.
+#[test]
+fn the_channel_model_is_the_one_the_proof_reads() {
+    assert_eq!(chan_lean(1), include_str!("../../../lean/chan1.lean"));
+    assert_eq!(chan_lean(2), include_str!("../../../lean/chan2.lean"));
 }
 
 /// The rows of the gate that have a golden: every row but none.
@@ -3773,7 +3783,7 @@ fn a_channel_between_children_is_stepped_after_them() {
     assert_eq!(m.matches("namespace «Chan8»").count(), 1);
     let out = at("let «c_link» := «Chan8».out s'.«link»");
     assert!(out < at("let «r_a» := «Ca».step"));
-    assert!(at("let «r_b» := «Cb».step") < at("«Chan8».next i'.«rst»"));
+    assert!(at("let «r_b» := «Cb».step") < at("«Chan8».next s'.«link»"));
 }
 
 #[test]
@@ -3782,7 +3792,9 @@ fn the_parents_reset_goes_down_to_the_channel_as_to_the_children() {
     u.ports.push(("rst".into(), Kind::In, 1, "clk"));
     let m = lean(&u);
     assert!(
-        m.contains("«Chan8».next (i'.«rst» != 0#1) s'.«link»"),
+        m.contains(
+            "«rx_ready» := «r_b».out.«inp_ready», «rst» := (i'.«rst» != 0#1) }"
+        ),
         "{m}"
     );
 }
@@ -3991,7 +4003,7 @@ refused!(
 fn a_model_of_a_channel_is_printed_once_for_each_width() {
     let m = lean(&g_two_channels(8, 8));
     assert_eq!(m.matches("namespace «Chan8»").count(), 1, "{m}");
-    assert!(m.contains("«Chan8».next i'.«rst» s'.«link2»"), "{m}");
+    assert!(m.contains("«Chan8».next s'.«link2»"), "{m}");
     let m = lean(&g_two_channels(8, 4));
     assert_eq!(m.matches("namespace «Chan8»").count(), 1, "{m}");
     assert_eq!(m.matches("namespace «Chan4»").count(), 1, "{m}");

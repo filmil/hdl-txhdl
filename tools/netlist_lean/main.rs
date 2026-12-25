@@ -335,7 +335,46 @@ fn parse(text: &str) -> Result<Module> {
                 });
             }
             "parameter" => {
-                let c = cell.as_mut().ok_or("a parameter outside a cell")?;
+                let Some(c) = cell.as_mut() else {
+                    // A parameter of the module itself, which `chparam` has
+                    // set (issue 2112): every width in the netlist is a
+                    // number already, so the line is read as exactly
+                    // `parameter \NAME VALUE`, its value as a number, and set
+                    // aside. It is a record, checked against nothing here.
+                    // The build checks the line against the width the target
+                    // names: absent or 1 at width 1, the Verilog's own
+                    // default, where the proof does not depend on `chparam`
+                    // at all, and `\W 2` at width 2, which Lean's check of
+                    // the widths holds as well.
+                    if module.is_none() {
+                        return Err("a parameter outside a module".into());
+                    }
+                    if toks.get(1).map(|s| s.as_str()) == Some("signed") {
+                        return Err(format!(
+                            "a signed module parameter: {line}"
+                        ));
+                    }
+                    let v = toks.get(2).ok_or("a parameter without a value")?;
+                    let name = toks[1].strip_prefix('\\').unwrap_or("");
+                    if name.is_empty()
+                        || !name.chars().all(|c| {
+                            c.is_ascii_alphanumeric() || "_$.".contains(c)
+                        })
+                    {
+                        return Err(format!(
+                            "a module parameter that is no name: {line}"
+                        ));
+                    }
+                    if toks.len() != 3 {
+                        return Err(format!(
+                            "a module parameter with more than a name and \
+                             a value: {line}"
+                        ));
+                    }
+                    param_value(v)
+                        .map_err(|e| format!("a module parameter: {e}"))?;
+                    continue;
+                };
                 let mut i = 1;
                 if toks.get(i).map(|s| s.as_str()) == Some("signed") {
                     return Err(format!(
@@ -417,6 +456,7 @@ fn is_ff(kind: &str) -> bool {
         kind,
         "$dff"
             | "$_DFF_P_"
+            | "$_DFFE_PP_"
             | "$_SDFF_PP0_"
             | "$_SDFF_PP1_"
             | "$_SDFF_PN0_"
@@ -939,7 +979,7 @@ impl<'a> Net<'a> {
             }
             other => {
                 return Err(format!(
-                    "the cell type {other} ({}), which the tool does not read; its table: $not $pos $neg $and $or $xor $xnor $add $sub $mul $shl $shr $eq $ne $lt $le $gt $ge $logic_not $logic_and $logic_or $reduce_and $reduce_or $reduce_bool $mux $dff $_BUF_ $_NOT_ $_AND_ $_NAND_ $_OR_ $_NOR_ $_XOR_ $_XNOR_ $_ANDNOT_ $_ORNOT_ $_MUX_ $_NMUX_ $_DFF_P_ $_SDFF_PP0_ $_SDFF_PP1_ $_SDFF_PN0_ $_SDFF_PN1_",
+                    "the cell type {other} ({}), which the tool does not read; its table: $not $pos $neg $and $or $xor $xnor $add $sub $mul $shl $shr $eq $ne $lt $le $gt $ge $logic_not $logic_and $logic_or $reduce_and $reduce_or $reduce_bool $mux $dff $_BUF_ $_NOT_ $_AND_ $_NAND_ $_OR_ $_NOR_ $_XOR_ $_XNOR_ $_ANDNOT_ $_ORNOT_ $_MUX_ $_NMUX_ $_DFF_P_ $_DFFE_PP_ $_SDFF_PP0_ $_SDFF_PP1_ $_SDFF_PN0_ $_SDFF_PN1_",
                     c.name
                 ));
             }
@@ -958,6 +998,19 @@ impl<'a> Net<'a> {
         let d_expr = self.sig(d)?;
         match c.kind.as_str() {
             "$dff" | "$_DFF_P_" => Ok(d_expr),
+            // A register with an enable (issue 2112): it takes D where the
+            // enable is set, and keeps what it holds otherwise. Of the
+            // registers with an enable only this one, the positive clock
+            // and the positive enable, is read; a synchronous reset is read
+            // on its own, in the four `$_SDFF_` cells without an enable;
+            // every other register cell, the other enable polarities, an
+            // enable with a reset, an asynchronous reset, is refused by
+            // name as state the tool does not read.
+            "$_DFFE_PP_" => {
+                let e = self.bit1(self.port(c, "E")?)?;
+                let q = self.sig(self.port(c, "Q")?)?;
+                Ok(format!("(if ({e} != 0#1) then {d_expr} else {q})"))
+            }
             "$_SDFF_PP0_" | "$_SDFF_PP1_" | "$_SDFF_PN0_" | "$_SDFF_PN1_" => {
                 let r = self.bit1(self.port(c, "R")?)?;
                 let active = if c.kind.contains("_PP") {
@@ -1101,6 +1154,10 @@ impl<'a> Net<'a> {
             self.reads_nodes(self.port(c, "D")?, &mut roots)?;
             if c.kind.starts_with("$_SDFF_") {
                 self.reads_nodes(self.port(c, "R")?, &mut roots)?;
+            }
+            if c.kind == "$_DFFE_PP_" {
+                self.reads_nodes(self.port(c, "E")?, &mut roots)?;
+                self.reads_nodes(self.port(c, "Q")?, &mut roots)?;
             }
         }
         let mut stack: Vec<(Node, bool)> =

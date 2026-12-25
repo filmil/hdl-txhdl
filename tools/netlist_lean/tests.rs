@@ -709,7 +709,11 @@ fn a_gate_level_state_cell_is_refused_as_holding_state() {
     // for a port it lacks.
     for kind in [
         "$_DFF_N_",
-        "$_DFFE_PP_",
+        "$_DFFE_PN_",
+        "$_DFFE_NP_",
+        "$_DFFE_NN_",
+        "$_SDFFE_PP0P_",
+        "$_DFFSRE_PPPP_",
         "$_ADFF_PP0_",
         "$_DFFSR_PPP_",
         "$_DLATCH_P_",
@@ -952,4 +956,142 @@ fn a_right_shift_of_a_wide_a_brings_its_high_bits_down() {
     let out = lean(&binary("$shr", 2)).unwrap();
     let want = ":= (((w0.setWidth 4) >>> w1).setWidth 2)  -- $y";
     assert!(out.contains(want), "{out}");
+}
+
+/// A module the writer's Verilog gives a parameter, set by `chparam`, has
+/// it in the netlist as a line of the module, and the netlist is read as
+/// without it: its widths are numbers (issue 2112).
+#[test]
+fn a_parameter_of_the_module_is_read_and_set_aside() {
+    let net = DIGIT
+        .replace("module \\digit\n", "module \\digit\n  parameter \\W 2\n");
+    assert!(net.contains("parameter \\W 2"));
+    let with = translate(&net, "Digit", &["rst".to_string()]).unwrap();
+    let without = translate(DIGIT, "Digit", &["rst".to_string()]).unwrap();
+    assert_eq!(with, without);
+}
+
+#[test]
+fn a_parameter_of_the_module_with_an_undefined_bit_is_refused() {
+    let net = DIGIT
+        .replace("module \\digit\n", "module \\digit\n  parameter \\W 2'1x\n");
+    let e = translate(&net, "Digit", &["rst".to_string()]).unwrap_err();
+    assert!(
+        e.contains("a module parameter") && e.contains("undefined bit"),
+        "{e}"
+    );
+}
+
+#[test]
+fn a_signed_parameter_of_the_module_is_refused() {
+    let net = DIGIT.replace(
+        "module \\digit\n",
+        "module \\digit\n  parameter signed \\W 2\n",
+    );
+    let e = translate(&net, "Digit", &["rst".to_string()]).unwrap_err();
+    assert!(e.contains("a signed module parameter"), "{e}");
+}
+
+/// A register with an enable takes D where the enable is set and holds
+/// what it has otherwise, one bit and a wire of two bits driven bit by
+/// bit (issue 2112).
+#[test]
+fn a_gate_register_with_an_enable_holds_its_value_unless_it_is_set() {
+    let net = "module \\m\n\
+         \x20 wire width 2 input 1 \\a\n\
+         \x20 wire input 2 \\en\n\
+         \x20 wire input 3 \\clk\n\
+         \x20 wire width 2 output 4 \\y\n\
+         \x20 wire width 2 \\q\n\
+         \x20 cell $_DFFE_PP_ $r0\n\
+         \x20   connect \\C \\clk\n\
+         \x20   connect \\D \\a [0]\n\
+         \x20   connect \\E \\en\n\
+         \x20   connect \\Q \\q [0]\n\
+         \x20 end\n\
+         \x20 cell $_DFFE_PP_ $r1\n\
+         \x20   connect \\C \\clk\n\
+         \x20   connect \\D \\a [1]\n\
+         \x20   connect \\E \\en\n\
+         \x20   connect \\Q \\q [1]\n\
+         \x20 end\n\
+         \x20 connect \\y \\q\n\
+         end\n";
+    let out = translate(net, "M", &[]).unwrap();
+    // The enable is `en`, the second wire, and each bit keeps its own.
+    for bit in 0..2 {
+        let want = format!(
+            "(if (w1 != 0#1) then (w0.extractLsb' {bit} 1) else \
+             (w4.extractLsb' {bit} 1))"
+        );
+        assert!(out.contains(&want), "{want}:\n{out}");
+    }
+}
+
+/// A register of one bit with an enable, a whole wire of its own: it takes
+/// D where the enable is set and holds what it has.
+#[test]
+fn a_one_bit_register_with_an_enable_is_a_wire_of_its_own() {
+    let net = "module \\m\n\
+         \x20 wire input 1 \\a\n\
+         \x20 wire input 2 \\en\n\
+         \x20 wire input 3 \\clk\n\
+         \x20 wire output 4 \\y\n\
+         \x20 wire \\q\n\
+         \x20 cell $_DFFE_PP_ $r\n\
+         \x20   connect \\C \\clk\n\
+         \x20   connect \\D \\a\n\
+         \x20   connect \\E \\en\n\
+         \x20   connect \\Q \\q\n\
+         \x20 end\n\
+         \x20 connect \\y \\q\n\
+         end\n";
+    let out = translate(net, "M", &[]).unwrap();
+    assert!(out.contains("(if (w1 != 0#1) then w0 else w4)"), "{out}");
+}
+
+/// A register with an enable that nothing else reads: its own value is
+/// read for the hold, so its wire is bound all the same.
+#[test]
+fn a_register_with_an_enable_that_nothing_reads_is_still_bound() {
+    let net = "module \\m\n\
+         \x20 wire input 1 \\a\n\
+         \x20 wire input 2 \\en\n\
+         \x20 wire input 3 \\clk\n\
+         \x20 wire output 4 \\y\n\
+         \x20 wire \\q\n\
+         \x20 cell $_DFFE_PP_ $r\n\
+         \x20   connect \\C \\clk\n\
+         \x20   connect \\D \\a\n\
+         \x20   connect \\E \\en\n\
+         \x20   connect \\Q \\q\n\
+         \x20 end\n\
+         \x20 connect \\y \\a\n\
+         end\n";
+    let out = translate(net, "M", &[]).unwrap();
+    assert!(out.contains("let w4 : BitVec 1 := s."), "{out}");
+    assert!(out.contains("(if (w1 != 0#1) then w0 else w4)"), "{out}");
+}
+
+/// A line of the module's parameter is exactly `parameter \NAME VALUE`.
+#[test]
+fn a_parameter_line_of_another_form_is_refused() {
+    let with = |line: &str| {
+        DIGIT
+            .replace("module \\digit\n", &format!("module \\digit\n  {line}\n"))
+    };
+    for (line, why) in [
+        ("parameter \\W", "a parameter without a value"),
+        ("parameter \\W 2 3", "more than a name and a value"),
+        ("parameter W 2", "is no name"),
+        ("parameter \\ 2", "is no name"),
+    ] {
+        let e =
+            translate(&with(line), "Digit", &["rst".to_string()]).unwrap_err();
+        assert!(e.contains(why), "{line}: {e}");
+    }
+    let before =
+        DIGIT.replace("module \\digit\n", "parameter \\W 2\nmodule \\digit\n");
+    let e = translate(&before, "Digit", &["rst".to_string()]).unwrap_err();
+    assert!(e.contains("a parameter outside a module"), "{e}");
 }
