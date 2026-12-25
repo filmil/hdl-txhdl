@@ -20,6 +20,10 @@ pub struct Cut {
     pub inv: Reg<U<8>>,
     pub amt: Reg<U<8>>,
     pub low: Reg<U<8>>,
+    pub wide: Reg<U<8>>,
+    pub both: Reg<U<8>>,
+    pub pick: Reg<U<8>>,
+    pub cut: Reg<U<2>>,
 }
 
 #[lower]
@@ -42,6 +46,10 @@ impl Unit for Cut {
                 inv: mux((!x).raw() < d.raw(), d, d + 1),
                 amt: d << ((x + y).raw() as usize),
                 low: mux(k == d.raw(), d, d + 1),
+                wide: x.raw(),
+                both: y.raw() | d.raw(),
+                pick: if x == y { x.raw() } else { d.raw() },
+                cut: d.raw(),
             });
             q.set(self.sum.get());
         }
@@ -49,28 +57,34 @@ impl Unit for Cut {
 }
 
 /// The registers after an edge with `a`, `b` and `c` at the inputs.
-fn after(a: u8, b: u8, c: u8) -> [u128; 5] {
+fn after(a: u8, b: u8, c: u8) -> [u128; 9] {
     let (a_out, a_in) = signal::<U<4>, DefaultClock>();
     let (b_out, b_in) = signal::<U<4>, DefaultClock>();
     let (c_out, c_in) = signal::<U<8>, DefaultClock>();
     let (q_out, _q) = signal::<U<8>, DefaultClock>();
     let mut unit = Cut::default();
-    let regs = [unit.sum, unit.eq, unit.inv, unit.amt, unit.low];
+    let regs = [
+        unit.sum, unit.eq, unit.inv, unit.amt, unit.low, unit.wide, unit.both,
+        unit.pick,
+    ];
+    let cut = unit.cut;
     let mut sim = Running::new(unit.run((a_in, b_in, c_in), q_out));
     a_out.set(U::from(a));
     b_out.set(U::from(b));
     c_out.set(U::from(c));
     sim.cycle();
     stop();
-    regs.map(|r| r.get().raw())
+    let r = regs.map(|r| r.get().raw());
+    let cut = cut.get().raw();
+    [r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], cut]
 }
 
 #[test]
 fn the_rust_run_cuts_at_raw() {
     // 15 + 15 is 14 and equals 14; `!15` is 0 and is less.
-    assert_eq!(after(15, 15, 14), [14, 14, 14, 0, 15]);
+    assert_eq!(after(15, 15, 14), [14, 14, 14, 0, 15, 15, 15, 15, 2]);
     // 9 + 8 is 1: the amount is one, not seventeen.
-    assert_eq!(after(9, 8, 9), [1, 10, 9, 18, 9]);
+    assert_eq!(after(9, 8, 9), [1, 10, 9, 18, 9, 9, 9, 9, 1]);
 }
 
 #[test]
@@ -83,6 +97,11 @@ fn the_verilog_has_a_wire_for_each_cut() {
         "(sl1 < c)",
         "amt <= (c << (a + b));",
         "(a == c)",
+        "sum <= {{4{1'b0}}, sl0};",
+        "wide <= {{4{1'b0}}, a};",
+        "both <= ({{4{1'b0}}, b} | c);",
+        "pick <= ((a == b) ? {{4{1'b0}}, a} : c);",
+        "cut <= c[1:0];",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
@@ -99,6 +118,11 @@ fn the_vhdl_has_a_signal_for_each_cut() {
         "(sl0 = c)",
         "(sl1 < c)",
         "amt <= shift_left(c, to_integer((a + b)));",
+        "sum <= resize(sl0, 8);",
+        "wide <= resize(a, 8);",
+        "both <= (resize(b, 8) or c);",
+        "pick <= resize(a, 8) when (a = b) else c;",
+        "cut <= c(1 downto 0);",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
