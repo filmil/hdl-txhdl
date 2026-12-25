@@ -2,9 +2,10 @@
 -- The netlist of the channel between two units, as Yosys reads it from
 -- the Verilog the writer prints, and the model of the channel agree on
 -- every state and input, with the data 2 bits wide (issue 2112).
--- This file is the last of three that Lean elaborates as one: the model
--- (lib/lean/chan2.lean), the netlist's function of one edge
--- (tools/netlist_lean's output) and this theorem.
+-- This file holds the statement of one edge. Lean elaborates it as one
+-- file with the model (lib/lean/chan2.lean), the netlist's function of
+-- one edge (tools/netlist_lean's output) and, at word level, the
+-- statement about the start (chan2_init.lean) that follows it.
 namespace «Chan2»
 
 /-- The state and the input the statement is about, as the structures. -/

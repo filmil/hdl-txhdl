@@ -267,11 +267,21 @@ genrule(
 
 _CHAN_WIDTHS = [1, 2]
 
+# The netlist keeps the module's parameter at the value `chparam` set, and
+# drops the line where it is the Verilog's own default, 1: so at width 1 the
+# line is absent or 1, and at any other width it is there and is the width
+# the target names. A `chparam` that had set nothing fails this check, and
+# not only Lean's.
+_CHAN_WIDTH_CHECK = {
+    1: "! grep '^  parameter .W ' $@ | grep -qv '^  parameter .W 1$$'",
+    2: "grep -q '^  parameter .W 2$$' $@",
+}
+
 [genrule(
     name = "chan%d_rtlil" % w,
     srcs = [":lanes.v"],
     outs = ["chan%d.il" % w],
-    cmd = "$(location :rtlil.sh) --param W=%d $(location :lanes.v) lanes_txhdl_chan $@" % w,
+    cmd = "$(location :rtlil.sh) --param W=%d $(location :lanes.v) lanes_txhdl_chan $@ && " % w + _CHAN_WIDTH_CHECK[w],
     tools = [
         ":rtlil.sh",
         "//third_party/yosys:tree",
@@ -308,8 +318,9 @@ _CHAN_WIDTHS = [1, 2]
 # the sender offers it again and it is stored twice (#1871); the second
 # loses what is offered to the second place; the third tells the sender
 # the room of the head and not of the tail; the fourth shows the receiver
-# a valid one place late; the fifth starts the channel with a valid head.
-# The sixth swaps the bits of the data the receiver sees, which only a
+# a valid one place late; the fifth starts the channel with a valid head,
+# and the sixth leaves the head's valid alone on a reset.
+# The seventh swaps the bits of the data the receiver sees, which only a
 # data of two bits or more shows.
 _CHAN_EDGE = "Net.edge (st h t hv tv) (inp d v r rs) ="
 _CHAN_PLANTED = [
@@ -318,6 +329,7 @@ _CHAN_PLANTED = [
     ("ready", "s/assign tx_ready = ~tail_v;/assign tx_ready = ~head_v;/", _CHAN_EDGE),
     ("late", "s/assign rx_valid = head_v;/assign rx_valid = tail_v;/", _CHAN_EDGE),
     ("init1", "s/reg head_v = 0;/reg head_v = 1;/", "Net.init = init"),
+    ("reset", "s/head_v <= 1'b0;/head_v <= head_v;/", _CHAN_EDGE),
 ]
 
 [genrule(
@@ -426,14 +438,14 @@ lean_check(
 # and the one-bit registers, among them the register with an enable,
 # `$_DFFE_PP_`, and Lean decides that the synthesized netlist still agrees
 # with the model for every state, offer, take and reset. As for the digit,
-# the gate-level netlist has no statement about the start. The planted copy
-# is a gate of the enables' logic flipped in the synthesized netlist, the
-# first `$_ANDNOT_` read as `$_AND_`.
+# the gate-level netlist has no statement about the start. The planted copies
+# are two faults in the synthesized netlist: the first `$_ANDNOT_` Yosys
+# emits read as `$_AND_`, and the enable of the first `$_DFFE_PP_` tied to 1.
 [genrule(
     name = "chan%d_gates_rtlil" % w,
     srcs = [":lanes.v"],
     outs = ["chan%d_gates.il" % w],
-    cmd = "$(location :rtlil.sh) --gates --param W=%d $(location :lanes.v) lanes_txhdl_chan $@" % w,
+    cmd = "$(location :rtlil.sh) --gates --param W=%d $(location :lanes.v) lanes_txhdl_chan $@ && " % w + _CHAN_WIDTH_CHECK[w],
     tools = [
         ":rtlil.sh",
         "//third_party/yosys:tree",
@@ -447,14 +459,15 @@ lean_check(
     cmd = "sed '0,/cell \\$$_ANDNOT_ /s//cell \\$$_AND_ /' $< > $@ && ! cmp -s $< $@",
 ) for w in _CHAN_WIDTHS]
 
-# The second plant ties the enable of the first `$_DFFE_PP_` to 1, which
-# Lean must find false only if the tool's model of the cell reads the
-# enable, as a plain register would not.
+# The second plant ties the enable of the first `$_DFFE_PP_` cell to 1,
+# the `connect \E` inside that cell and no other, which Lean must find
+# false only if the tool's model of the cell reads the enable, as a plain
+# register would not.
 [genrule(
     name = "chan%d_gates_enable_il" % w,
     srcs = [":chan%d_gates.il" % w],
     outs = ["chan%d_gates_enable.il" % w],
-    cmd = "sed '0,/^    connect \\\\E .*$$/s//    connect \\\\E 1\\x271/' $< > $@ && ! cmp -s $< $@",
+    cmd = "awk '/^  cell \\$$_DFFE_PP_ /{c=1} c && !d && /^    connect \\\\E /{print \"    connect \\\\E 1\\0471\"; d=1; next} /^  end/{c=0} {print}' $< > $@ && ! cmp -s $< $@",
 ) for w in _CHAN_WIDTHS]
 
 [genrule(
