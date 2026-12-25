@@ -2123,12 +2123,13 @@ impl<'a> Gate<'a> {
     }
 
     /// An operand of a bitwise operator inside another, `bitwise_nested`:
-    /// one bit wide, as the flags of a handshake are, so that Verilog's
-    /// widening of an operand to its context, and `!` against `~`, cannot
-    /// differ from the model's. It is a one-bit name, `~` of a one-bit
+    /// one bit wide, as the flags of a handshake are. Where the operator
+    /// is sized wider, the model widens each operand before it applies
+    /// `~` to it, as Verilog does. It is a one-bit name, `~` of a one-bit
     /// name or literal, a comparison, a choice between one-bit names, a bit
-    /// of a name at a number, or a bitwise operator again of such operands,
-    /// two numbers alone excepted, as at the top.
+    /// of a name that is no memory, at a number below its width, or a
+    /// bitwise operator again of such operands, two numbers alone excepted,
+    /// as at the top.
     fn bit_operand(&mut self, x: &Expr) -> Result<(), String> {
         let l = self.l;
         let one = |x: &Expr| l.ewidth(x) == 1;

@@ -3069,6 +3069,36 @@ refused!(
     "a bit as a choice's branch",
     with_mem(chosen(4, n("count"), read("m", num(1))), 4, 4)
 );
+/// `~` in a whole value wider than its operands: Verilog widens the name
+/// before it inverts it, which sets the bits above, and so must the model.
+#[test]
+fn a_not_in_a_wide_bitwise_operator_is_of_the_widened_name() {
+    let not_f = Expr::Not(Box::new(n("f")));
+    let u = unit(
+        "u",
+        &[("r", 1)],
+        &[("f", 1), ("v", 8)],
+        &[("q", 4)],
+        Vec::new(),
+        vec![
+            drive("r", n("f")),
+            drive(
+                "q",
+                bin(
+                    "|",
+                    not_f,
+                    Expr::Index(Box::new(n("v")), Box::new(num(7))),
+                ),
+            ),
+        ],
+    );
+    let (.., rows) = admitted(&u).expect("`~` of a one-bit name");
+    assert!(rows.contains(&"bitwise_bit"), "through {rows:?}");
+    let text = lean(&u);
+    let want = "«q» := ((~~~(«f».setWidth 4)) ||| \
+                ((BitVec.ofBool («v».getLsbD 7)).setWidth 4))";
+    assert!(text.contains(want), "{text}");
+}
 refused!(
     a_bitwise_operand_that_is_a_bit_at_a_name,
     "a bit as an operand of a nested bitwise operator",
@@ -3079,11 +3109,13 @@ refused!(
     "a bit as an operand of a nested bitwise operator",
     drives_count(bin("^", count_at(num(0)), count_at(num(4))))
 );
+// Word 0, so that only the check for a memory refuses it: the words are
+// one bit wide, and a number past that is refused by the width.
 refused!(
     a_bitwise_operand_that_is_a_memorys_word,
     "a bit as an operand of a nested bitwise operator",
     with_mem(
-        drives_count(bin("^", count_at(num(0)), read("m", num(1)))),
+        drives_count(bin("^", count_at(num(0)), read("m", num(0)))),
         1,
         4
     )
