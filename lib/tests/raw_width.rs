@@ -24,6 +24,7 @@ pub struct Cut {
     pub both: Reg<U<8>>,
     pub pick: Reg<U<8>>,
     pub cut: Reg<U<2>>,
+    pub half: Reg<U<8>>,
 }
 
 #[lower]
@@ -50,6 +51,7 @@ impl Unit for Cut {
                 both: y.raw() | d.raw(),
                 pick: if x == y { x.raw() } else { d.raw() },
                 cut: d.raw(),
+                half: ((x + y) >> 1usize).raw(),
             });
             q.set(self.sum.get());
         }
@@ -57,7 +59,7 @@ impl Unit for Cut {
 }
 
 /// The registers after an edge with `a`, `b` and `c` at the inputs.
-fn after(a: u8, b: u8, c: u8) -> [u128; 9] {
+fn after(a: u8, b: u8, c: u8) -> [u128; 10] {
     let (a_out, a_in) = signal::<U<4>, DefaultClock>();
     let (b_out, b_in) = signal::<U<4>, DefaultClock>();
     let (c_out, c_in) = signal::<U<8>, DefaultClock>();
@@ -65,7 +67,7 @@ fn after(a: u8, b: u8, c: u8) -> [u128; 9] {
     let mut unit = Cut::default();
     let regs = [
         unit.sum, unit.eq, unit.inv, unit.amt, unit.low, unit.wide, unit.both,
-        unit.pick,
+        unit.pick, unit.half,
     ];
     let cut = unit.cut;
     let mut sim = Running::new(unit.run((a_in, b_in, c_in), q_out));
@@ -76,15 +78,16 @@ fn after(a: u8, b: u8, c: u8) -> [u128; 9] {
     stop();
     let r = regs.map(|r| r.get().raw());
     let cut = cut.get().raw();
-    [r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], cut]
+    [r[0], r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], cut]
 }
 
 #[test]
 fn the_rust_run_cuts_at_raw() {
-    // 15 + 15 is 14 and equals 14; `!15` is 0 and is less.
-    assert_eq!(after(15, 15, 14), [14, 14, 14, 0, 15, 15, 15, 15, 2]);
+    // 15 + 15 is 14 and equals 14; `!15` is 0 and is less. Half of 14 is
+    // 7, and not the 15 that the carry shifted down would make it.
+    assert_eq!(after(15, 15, 14), [14, 14, 14, 0, 15, 15, 15, 15, 7, 2]);
     // 9 + 8 is 1: the amount is one, not seventeen.
-    assert_eq!(after(9, 8, 9), [1, 10, 9, 18, 9, 9, 9, 9, 1]);
+    assert_eq!(after(9, 8, 9), [1, 10, 9, 18, 9, 9, 9, 9, 0, 1]);
 }
 
 #[test]
@@ -102,10 +105,12 @@ fn the_verilog_has_a_wire_for_each_cut() {
         "both <= ({{4{1'b0}}, b} | c);",
         "pick <= ((a == b) ? {{4{1'b0}}, a} : c);",
         "cut <= c[1:0];",
+        "wire [3:0] sl2 = ((a + b) >> 4'h1);",
+        "half <= {{4{1'b0}}, sl2};",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
-    assert!(!v.contains("sl2"), "a wire too many in\n{v}");
+    assert!(!v.contains("sl3"), "a wire too many in\n{v}");
 }
 
 #[test]
@@ -123,6 +128,8 @@ fn the_vhdl_has_a_signal_for_each_cut() {
         "both <= (resize(b, 8) or c);",
         "pick <= resize(a, 8) when (a = b) else c;",
         "cut <= c(1 downto 0);",
+        "sl2 <= shift_right((a + b), 1);",
+        "half <= resize(sl2, 8);",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }

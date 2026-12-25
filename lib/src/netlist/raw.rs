@@ -8,7 +8,10 @@
 //!
 //! Most are dropped. A mark stays where the value could have more bits
 //! in a wider context than it has by itself, and `Lowered::hoisted`
-//! makes a wire of it, whose declared width is the cut.
+//! makes a wire of it, whose declared width is the cut. So no mark
+//! reaches an emitter; the Lean gate, which reads the statements before
+//! they are hoisted, refuses a unit with any wire of that kind, and by
+//! name a mark it meets.
 //!
 //! An integer also takes the width of where it goes, `U::from(u128)` in
 //! Rust. VHDL does not resize a value to its target, so an integer driven
@@ -56,7 +59,9 @@ impl Lowered {
             raw: Vec::new(),
         };
         for (n, e) in &mut wires {
-            // A named wire has its value's own width: it is the cut.
+            // A named wire is declared at its value's own width, so it is
+            // the cut. The lowering refuses a type on a `let`, so none is
+            // wider than its value.
             if s.settle(e, true) == Held::Raw {
                 s.raw.push(n.clone());
             }
@@ -224,6 +229,7 @@ impl Settler<'_> {
             Expr::Bin("+" | "-" | "*" | "<<", ..) => true,
             Expr::Bin("&" | "|" | "^" | "/" | "%", a, b)
             | Expr::Cond(_, a, b) => self.grows(a) || self.grows(b),
+            // In a wider context the carry above comes down with it.
             Expr::Bin(">>", a, _) => self.grows(a),
             // A truth value, or `>>>`, which is written inside
             // `$unsigned` and so sized by itself.
