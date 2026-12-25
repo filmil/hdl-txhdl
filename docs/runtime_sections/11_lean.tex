@@ -73,11 +73,12 @@ end in a prime.
 
 A unit of children and nothing else (issue 2112) is one more row,
 \code{children}, in the same function's neighbour, \code{wiring}.
-The unit has no register, wire or process of its own, no net or channel
-between its children, no port group and one clock; each child is admitted
-on its own, each input of a child is joined, by the netlist writer's own
-\code{joins}, to an input of the parent, and each output of the parent is
-driven by one output of one child, in the direction of the port. The
+The unit has no register, wire or process of its own, no wire or
+unregistered channel between its children, no port group and one clock;
+each child is admitted on its own, each input of a child is joined, by the
+netlist writer's own \code{joins}, to an input of the parent or to what a
+channel shows, and each output of the parent is driven by one output of
+one child, in the direction of the port. The
 model prints each child's model first, in its namespace, and then the
 parent's: its \code{State} holds each child's \code{State} under the
 instance's name, its \code{init} each child's \code{init}, and its
@@ -89,6 +90,9 @@ the parent's \code{Bool} where the parent does not declare it either,
 and the test of its one-bit input where it does.
 A child that declares \code{rst} is joined to the parent's input like any
 other.
+Each child is held by one field of the parent, the field it is named for
+or the array of children it is an index of, and a child that no field
+holds is refused by name.
 A port of a child and the port of the parent it is joined to are of one
 width, or the unit is refused. A replay of such a unit takes the parent's inputs and
 outputs, and each child's registers and memories by path, the
@@ -103,6 +107,10 @@ receiver takes, the take first.
 The parent's \code{State} holds each channel's, its \code{step} gives
 each child what the channels show, steps the children, and steps each
 channel on what they drove.
+Channels are held in one unit of a tree at most, since the model of a
+channel is printed by the unit that has it, and a second unit would
+print it again; and no unit or port of the tree is named so that it
+shares a namespace or a name with a channel's model or its strands.
 A replay of such a unit lists each channel's state as it starts and
 leaves it out of the comparison, since no run shows it.
 
