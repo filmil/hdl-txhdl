@@ -11,8 +11,8 @@ Verilog and \code{signed} in VHDL. \code{op} selects with \code{case!}
 over an enum, the result is the register \code{r} so the \code{case!}
 can drive it, and the output wire \code{y} shows it. A compare yields
 a truth value; \code{Bit::from} makes it a bit and \code{zext} the
-datapath's width, and the lowering drops both calls, since the
-target's width is the extension.
+datapath's width, which is written, \code{zext::<32>}: the lowering sees
+no types, so it cannot infer one, and refuses the call without it.
 The testbench drives ten operations from a table, one per cycle, and
 the lowering is simulated against that trace,
 Section~\ref{sec:x-checked}. Concatenation and sign extension are on
