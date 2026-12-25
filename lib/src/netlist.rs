@@ -2972,6 +2972,15 @@ impl Lowered {
             Expr::Num(_) => 0,
             Expr::Bits(w, _) => *w,
             Expr::Bin(..) if e.is_bool() => 1,
+            // A shift is as wide as what it shifts, however wide its
+            // amount is (issue 2152). A bare number that is shifted falls
+            // to the arm below: it has no width of its own, and both
+            // emitters write it at its amount's.
+            Expr::Bin("<<" | ">>" | ">>>", a, _)
+                if !matches!(**a, Expr::Num(_)) =>
+            {
+                self.ewidth(a)
+            }
             Expr::Bin(_, a, b) | Expr::Cond(_, a, b) => {
                 self.ewidth(a).max(self.ewidth(b))
             }
@@ -5828,6 +5837,24 @@ mod tests {
         let shl = |k| Expr::bin("<<", one(), Expr::Num(k));
         assert_eq!(hval(&shl(0), 1, &net), "'1'");
         assert_eq!(hval(&shl(1), 1, &net), "'0'");
+    }
+
+    /// A shift has the width of what it shifts (issue 2152). A bare
+    /// number has its amount's, at which both emitters write it, and a
+    /// choice of two numbers has none, as it has without the shift.
+    #[test]
+    fn a_shift_has_the_width_of_its_value() {
+        let net = three_regs();
+        let w = net.ewidth(&Expr::name("count"));
+        assert!(w > 1);
+        for op in ["<<", ">>", ">>>"] {
+            let by = |a| Expr::bin(op, a, Expr::name("count"));
+            assert_eq!(net.ewidth(&by(Expr::name("flag"))), 1, "{op}");
+            assert_eq!(net.ewidth(&by(Expr::Num(1))), w, "{op}");
+            let two =
+                Expr::cond(Expr::name("flag"), Expr::Num(1), Expr::Num(2));
+            assert_eq!(net.ewidth(&by(two)), 0, "{op}");
+        }
     }
 
     /// A constant's Rust type decides how it lowers: a `bool` is a
