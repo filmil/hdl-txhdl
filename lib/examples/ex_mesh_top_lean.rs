@@ -14,7 +14,10 @@
 //! lattice by the exit of node 1. A node 1 whose column constant is
 //! another, which the BUILD file plants in the model, sends the packet
 //! west instead, so that it does not leave by that exit when the run saw
-//! it leave, and the replay is rejected.
+//! it leave, and the replay is rejected. A second planted copy gives node
+//! 3 the row 0, a tie of one bit, for the response of node 0 to node 3.
+//! Those two of the twelve constants are planted; the others are read in
+//! the same way and are not changed.
 //!
 //! What the replay compares are the mesh's own ports and the register of
 //! each of the twelve switches, by path. The channels between the nodes
@@ -38,8 +41,10 @@ type P = Pkt![X_BITS = 2, Y_BITS = 1, ADDR = 8, DATA = 8, STRB = 1, ID = 2];
 const N: usize = 6;
 const W: usize = 3;
 
-/// The edges replayed: the packet crosses the first switch, the link to
-/// the next node and its first switch, and waits at the exit.
+/// The edges replayed. Each exit is drained at once, so no packet waits
+/// there; a packet crosses one to four switches, since some requests go
+/// three hops, and each of the twelve must have left by the last edge,
+/// which `covered` checks.
 const EDGES: usize = 20;
 
 /// The value a probe holds now, as a number.
@@ -55,21 +60,36 @@ fn leak(s: String) -> &'static str {
 
 /// The path of each switch's register `turn` in the mesh's model, as the
 /// replay names it: the node's name, a dot, the switch's name, a dot and
-/// the register. In the order of the nodes, the request switch first.
+/// the register. A node is paired with its index by the `_k` of its name
+/// (`nodes_k`), as the ports are, and the paths are in the order of the
+/// nodes, the request switch first, whatever the order of the instances.
 fn turn_paths(net: &Lowered) -> Vec<&'static str> {
-    let mut paths = Vec::new();
+    assert_eq!(net.instances.len(), N, "the mesh's nodes");
+    let mut paths: Vec<Option<&'static str>> = vec![None; 2 * N];
     for node in &net.instances {
-        for kind in ["req", "rsp"] {
+        let k: usize = node
+            .name
+            .strip_prefix("nodes_")
+            .and_then(|k| k.parse().ok())
+            .unwrap_or_else(|| panic!("a node `{}`", node.name));
+        assert!(k < N, "a node `{}` beyond the mesh", node.name);
+        for (j, kind) in ["req", "rsp"].iter().enumerate() {
             let sw = node
                 .unit
                 .instances
                 .iter()
                 .find(|s| s.unit.name.ends_with(&format!("_{kind}")))
                 .expect("a node's switch");
-            paths.push(leak(format!("{}.{}.turn", node.name, sw.name)));
+            let slot = &mut paths[2 * k + j];
+            assert!(slot.is_none(), "node {k} twice");
+            *slot = Some(leak(format!("{}.{}.turn", node.name, sw.name)));
         }
     }
     paths
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| p.unwrap_or_else(|| panic!("no switch {i}")))
+        .collect()
 }
 
 /// A channel port of the mesh: its name, and whether the mesh receives
@@ -135,6 +155,7 @@ fn main() {
     let turns: Vec<_> = (0..N)
         .flat_map(|k| [mesh.nodes[k].req.turn, mesh.nodes[k].rsp.turn])
         .collect();
+    assert_eq!(paths.len(), turns.len(), "a path for each switch");
     let init: Vec<(&'static str, u128)> = paths
         .iter()
         .zip(&turns)
@@ -242,24 +263,46 @@ fn main() {
     print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
 }
 
-/// Holds the run to what the replay is for: every packet is offered,
-/// taken, and leaves by the exit of the node it is for, and by none else
-/// than those, one on each of the twelve.
+/// The value of a port of the model on one cycle, an input or an output.
+fn at(c: &Cycle, n: &str) -> u128 {
+    let mut all = c.inputs.iter().chain(&c.outputs);
+    all.find(|(m, _)| *m == n).expect("a port's value").1
+}
+
+/// The cycles on which a packet moves through `port`: its valid and its
+/// ready high together.
+fn moves<'a>(cycles: &'a [Cycle], port: &str) -> Vec<&'a Cycle> {
+    cycles
+        .iter()
+        .filter(|c| {
+            at(c, &format!("{port}_valid")) == 1
+                && at(c, &format!("{port}_ready")) == 1
+        })
+        .collect()
+}
+
+/// Holds the run to what the replay is for: each of the twelve inputs
+/// offers one packet and takes it, on one cycle, its valid and its ready
+/// high together; and exactly one packet leaves by each of the twelve
+/// exits, on one cycle with its valid and its ready, and it is for the
+/// node of that exit: the column and the row at the top of the packet are
+/// the node's.
 fn covered(cycles: &[Cycle]) {
-    let at = |c: &Cycle, n: &str| {
-        let mut all = c.inputs.iter().chain(&c.outputs);
-        all.find(|(m, _)| *m == n).expect("a port's value").1
-    };
-    let seen = |n: &str| cycles.iter().any(|c| at(c, n) == 1);
     for k in 0..N {
         for port in ["qx_in", "px_in"] {
-            assert!(seen(&format!("{port}_{k}_valid")), "{port}_{k} offered");
-            assert!(seen(&format!("{port}_{k}_ready")), "{port}_{k} taken");
+            let m = moves(cycles, &format!("{port}_{k}"));
+            assert_eq!(m.len(), 1, "{port}_{k} takes one packet");
         }
         for port in ["qx_out", "px_out"] {
-            assert!(
-                seen(&format!("{port}_{k}_valid")),
-                "no packet left by {port}_{k}"
+            let m = moves(cycles, &format!("{port}_{k}"));
+            assert_eq!(m.len(), 1, "{port}_{k}: one packet leaves");
+            // The packet's first fields, from its top bit: dx and dy.
+            let data = at(m[0], &format!("{port}_{k}_data"));
+            let (dx, dy) = ((data >> 58) & 3, (data >> 57) & 1);
+            assert_eq!(
+                (dx as usize, dy as usize),
+                (k % W, k / W),
+                "the packet that left {port}_{k} is for another node"
             );
         }
     }
