@@ -420,3 +420,69 @@ lean_check(
         ":chan2_planted_bits": "Tactic `decide` proved that the proposition && " + _CHAN_EDGE,
     },
 )
+
+# The same, after synthesis (issue 2112): Yosys runs `synth` and
+# `techmap` on the channel at each width, down to its internal gate cells
+# and the one-bit registers, among them the register with an enable,
+# `$_DFFE_PP_`, and Lean decides that the synthesized netlist still agrees
+# with the model for every state, offer, take and reset. As for the digit,
+# the gate-level netlist has no statement about the start. The planted copy
+# is a gate of the enables' logic flipped in the synthesized netlist, the
+# first `$_ANDNOT_` read as `$_AND_`.
+[genrule(
+    name = "chan%d_gates_rtlil" % w,
+    srcs = [":lanes.v"],
+    outs = ["chan%d_gates.il" % w],
+    cmd = "$(location :rtlil.sh) --gates --param W=%d $(location :lanes.v) lanes_txhdl_chan $@" % w,
+    tools = [
+        ":rtlil.sh",
+        "//third_party/yosys:tree",
+    ],
+) for w in _CHAN_WIDTHS]
+
+[genrule(
+    name = "chan%d_gates_planted_il" % w,
+    srcs = [":chan%d_gates.il" % w],
+    outs = ["chan%d_gates_planted.il" % w],
+    cmd = "sed '0,/cell \\$$_ANDNOT_ /s//cell \\$$_AND_ /' $< > $@ && ! cmp -s $< $@",
+) for w in _CHAN_WIDTHS]
+
+# The second plant ties the enable of the first `$_DFFE_PP_` to 1, which
+# Lean must find false only if the tool's model of the cell reads the
+# enable, as a plain register would not.
+[genrule(
+    name = "chan%d_gates_enable_il" % w,
+    srcs = [":chan%d_gates.il" % w],
+    outs = ["chan%d_gates_enable.il" % w],
+    cmd = "sed '0,/^    connect \\\\E .*$$/s//    connect \\\\E 1\\x271/' $< > $@ && ! cmp -s $< $@",
+) for w in _CHAN_WIDTHS]
+
+[genrule(
+    name = "chan%d_gates%s_net" % (w, copy),
+    srcs = [":chan%d_gates%s.il" % (w, copy)],
+    outs = ["chan%d_gates%s_net.lean" % (w, copy)],
+    cmd = "$(location :netlist_lean) Chan%d $< --bool-input rst > $@" % w,
+    tools = [":netlist_lean"],
+) for w in _CHAN_WIDTHS for copy in ["", "_planted", "_enable"]]
+
+[genrule(
+    name = "chan%d_gates%s_agrees" % (w, copy),
+    srcs = [
+        "//lib:lean/chan%d.lean" % w,
+        ":chan%d_gates%s_net.lean" % (w, copy),
+        ":chan%d_agrees.lean" % w,
+    ],
+    outs = ["chan%d_gates%s_net_agrees.lean" % (w, copy)],
+    cmd = "cat $(location //lib:lean/chan%d.lean) " % w +
+          "$(location :chan%d_gates%s_net.lean) " % (w, copy) +
+          "$(location :chan%d_agrees.lean) > $@" % w,
+) for w in _CHAN_WIDTHS for copy in ["", "_planted", "_enable"]]
+
+[lean_check(
+    name = "chan%d_gates_agrees_test" % w,
+    srcs = [":chan%d_gates_agrees" % w],
+    rejects = {
+        ":chan%d_gates%s_agrees" % (w, copy): "Tactic `decide` proved that the proposition && " + _CHAN_EDGE
+        for copy in ["_planted", "_enable"]
+    },
+) for w in _CHAN_WIDTHS]
