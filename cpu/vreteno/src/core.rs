@@ -403,8 +403,8 @@ fn alu(f3: U<3>, sub: Bit, a: U<32>, b: U<32>) -> U<32> {
     select!(f3.raw() => {
         0 => mux(sub, a - b, a + b),
         1 => a << (sh.raw() as usize),
-        2 => lt_signed(a, b).zext(),
-        3 => Bit::from(a < b).zext(),
+        2 => lt_signed(a, b).zext::<32>(),
+        3 => Bit::from(a < b).zext::<32>(),
         4 => a ^ b,
         5 => mux(sub, sra(a, sh.raw() as usize), a >> (sh.raw() as usize)),
         6 => a | b,
@@ -3532,7 +3532,7 @@ impl<
                     self.m_hi <= mux(m_fits, m_t - m_d.zext::<33>(), m_t);
                     self.m_lo <= m_lo
                         .slice::<0, 31>()
-                        .concat::<1, 32>(Bit::from(m_fits).zext())
+                        .concat::<1, 32>(Bit::from(m_fits).zext::<1>())
                 },
                 _ if (run & is_m).to_bool() => { self.m_busy <= Bit::Zero },
                 _ => {},

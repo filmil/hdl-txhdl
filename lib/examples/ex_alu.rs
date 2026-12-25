@@ -49,8 +49,8 @@ impl Unit for Alu {
                 Op::Sll => { self.r <= a << (b.raw() as usize) },
                 Op::Srl => { self.r <= a >> (b.raw() as usize) },
                 Op::Sra => { self.r <= sra(a, b.raw() as usize) },
-                Op::Slt => { self.r <= lt_signed(a, b).zext() },
-                Op::Sltu => { self.r <= Bit::from(a < b).zext() },
+                Op::Slt => { self.r <= lt_signed(a, b).zext::<32>() },
+                Op::Sltu => { self.r <= Bit::from(a < b).zext::<32>() },
             });
             y.set(self.r);
         }
