@@ -200,12 +200,12 @@ lanes are held by their replay.
 
 There are 55 examples with one process and no foreign module. Of them,
 50 lower 77 units between them, four lower none, and one,
-\code{ex\_clock}, is not built as a program. The gate admits 55 of the
+\code{ex\_clock}, is not built as a program. The gate admits 56 of the
 77 units, listed in
-Table~\ref{tab:l-admitted}, and refuses 22, grouped by reason in
+Table~\ref{tab:l-admitted}, and refuses 21, grouped by reason in
 Table~\ref{tab:l-refused}. Both tables are rendered from
 \code{docs/lean\_units.tsv}, which records the gate's verdict on every
-one of those units. Eleven of the 55 are switches of \code{ex\_mesh}
+one of those units. Eleven of the 56 are switches of \code{ex\_mesh}
 that have the same model as its first, and a twelfth, the unit
 \code{blinky} of \code{ex\_blinky}, has that of \code{blinky\_sim}.
 Each of the twelve is checked to have it, and is replayed through it.
@@ -305,8 +305,17 @@ wrapper of \code{ex\_ports} has none: its two switches are replayed
 alone, and the joins of the node's ports to them are held only by Lean
 accepting the model, which catches an ill-typed join and no other: a
 swap of two channels of one type, made alike in all six nodes, is not
-caught, since the six are compared only with each other (issue~2141). The lattice itself,
-whose nodes are joined by channels, is refused. The gate
+caught, since the six are compared only with each other (issue~2141).
+The lattice itself, whose nodes are joined by channels and given their
+column and row by constants of its own, is admitted and replayed whole.
+A third program sends a request and a response from every node, so
+that each of the twelve exits offers, and compares the lattice's own
+ports and the register of each of the twelve switches, by path; the
+channels between the nodes are stated as they start, as for the lanes'
+ring.
+A planted copy that gives node 1 another column in the call of its node
+is rejected for the replay's statement, so the constants are read.
+The replay does not hold the joins inside a node (issue~2141). The gate
 has a row for each of the two forms the switch needs: a zero extension
 on the left of a comparison (\code{compare\_zext}), for a route read
 from a part of the packet, and a choice under a bitwise operator
