@@ -32,30 +32,30 @@ ex_loop	merge	admitted	replayed between sources and a sink; output data changed 
 ex_map	decode	an expression form outside the table	& where a name is required, in the wire hit_l0
 ex_mem	scratch	admitted	replayed; four planted copies
 ex_mems	ways	a synchroniser or an array of registers	a synchroniser's registers or an array of registers
-ex_mesh	mesh	admitted	replayed whole, its nodes' channels not compared; a node's column or a node's row changed in the call of its node
-ex_mesh	mesh_nodes_0	admitted	model elaborated; replayed inside the whole mesh, where a swap of two data joins of its request switch or of its response switch is rejected; its switches are replayed alone
+ex_mesh	mesh	admitted	replayed whole, its nodes' channels not compared; a node's column or a node's row changed in the call of its node, or two data joins of node 0's request switch or of its response switch swapped
+ex_mesh	mesh_nodes_0	admitted	model elaborated; replayed inside the whole mesh, where a swap of two data joins of its request switch or of its response switch is rejected; its switches are replayed alone; the east and west joins of its response switch carry no traffic in the run
 ex_mesh	mesh_nodes_0_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
 ex_mesh	mesh_nodes_0_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
-ex_mesh	mesh_nodes_1	admitted	same model as mesh_nodes_0, checked; replayed inside the whole mesh, its joins not planted; its switches are replayed alone
+ex_mesh	mesh_nodes_1	admitted	same model as mesh_nodes_0, checked; replayed inside the whole mesh, its joins not planted; its switches are replayed alone; the east and west joins of its response switch carry no traffic in the run
 ex_mesh	mesh_nodes_1_req	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mesh	mesh_nodes_1_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
-ex_mesh	mesh_nodes_2	admitted	same model as mesh_nodes_0, checked; replayed inside the whole mesh, its joins not planted; its switches are replayed alone
+ex_mesh	mesh_nodes_2	admitted	same model as mesh_nodes_0, checked; replayed inside the whole mesh, its joins not planted; its switches are replayed alone; the east and west joins of its response switch carry no traffic in the run
 ex_mesh	mesh_nodes_2_req	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mesh	mesh_nodes_2_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
-ex_mesh	mesh_nodes_3	admitted	same model as mesh_nodes_0, checked; replayed inside the whole mesh, its joins not planted; its switches are replayed alone
+ex_mesh	mesh_nodes_3	admitted	same model as mesh_nodes_0, checked; replayed inside the whole mesh, its joins not planted; its switches are replayed alone; the east and west joins of its response switch carry no traffic in the run
 ex_mesh	mesh_nodes_3_req	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mesh	mesh_nodes_3_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
-ex_mesh	mesh_nodes_4	admitted	same model as mesh_nodes_0, checked; replayed inside the whole mesh, its joins not planted; its switches are replayed alone
+ex_mesh	mesh_nodes_4	admitted	same model as mesh_nodes_0, checked; replayed inside the whole mesh, its joins not planted; its switches are replayed alone; the east and west joins of its response switch carry no traffic in the run
 ex_mesh	mesh_nodes_4_req	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mesh	mesh_nodes_4_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
-ex_mesh	mesh_nodes_5	admitted	same model as mesh_nodes_0, checked; replayed inside the whole mesh, its joins not planted; its switches are replayed alone
+ex_mesh	mesh_nodes_5	admitted	same model as mesh_nodes_0, checked; replayed inside the whole mesh, its joins not planted; its switches are replayed alone; the east and west joins of its response switch carry no traffic in the run
 ex_mesh	mesh_nodes_5_req	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mesh	mesh_nodes_5_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mul	mac	an expression form outside the table	an extension of a zero extension that does not widen it, in the wire product
 ex_names	names	an expression form outside the table	a slice where a name is required
 ex_ops	ops	a value hoisted into a temporary	a value the netlist hoists into a temporary
 ex_ownrst	fetch	admitted	replayed; a reset vector one off
-ex_ports	ports	admitted	model elaborated; replayed over a run of its own, where a swap of its two data joins into the child is rejected; its child is replayed alone
+ex_ports	ports	admitted	model elaborated; replayed over a run of its own, where a swap of its two data joins into the child, the subtrahend's valid taken from the minuend's input, and the sink's ready fixed at 1 are rejected; its child is replayed alone
 ex_ports	ports_diff	admitted	replayed alone; a sender's data changed where it offers
 ex_queue	queue4	admitted	replayed; its full flag no longer held, or never set
 ex_range	classify	admitted	replayed; the end of the digits one off
