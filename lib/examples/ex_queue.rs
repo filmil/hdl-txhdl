@@ -10,7 +10,7 @@ use txhdl::types::U;
 use txhdl_parts::fifo::Fifo;
 
 /// Four words of eight bits.
-type Queue4 = Fifo![Data = U<8>, PTRS = 2, DEPTH = 4];
+pub type Queue4 = Fifo![Data = U<8>, PTRS = 2, DEPTH = 4];
 
 fn main() {
     let (tx, a_rx) = chan::<U<8>, DefaultClock>();

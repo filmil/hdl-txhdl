@@ -352,6 +352,55 @@ fn g_cond_not() -> Lowered {
     )
 }
 
+/// A bitwise operator as a choice's branch (issue 2112,
+/// `cond_operator`): of names, driven at their width and at a wider one;
+/// with a number; nested, at one bit; with `~`, at one bit; and at the
+/// end of a chain of choices.
+fn g_cond_operator() -> Lowered {
+    let not = |x: Expr| Expr::Not(Box::new(x));
+    let cond = |c: Expr, a: Expr, b: Expr| {
+        Expr::Cond(Box::new(c), Box::new(a), Box::new(b))
+    };
+    let d = |k: u128| bin("==", n("d"), num(k));
+    unit(
+        "cond_operator",
+        &[("r", 4)],
+        &[("f", 1), ("g", 1), ("h", 1), ("a", 4), ("b", 4), ("d", 2)],
+        &[
+            ("same", 4),
+            ("wider", 8),
+            ("mask", 4),
+            ("deep", 1),
+            ("less", 1),
+            ("last", 4),
+        ],
+        Vec::new(),
+        vec![
+            drive("r", n("a")),
+            drive("same", cond(n("f"), bin("&", n("a"), n("b")), n("a"))),
+            drive("wider", cond(n("f"), n("a"), bin("^", n("a"), n("b")))),
+            drive("mask", cond(n("f"), n("a"), bin("&", n("a"), num(10)))),
+            drive(
+                "deep",
+                cond(
+                    n("f"),
+                    Expr::Bits(1, "0".into()),
+                    bin("|", n("g"), bin("&", n("h"), d(1))),
+                ),
+            ),
+            drive("less", cond(n("f"), n("g"), bin("&", n("g"), not(n("h"))))),
+            drive(
+                "last",
+                cond(
+                    d(0),
+                    n("a"),
+                    cond(d(1), n("b"), bin("|", n("a"), n("b"))),
+                ),
+            ),
+        ],
+    )
+}
+
 fn g_checks() -> Lowered {
     unit(
         "checks",
@@ -1072,6 +1121,11 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         include_str!("../../../lean/cond_not.lean"),
     ),
     (
+        "cond_operator",
+        g_cond_operator,
+        include_str!("../../../lean/cond_operator.lean"),
+    ),
+    (
         "checks",
         g_checks,
         include_str!("../../../lean/checks.lean"),
@@ -1233,6 +1287,7 @@ fn every_row_of_the_gate_has_a_golden() {
         "if",
         "else_if",
         "cond_not",
+        "cond_operator",
         "check",
         "name",
         "bits",
@@ -2795,6 +2850,127 @@ refused!(
         Box::new(n("count")),
         Box::new(n("count"))
     ))
+);
+/// The counter with an input `f` and an output `q` of `w` bits that is
+/// `count == 1 ? a : b`.
+fn chosen(w: usize, a: Expr, b: Expr) -> Lowered {
+    with(|u| {
+        u.ports.push(("f".to_string(), Kind::In, 1, "clk"));
+        u.ports.push(("q".to_string(), Kind::Out, w, "clk"));
+        let c = Box::new(bin("==", n("count"), num(1)));
+        push(u, drive("q", Expr::Cond(c, Box::new(a), Box::new(b))));
+    })
+}
+/// `f & ~f`, of one bit.
+fn f_and_not_f() -> Expr {
+    bin("&", n("f"), Expr::Not(Box::new(n("f"))))
+}
+refused!(
+    a_branch_with_a_not_driven_wider,
+    "`~` in a bitwise operator as a branch",
+    chosen(4, n("f"), f_and_not_f())
+);
+refused!(
+    a_branch_with_a_not_nested_deeper,
+    "`~` in a bitwise operator as a branch",
+    chosen(4, n("f"), bin("|", n("f"), f_and_not_f()))
+);
+refused!(
+    a_branch_with_a_not_under_an_exclusive_or,
+    "`~` in a bitwise operator as a branch",
+    chosen(4, n("f"), bin("^", n("f"), Expr::Not(Box::new(n("f")))))
+);
+refused!(
+    a_branch_with_a_not_beside_a_wider_one,
+    "`~` in a bitwise operator as a branch",
+    chosen(1, f_and_not_f(), n("count"))
+);
+refused!(
+    a_branch_with_a_not_beside_a_wider_number,
+    "`~` in a bitwise operator as a branch",
+    chosen(1, f_and_not_f(), num(5))
+);
+refused!(
+    an_inner_branch_with_a_not_in_a_wider_choice,
+    "`~` in a bitwise operator as a branch",
+    chosen(
+        1,
+        n("count"),
+        Expr::Cond(Box::new(n("f")), Box::new(n("f")), Box::new(f_and_not_f()))
+    )
+);
+// Refused by `bit_operand`, before the choice's own check for a `~` under
+// a branch: the reason is `bit_operand`'s, and changes if that ever takes
+// a negated comparison.
+refused!(
+    a_branch_with_a_not_of_a_comparison,
+    "`!` or `~` as an operand of a nested bitwise operator",
+    chosen(
+        4,
+        n("f"),
+        bin(
+            "&",
+            n("f"),
+            Expr::Not(Box::new(bin("==", n("count"), num(2))))
+        )
+    )
+);
+// Verilog sizes a `~` under a sum or a shift by the choice's context too.
+// `inverts` does not look under those: the rules for operands refuse them
+// first. The sum is the first operand, so that the reason is the sum's.
+/// `count + ~count`.
+fn count_plus_not_count() -> Expr {
+    bin("+", n("count"), Expr::Not(Box::new(n("count"))))
+}
+refused!(
+    a_branch_with_a_not_in_a_sum_under_an_and,
+    "`+` as an operand of a nested bitwise operator",
+    chosen(8, bin("&", count_plus_not_count(), n("count")), n("count"))
+);
+refused!(
+    a_branch_with_a_not_in_a_shift_under_an_and,
+    "`<<` as an operand of a nested bitwise operator",
+    chosen(
+        8,
+        bin(
+            "&",
+            bin("<<", Expr::Not(Box::new(n("count"))), num(1)),
+            n("count")
+        ),
+        n("count")
+    )
+);
+refused!(
+    a_branch_that_is_a_sum_with_a_not,
+    "`!` or `~` as an operand of arithmetic",
+    chosen(8, count_plus_not_count(), n("count"))
+);
+refused!(
+    a_branch_that_nests_a_wide_operand,
+    "the name `count` as an operand of a nested bitwise operator",
+    chosen(
+        4,
+        n("count"),
+        bin("&", n("count"), bin("|", n("count"), n("f")))
+    )
+);
+refused!(
+    a_branch_that_is_a_shift,
+    "`<<` as a choice's branch",
+    chosen(4, n("count"), bin("<<", n("count"), num(1)))
+);
+refused!(
+    a_branch_that_is_a_signed_compare,
+    "`<s` as a choice's branch",
+    chosen(1, n("f"), bin("<s", n("count"), n("count")))
+);
+// Refused by `value`'s list of what a choice's branch may be, at any
+// width, before the check of what the choice is sized to. That check
+// counts a `~` alone too, should the list ever take one.
+refused!(
+    a_branch_that_is_a_not,
+    "`!` or `~` as a choice's branch",
+    chosen(4, n("count"), Expr::Not(Box::new(n("count"))))
 );
 refused!(
     a_choice_of_a_join,
