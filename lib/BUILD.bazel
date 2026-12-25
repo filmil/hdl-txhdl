@@ -391,6 +391,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# An extension states its width, and the netlist cuts what it extends
+# as the Rust run does (issue 2148).
+rust_test(
+    name = "zext_width_test",
+    srcs = ["tests/zext_width.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # A choice on a configuration constant: folded when its selector is a
 # bare literal, legal VHDL when it is not (issue 2069).
 rust_test(
