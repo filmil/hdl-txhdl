@@ -2021,6 +2021,15 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# Where `.raw()` cuts a value (issue 2151):  bazel run //lib/examples:ex_raw
+rust_binary(
+    name = "ex_raw",
+    srcs = ["ex_raw.rs"],
+    edition = "2021",
+    deps = ["//lib:txhdl"],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # An address map as a trait constant:  bazel run //lib/examples:ex_map
 rust_binary(
     name = "ex_map",
@@ -2712,6 +2721,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_rename.rs",
         "ex_foreign.rs",
         "ex_const_mux.rs",
+        "ex_raw.rs",
 ]
 
 filegroup(

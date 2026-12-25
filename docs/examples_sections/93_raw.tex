@@ -1,0 +1,39 @@
+% SPDX-License-Identifier: Apache-2.0
+\section{Where \code{.raw()} Cuts}
+\label{sec:x-raw}
+
+The sum of two four-bit values is four bits wide in Rust, and
+\code{.raw()} makes an integer of those four bits. What the integer goes
+into does not bring the carry back: fifteen and fifteen make fourteen,
+also in an eight-bit register, and also beside an eight-bit value they
+are compared with.
+
+Verilog sizes a sum by what is around it, so the sum written in place
+would be thirty in both. The lowering gives it a wire of its own four
+bits, \code{sl0}, which the register and the comparison read, and
+extends that wire where it goes into the register. VHDL needs the same
+two, since it does not assign four bits to eight.
+
+The adder below takes two values, the sum expected of them and a length.
+It sends the sum, or 255 when it is not the one expected, four times fewer
+than the length says. The bound of that loop, \code{(self.len.get() -
+4).raw() as usize}, is computed, so it has wires as well, \code{sl1} for
+the test on entering the loop and \code{sl2} for its last value. A length
+of four sends nothing, as a loop over an empty range runs no times. The
+build checks the netlist against the run under nvc and Verilator.
+
+Arithmetic on the integer itself, \code{x.raw() + 1}, is refused when the
+unit is lowered, since Rust would do it in 128 bits: the sum comes first,
+at the width it needs, and \code{.raw()} last.
+
+\begin{figure}[htbp]
+\centering
+\input{raw_timing.tex}
+\caption{The adder: fourteen sent twice, 255 for a sum that is not the
+one expected, nothing for a length of four, and three.}
+\label{fig:x-raw}
+\end{figure}
+
+\lstinputlisting[caption={\code{ex\_raw.rs}. Run with \code{bazel run //lib/examples:ex\_raw}.},label={lst:x-raw}]{lib/examples/ex_raw.rs}
+
+\lstinputlisting[style=ascii,caption={What \code{ex\_raw} printed when the build ran it: the jobs and the sums as they go out, then the Verilog, with a wire for each value that \code{.raw()} cuts.},label={lst:x-raw-out}]{out_raw.txt}
