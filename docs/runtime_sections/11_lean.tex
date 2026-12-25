@@ -251,6 +251,10 @@ The gate's rows for the conditions of a unit of several waits are
 a name, a comparison, \code{!} of a comparison, \code{\~{}} of a
 one-bit name, once or more, or \code{\&\&} and \code{||} again;
 \code{cond\_logic}, a choice on any condition the gate admits;
+\code{cond\_operator}, a bitwise operator as a choice's branch, as it
+may be when it is the whole value, but for \code{\~{}} under it where
+the choice is sized wider than one bit, since Verilog widens a branch
+before it evaluates it;
 \code{cond\_nested}, a literal or a choice as a choice's branch;
 \code{bitwise\_nested}, an operand of a bitwise operator
 inside another that is one bit wide: a one-bit name, \code{\~{}} of a

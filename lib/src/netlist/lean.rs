@@ -2316,8 +2316,26 @@ impl<'a> Gate<'a> {
                         Expr::Bits(..) | Expr::Cond(..) => self
                             .value(x, w, false)
                             .and_then(|_| self.row("cond_nested")),
+                        // A bitwise operator (issue 2112), as it may be
+                        // when it is the whole value.
+                        Expr::Bin("&" | "|" | "^", ..) => self
+                            .value(x, w, false)
+                            .and_then(|_| self.row("cond_operator")),
                         x => Err(format!("{} as a choice's branch", kind(x))),
                     }?;
+                }
+                // Verilog sizes a branch by the choice's context before
+                // it evaluates it. `&`, `|` and `^` give the same bits
+                // either way; `~` sets every bit the context adds, so
+                // under a branch's operator it is refused past one bit.
+                // The context is the wider of what is driven and what
+                // the writer makes of the choice, a number too wide for
+                // the other branch and an inner choice included.
+                let own = Model { l: self.l }.sw(e);
+                if w.max(own) > 1 && (inverts(a) || inverts(b)) {
+                    return Err("`~` in a bitwise operator as a branch of a \
+                                choice sized wider than one bit"
+                        .into());
                 }
                 self.row("cond")
             }
@@ -2398,6 +2416,25 @@ fn kind(e: &Expr) -> String {
         Expr::Sext(..) => "a sign extension".to_string(),
         Expr::Zext(..) => "a zero extension".to_string(),
         Expr::Cast(..) => "a cast".to_string(),
+    }
+}
+
+/// Whether a branch of a choice has a `~` or a `!` that Verilog sizes by
+/// the choice's context: the branch itself, an operand of its bitwise
+/// operator at any depth, or a branch of a choice in it. What a comparison
+/// compares, and what a choice chooses on, has a width of its own and is
+/// not looked into. Verilog sizes the operands of arithmetic and what a
+/// shift shifts by the context too, but no `~` gets here under those:
+/// `Gate::operand` refuses a `~` in arithmetic, a shift takes only a name,
+/// and `Gate::bit_operand` refuses both inside a bitwise operator. A row
+/// that admits one of them has to be looked into here.
+fn inverts(branch: &Expr) -> bool {
+    match branch {
+        Expr::Not(_) => true,
+        Expr::Bin("&" | "|" | "^", p, q) | Expr::Cond(_, p, q) => {
+            inverts(p) || inverts(q)
+        }
+        _ => false,
     }
 }
 

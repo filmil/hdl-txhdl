@@ -1,7 +1,8 @@
 # The Lean gate's verdict on every unit of the single-process examples
 # (no join, no foreign module), measured with the gate of issue 2112
-# (PhantomData fields, else_if and cond_not, and children joined only to
-# the parent's ports) by lowering each and asking the gate.
+# (PhantomData fields, else_if and cond_not, children joined to the
+# parent's ports or by its channels, and cond_operator) by lowering each
+# and asking the gate.
 # Columns: example, unit, group, and for an admitted unit its replay,
 # else the gate's reason.
 ex_alu	alu	admitted	replayed; signed less-than flipped to unsigned
@@ -20,7 +21,7 @@ ex_helpers	coder	an expression form outside the table	a slice where a name is re
 ex_hold	hold	admitted	replayed; phase_held set to 2 instead of 1
 ex_if	pulser	admitted	replayed; the chain cut at its second arm or its third, the third arm before the second, or a negation dropped
 ex_imm	decoder	an expression form outside the table	an extension of a slice that does not widen it, in the wire imm_i
-ex_inplace	window	an expression form outside the table	& as a choice's branch
+ex_inplace	window	admitted	replayed; its mask one bit lower
 ex_lanes	lanes	admitted	replayed through its ring, the channel buffers not compared, and planted copies change what a lane gets; the channel's own rule is held to the writer's Verilog at 1 and 2 bits
 ex_lanes	lanes_lanes_0	admitted	replayed as one lane alone; a sender's data changed where it offers
 ex_lanes	lanes_lanes_1	admitted	replayed as one lane alone; a sender's data changed where it offers
@@ -56,7 +57,7 @@ ex_ops	ops	a value hoisted into a temporary	a value the netlist hoists into a te
 ex_ownrst	fetch	admitted	replayed; a reset vector one off
 ex_ports	ports	admitted	model elaborated; not replayed itself, its child is, alone
 ex_ports	ports_diff	admitted	replayed alone; a sender's data changed where it offers
-ex_queue	queue4	an expression form outside the table	| as a choice's branch
+ex_queue	queue4	admitted	replayed; its full flag no longer held, or never set
 ex_range	classify	admitted	replayed; the end of the digits one off
 ex_regs	tallies	a synchroniser or an array of registers	a synchroniser's registers or an array of registers
 ex_rename	queue	admitted	replayed; push increment changed from 1 to 2
@@ -76,7 +77,7 @@ ex_stream_alu	stream_alu	an expression form outside the table	a literal of 4 bit
 ex_subfield	subfield	admitted	replayed; a field one bit off its place
 ex_tie	stepped_acc	an expression form outside the table	+ as an operand of arithmetic
 ex_tie	stepped	child units	children and a wire `acc_tie0` of its own
-ex_valif	choose	an expression form outside the table	^ as a choice's branch, in the wire by_if_w
+ex_valif	choose	admitted	replayed; its exclusive or, or its and, read as an or
 ex_value_arrays	bright	an expression form outside the table	a slice where a name is required, in the wire more_l1
 ex_wide	acc	admitted	replayed; a sum differing only above bit 128
 ex_wire	divider	a field neither a register nor a memory	a field wrap that is neither a register nor a memory
