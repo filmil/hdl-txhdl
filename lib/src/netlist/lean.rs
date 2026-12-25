@@ -39,7 +39,7 @@
 //! and its checks and assumptions hold; Lean proves it. It says nothing
 //! of inputs the run did not take. So far `ex_formal`'s digit,
 //! `ex_mem`'s scratchpad, `ex_with`'s table, `ex_cheat`'s counter,
-//! `ex_reset`'s ticker, the ticker inside `ex_start`'s shell,
+//! `ex_reset`'s ticker, `ex_start`'s shell with its ticker inside,
 //! `ex_subfield`'s unit and `ex_wide`'s accumulator are replayed.
 //! `ex_cast`'s ring, a memory of 256 words, is admitted and not
 //! replayed, since its replay is minutes of Lean's kernel.
@@ -69,6 +69,14 @@
 //! answers it. Either way a check, an assumption or a cover point counts
 //! only out of reset, as the Verilog's `if (!rst)` gate has it.
 //!
+//! A unit of children and nothing else is a model of models (issue 2112):
+//! each child is printed as it prints alone, and the parent's `State`
+//! holds theirs, its `init` theirs, and its `step` calls theirs with the
+//! inputs the netlist writer joins to each child's ports. Only a unit
+//! that has no logic of its own, no tie, wire or channel between its
+//! children, and children the gate admits on their own, is admitted;
+//! [`wiring`] says why for any other.
+//!
 //! What the model admits is the closed table of one function, `gate`,
 //! which runs on the unit as the printer sees it and refuses, naming its
 //! kind, the first node in no row. Every row has a model under
@@ -82,6 +90,16 @@ use std::fmt::Write;
 ///
 /// Panics, naming what it found, on a unit the gate does not admit.
 pub fn lean(unit: &Lowered) -> String {
+    if !unit.instances.is_empty() {
+        return match wiring(unit) {
+            Ok(c) => comp_lean(&c),
+            Err(why) => panic!(
+                "lean: unit `{}` has {why}, which the Lean model does not \
+                 cover",
+                unit.name
+            ),
+        };
+    }
     let (l, procs, wires) = match admitted(unit) {
         Ok((l, procs, wires, _)) => (l, procs, wires),
         Err(why) => panic!(
@@ -246,7 +264,7 @@ pub fn lean_replay<V: ReplayValue>(
     init_words: &[(&'static str, Vec<u128>)],
     cycles: &[Cycle<V>],
 ) -> String {
-    let (l, procs, wires, _) = admitted(unit)
+    let (l, ..) = admitted(unit)
         .unwrap_or_else(|why| panic!("lean: unit `{}` has {why}", unit.name));
     assert!(!cycles.is_empty(), "lean: a replay of no edges");
     let reset = crate::comp::RESET_NAME;
@@ -254,11 +272,35 @@ pub fn lean_replay<V: ReplayValue>(
         .ports
         .iter()
         .any(|(n, k, _, _)| n == reset && *k == Kind::In);
-    let regs = fields(&l, Kind::Reg);
-    let mems = memories(&l);
+    // The registers and memories, by path for a unit of children: the
+    // child's name, a dot, and the name inside it.
+    let (reg_paths, mem_paths) = state_paths(unit, "");
+    let regs: Vec<(&str, usize)> =
+        reg_paths.iter().map(|(n, w)| (n.as_str(), *w)).collect();
+    let mems: Vec<(&str, usize, usize)> = mem_paths
+        .iter()
+        .map(|(n, w, d)| (n.as_str(), *w, *d))
+        .collect();
+    // A name and its value, as a field of a record.
+    let fmt = |ps: &[(String, String)]| -> String {
+        let fs: Vec<String> = ps
+            .iter()
+            .map(|(n, v)| format!("{} := {v}", id(n)))
+            .collect();
+        fs.join(", ")
+    };
+    // The record of the state: flat, or one inside the other for a unit
+    // of children.
+    let state = |rs: &[(String, String)], ws: &[(String, String)]| -> String {
+        if unit.instances.is_empty() {
+            fmt(&[rs, ws].concat())
+        } else {
+            nest(unit, "", rs, ws)
+        }
+    };
     // Each memory's words, each memory given once with every word of
     // it, each word inside its width.
-    let words = |vs: &[(&str, Vec<u128>)]| -> Vec<String> {
+    let words = |vs: &[(&str, Vec<u128>)]| -> Vec<(String, String)> {
         for (k, (m, _)) in vs.iter().enumerate() {
             assert!(
                 mems.iter().any(|(n, _, _)| n == m),
@@ -290,7 +332,7 @@ pub fn lean_replay<V: ReplayValue>(
                 ws.iter().all(|v| *w >= 128 || v >> *w == 0),
                 "lean: a word wider than the memory `{n}` of {w} bits"
             );
-            parts.push(format!("{} := {}", id(n), words_lit(ws, *w, *d)));
+            parts.push((n.to_string(), words_lit(ws, *w, *d)));
         }
         parts
     };
@@ -307,15 +349,7 @@ pub fn lean_replay<V: ReplayValue>(
     // to its widest value for the two theorems, and no other unit does.
     // The option goes before a theorem's doc comment, which must stand
     // right before the theorem.
-    let widest = l
-        .ports
-        .iter()
-        .map(|(_, _, w, _)| *w)
-        .chain(l.fields.iter().map(|(_, _, w, _)| *w))
-        .chain(wires.iter().map(|(_, e)| widest_in(&l, e)))
-        .chain(procs.iter().flat_map(|p| &p.body).map(|s| widest_at(&l, s)))
-        .max()
-        .unwrap_or(0);
+    let widest = widest_of(unit);
     let opt = if widest > 256 {
         format!("set_option exponentiation.threshold {widest} in\n")
     } else {
@@ -344,7 +378,7 @@ pub fn lean_replay<V: ReplayValue>(
                 fits(&v, *w),
                 "lean: {shown} is wider than the {what} `{n}` of {w} bits"
             );
-            parts.push(format!("{} := {shown}#{w}", id(n)));
+            parts.push((n.to_string(), format!("{shown}#{w}")));
         }
         parts
     };
@@ -363,9 +397,7 @@ pub fn lean_replay<V: ReplayValue>(
         o,
         "{opt}/-- The model starts where the run started. -/\n\
          theorem replay_init : init = {{ {} }} := by\n  decide\n",
-        [lit("register", &regs, init), words(init_words)]
-            .concat()
-            .join(", ")
+        state(&lit("register", &regs, init), &words(init_words))
     );
     let _ = writeln!(o, "def replayInputs : List Inputs := [");
     for (k, c) in cycles.iter().enumerate() {
@@ -378,10 +410,10 @@ pub fn lean_replay<V: ReplayValue>(
                 "lean: edge {k}'s reset is not its `{reset}` input"
             );
         } else {
-            parts.push(format!("{} := {}", id(reset), c.reset));
+            parts.push((reset.to_string(), c.reset.to_string()));
         }
         let sep = if k + 1 < cycles.len() { "," } else { "" };
-        let _ = writeln!(o, "  {{ {} }}{sep}", parts.join(", "));
+        let _ = writeln!(o, "  {{ {} }}{sep}", fmt(&parts));
     }
     let _ = writeln!(o, "]\n");
     let row = "State \u{d7} Outputs \u{d7} Bool \u{d7} Bool";
@@ -392,10 +424,8 @@ pub fn lean_replay<V: ReplayValue>(
          def replayExpected : List ({row}) := ["
     );
     for (k, c) in cycles.iter().enumerate() {
-        let s = [lit("register", &regs, &c.state), words(&c.words)]
-            .concat()
-            .join(", ");
-        let out = lit("output", &outs, &c.outputs).join(", ");
+        let s = state(&lit("register", &regs, &c.state), &words(&c.words));
+        let out = fmt(&lit("output", &outs, &c.outputs));
         let sep = if k + 1 < cycles.len() { "," } else { "" };
         let _ = writeln!(o, "  ({{ {s} }}, {{ {out} }}, true, true){sep}");
     }
@@ -503,6 +533,12 @@ pub(super) fn admitted(
     ),
     String,
 > {
+    // A unit of children and nothing else has no process to run through
+    // the passes: its model is its children's.
+    if !unit.instances.is_empty() {
+        let c = wiring(unit)?;
+        return Ok((c.l, Vec::new(), Vec::new(), c.rows));
+    }
     // A loop of wires sends the netlist's own width of a wire round for
     // ever, so it is found by name before the passes run.
     if wire_loop(&unit.wires) {
@@ -562,6 +598,515 @@ pub(super) fn admitted(
         rows.push("channel");
     }
     Ok((l, procs, wires, rows))
+}
+
+/// The registers and memories of a unit, each named by its path: a
+/// child's name and a dot before its own names, down the children. A
+/// register is a name and a width, a memory a name, a word's width and
+/// the number of words.
+#[allow(clippy::type_complexity)]
+fn state_paths(
+    unit: &Lowered,
+    prefix: &str,
+) -> (Vec<(String, usize)>, Vec<(String, usize, usize)>) {
+    if unit.instances.is_empty() {
+        let (l, ..) = admitted(unit).unwrap_or_else(|why| {
+            panic!("lean: unit `{}` has {why}", unit.name)
+        });
+        let regs = fields(&l, Kind::Reg)
+            .into_iter()
+            .map(|(n, w)| (format!("{prefix}{n}"), w))
+            .collect();
+        let mems = memories(&l)
+            .into_iter()
+            .map(|(n, w, d)| (format!("{prefix}{n}"), w, d))
+            .collect();
+        return (regs, mems);
+    }
+    let c = wiring(unit)
+        .unwrap_or_else(|why| panic!("lean: unit `{}` has {why}", unit.name));
+    let (mut regs, mut mems) = (Vec::new(), Vec::new());
+    for k in &c.kids {
+        let (r, m) = state_paths(&k.unit, &format!("{prefix}{}.", k.name));
+        regs.extend(r);
+        mems.extend(m);
+    }
+    (regs, mems)
+}
+
+/// The record of a unit's registers and memories, from values given by
+/// path: a unit's own fields in the order its model has them, and a
+/// unit of children's as one record inside the other.
+fn nest(
+    unit: &Lowered,
+    prefix: &str,
+    regs: &[(String, String)],
+    words: &[(String, String)],
+) -> String {
+    if unit.instances.is_empty() {
+        let (l, ..) = admitted(unit).unwrap_or_else(|why| {
+            panic!("lean: unit `{}` has {why}", unit.name)
+        });
+        let names = fields(&l, Kind::Reg)
+            .into_iter()
+            .map(|(n, _)| (n, regs))
+            .chain(memories(&l).into_iter().map(|(n, _, _)| (n, words)));
+        let parts: Vec<String> = names
+            .map(|(n, vs)| {
+                let path = format!("{prefix}{n}");
+                let (_, v) = vs
+                    .iter()
+                    .find(|(m, _)| *m == path)
+                    .unwrap_or_else(|| panic!("lean: no value for `{path}`"));
+                format!("{} := {v}", id(n))
+            })
+            .collect();
+        return parts.join(", ");
+    }
+    let c = wiring(unit)
+        .unwrap_or_else(|why| panic!("lean: unit `{}` has {why}", unit.name));
+    let parts: Vec<String> = c
+        .kids
+        .iter()
+        .map(|k| {
+            let inner =
+                nest(&k.unit, &format!("{prefix}{}.", k.name), regs, words);
+            format!("{} := {{ {inner} }}", id(&k.name))
+        })
+        .collect();
+    parts.join(", ")
+}
+
+/// The widest port, register, wire or value in a unit and its children.
+fn widest_of(unit: &Lowered) -> usize {
+    let (l, procs, wires, _) = admitted(unit)
+        .unwrap_or_else(|why| panic!("lean: unit `{}` has {why}", unit.name));
+    let own = l
+        .ports
+        .iter()
+        .map(|(_, _, w, _)| *w)
+        .chain(l.fields.iter().map(|(_, _, w, _)| *w))
+        .chain(wires.iter().map(|(_, e)| widest_in(&l, e)))
+        .chain(procs.iter().flat_map(|p| &p.body).map(|s| widest_at(&l, s)))
+        .max()
+        .unwrap_or(0);
+    if unit.instances.is_empty() {
+        return own;
+    }
+    let c = wiring(unit).expect("a unit that was admitted");
+    c.kids
+        .iter()
+        .map(|k| widest_of(&k.unit))
+        .fold(own, usize::max)
+}
+
+/// A unit of children and nothing else (issue 2112). Its model holds
+/// each child's model, printed as it prints alone, and its `step` calls
+/// each child's `step` with the inputs the Verilog joins to the child's
+/// ports, and drives its own outputs from the children's.
+struct Comp {
+    /// The unit as the printer sees it: escaped, each channel port as its
+    /// three parts.
+    l: Lowered,
+    kids: Vec<Kid>,
+    /// The rows of the gate the children use, and `children`.
+    rows: Vec<&'static str>,
+}
+
+/// One child of a [`Comp`].
+struct Kid {
+    /// The instance's name, a field of the parent's `State`.
+    name: String,
+    /// The child's own unit, escaped, which prints as a model of its own.
+    unit: Lowered,
+    /// Whether the child declares `rst` itself, and so has it among `ins`.
+    declares_rst: bool,
+    /// Each input of the child, and the parent's input it is joined to.
+    ins: Vec<(String, String)>,
+    /// Each output of the parent that the child drives, and the child's
+    /// output that does.
+    outs: Vec<(String, String)>,
+}
+
+/// The names of every unit under `unit` and itself, as Lean's namespaces.
+fn namespaces(unit: &Lowered, out: &mut Vec<String>) {
+    out.push(camel(&unit.name));
+    for i in &unit.instances {
+        namespaces(&i.unit, out);
+    }
+}
+
+/// `unit` as a unit of children and nothing else, or why not: the
+/// first piece of the child units of issue 2112. The children are joined
+/// only to the parent's own ports, each child input to a parent input and
+/// each parent output driven by one child output; a tie, a wire or a
+/// channel between children is refused by name, and so is a unit that has
+/// children and logic of its own.
+fn wiring(unit: &Lowered) -> Result<Comp, String> {
+    if unit.foreign.is_some() {
+        return Err("a foreign module".to_string());
+    }
+    if !plain(&unit.name) {
+        return Err(format!("a unit name `{}`", unit.name));
+    }
+    let l = unit.escaped();
+    if !l.nets.is_empty() || !l.unregistered.is_empty() {
+        return Err("children joined by a net or a channel of the \
+                    parent's, which the model does not hold yet"
+            .to_string());
+    }
+    if !l.groups.is_empty() {
+        return Err("a port group".to_string());
+    }
+    if !l.aliases.is_empty() || !l.axi_ports.is_empty() {
+        return Err("a port traced or written under another name".to_string());
+    }
+    if l.procs.iter().any(|p| !p.body.is_empty()) {
+        return Err("children and a process of its own".to_string());
+    }
+    // A field of no kind passes only as the field a child lives in, the
+    // one an instance is named for; any other, a constant or a type the
+    // model does not know, is refused by name.
+    for (n, k, _, _) in &l.fields {
+        if k.is_some() {
+            return Err(format!(
+                "children and a register or a memory `{n}` of its own"
+            ));
+        }
+        if !l.instances.iter().any(|i| i.name == *n) {
+            return Err(format!(
+                "children and a field `{n}` that is no child, no register \
+                 and no memory"
+            ));
+        }
+    }
+    if let Some((n, _)) = l.wires.first() {
+        return Err(format!("children and a wire `{n}` of its own"));
+    }
+    let ns = camel(&l.name);
+    if !plain(&ns) || SHADOWED.contains(&ns.as_str()) {
+        return Err(format!("a name that gives the namespace `{ns}`"));
+    }
+    let mut spaces = Vec::new();
+    namespaces(&l, &mut spaces);
+    if let Some(k) =
+        (1..spaces.len()).find(|k| spaces[..*k].contains(&spaces[*k]))
+    {
+        return Err(format!(
+            "two units that give the namespace `{}`",
+            spaces[k]
+        ));
+    }
+    let pl = channel_parts(&l);
+    let r = crate::comp::RESET_NAME;
+    let mut clocks: Vec<&str> = Vec::new();
+    for (k, (n, pk, w, c)) in pl.ports.iter().enumerate() {
+        match pk {
+            Kind::In | Kind::Out => {}
+            Kind::Pad => return Err(format!("a pad port `{n}`")),
+            pk => return Err(format!("a port `{n}` of kind {pk:?}")),
+        }
+        if *w == 0 || (n == r && (*pk != Kind::In || *w != 1)) {
+            return Err(format!(
+                "a port `{n}` of no width, or a `{r}` that is not a one-bit \
+                 input"
+            ));
+        }
+        if !plain(n) || SHADOWED.contains(&n.as_str()) || *n == ns {
+            return Err(format!("a name `{n}` the Lean model cannot bind"));
+        }
+        if pl.ports[..k].iter().any(|(m, ..)| m == n) {
+            return Err(format!("the port `{n}` twice"));
+        }
+        clocks.push(*c);
+    }
+    if !pl.ports.iter().any(|(_, k, _, _)| *k == Kind::Out) {
+        return Err("no output".to_string());
+    }
+    let mut rows: Vec<&'static str> = vec!["children"];
+    let mut kids: Vec<Kid> = Vec::new();
+    for inst in &l.instances {
+        let name = inst.name.clone();
+        if !plain(&name) || kids.iter().any(|k| k.name == name) {
+            return Err(format!("a child named `{name}`"));
+        }
+        let (cl, _, _, krows) = admitted(&inst.unit).map_err(|why| {
+            format!("a child `{name}` that the gate refuses: {why}")
+        })?;
+        rows.extend(krows);
+        clocks.extend(cl.ports.iter().map(|(_, _, _, c)| *c));
+        let mut ins: Vec<(String, String)> = Vec::new();
+        let mut outs: Vec<(String, String)> = Vec::new();
+        // A port the child does not have is refused here: `joins` panics
+        // on it, which `admitted`'s `Result` must not.
+        if let Some((cp, _)) = inst
+            .conns
+            .iter()
+            .find(|(cp, _)| !inst.unit.ports.iter().any(|(n, ..)| n == cp))
+        {
+            return Err(format!(
+                "a joined port `{cp}` of `{name}`, which the child does not \
+                 have"
+            ));
+        }
+        for (cp, pp) in l.joins(inst) {
+            let c =
+                cl.ports.iter().find(|(n, ..)| *n == cp).ok_or_else(|| {
+                    format!("a joined port `{cp}` of `{name}`")
+                })?;
+            let p =
+                pl.ports.iter().find(|(n, ..)| *n == pp).ok_or_else(|| {
+                    format!(
+                    "a child `{name}` joined to `{pp}`, which is no port of \
+                     the parent: a tie, a wire or another child"
+                )
+                })?;
+            // The direction first: a join against it is refused for that,
+            // whatever the widths are.
+            if c.1 != p.1 {
+                return Err(format!(
+                    "the port `{cp}` of `{name}` joined to `{pp}`, against \
+                     its direction"
+                ));
+            }
+            if c.2 != p.2 {
+                return Err(format!(
+                    "the port `{cp}` of `{name}` is {} bits wide, joined to \
+                     `{pp}` of the parent, which is {} bits wide",
+                    c.2, p.2
+                ));
+            }
+            // Both ports are of one kind. A channel port is already its
+            // three plain parts here, on both sides, by `channel_parts`,
+            // and `admitted` refuses every other kind of a child's port,
+            // as the loop over the parent's ports does for the parent's:
+            // the last arm is for a kind that gets here by a change.
+            match c.1 {
+                Kind::In => {
+                    if ins.iter().any(|(x, _)| *x == cp) {
+                        return Err(format!(
+                            "the port `{cp}` of `{name}` joined twice"
+                        ));
+                    }
+                    ins.push((cp, pp));
+                }
+                Kind::Out => outs.push((pp, cp)),
+                k => {
+                    return Err(format!(
+                        "the port `{cp}` of `{name}` is of kind {k:?}, \
+                         joined to `{pp}`"
+                    ))
+                }
+            }
+        }
+        if let Some((n, ..)) = cl.ports.iter().find(|(n, k, ..)| {
+            *k == Kind::In && !ins.iter().any(|(x, _)| x == n)
+        }) {
+            return Err(format!(
+                "the input `{n}` of `{name}` joined to nothing"
+            ));
+        }
+        let declares_rst =
+            cl.ports.iter().any(|(n, k, _, _)| n == r && *k == Kind::In);
+        kids.push(Kid {
+            name,
+            unit: inst.unit.clone(),
+            declares_rst,
+            ins,
+            outs,
+        });
+    }
+    // A child's name is a field of the parent's state, in scope for the
+    // fields after it: it must not be a namespace of the model, or a name
+    // the model binds, or a later child's type would resolve to the
+    // field.
+    if let Some(k) = kids.iter().find(|k| {
+        spaces.contains(&k.name) || SHADOWED.contains(&k.name.as_str())
+    }) {
+        return Err(format!(
+            "a child named `{}`, which is a namespace of the model or a name \
+             it binds",
+            k.name
+        ));
+    }
+    if clocks.iter().any(|c| *c != clocks[0]) {
+        return Err("children on more than one clock".to_string());
+    }
+    for (n, k, ..) in &pl.ports {
+        if *k != Kind::Out {
+            continue;
+        }
+        let drivers = kids
+            .iter()
+            .flat_map(|k| &k.outs)
+            .filter(|(p, _)| p == n)
+            .count();
+        if drivers != 1 {
+            return Err(format!("the output `{n}` driven {drivers} times"));
+        }
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    Ok(Comp { l: pl, kids, rows })
+}
+
+/// The Lean text of a unit of children: each child's model, then the
+/// parent's, whose state is its children's.
+fn comp_lean(c: &Comp) -> String {
+    let l = &c.l;
+    let mut o = String::new();
+    for k in &c.kids {
+        o.push_str(&lean(&k.unit));
+        o.push('\n');
+    }
+    let ns = camel(&l.name);
+    let reset = crate::comp::RESET_NAME;
+    let declared = l
+        .ports
+        .iter()
+        .any(|(n, k, _, _)| n == reset && *k == Kind::In);
+    let mut ins: Vec<(&str, usize)> = Vec::new();
+    let mut outs: Vec<(&str, usize)> = Vec::new();
+    for (n, k, w, _) in &l.ports {
+        match k {
+            Kind::In => ins.push((n.as_str(), *w)),
+            _ => outs.push((n.as_str(), *w)),
+        }
+    }
+    let _ = writeln!(
+        o,
+        "-- Generated by txhdl::netlist::lean from unit `{}`.",
+        l.name
+    );
+    let _ = writeln!(o, "namespace {}\n", id(&ns));
+    let _ = writeln!(o, "structure State where");
+    for k in &c.kids {
+        let _ = writeln!(
+            o,
+            "  {} : {}.State",
+            id(&k.name),
+            id(&camel(&k.unit.name))
+        );
+    }
+    let _ = writeln!(o, "deriving Repr, DecidableEq\n");
+    let added_rst: &[(&str, &str)] =
+        if declared { &[] } else { &[(reset, "Bool")] };
+    structure(&mut o, "Inputs", &ins, added_rst);
+    structure(&mut o, "Outputs", &outs, &[]);
+    let inits: Vec<String> = c
+        .kids
+        .iter()
+        .map(|k| {
+            format!("{} := {}.init", id(&k.name), id(&camel(&k.unit.name)))
+        })
+        .collect();
+    let _ = writeln!(
+        o,
+        "/-- The children's states before the first edge. -/\n\
+         def init : State := {{ {} }}\n",
+        inits.join(", ")
+    );
+    let _ = writeln!(
+        o,
+        "/-- One edge: the state after it, the outputs before it, and\n    \
+         whether every check and every assumption held, and which cover\n    \
+         points were reached, out of reset. -/"
+    );
+    let _ = writeln!(
+        o,
+        "structure Result where\n  state : State\n  out : Outputs\n  \
+         asserts : Bool\n  assumes : Bool\n  covers : List String\n"
+    );
+    let _ = writeln!(
+        o,
+        "/-- One rising edge of `{}`: the edge of each child, given what the \
+         netlist joins to its ports. -/",
+        l.name
+    );
+    let _ = writeln!(o, "def step (s' : State) (i' : Inputs) : Result :=");
+    for k in &c.kids {
+        let mut args: Vec<String> = k
+            .ins
+            .iter()
+            .map(|(cp, pp)| format!("{} := i'.{}", id(cp), id(pp)))
+            .collect();
+        if !k.declares_rst {
+            // The reset goes down as the netlist sends it: as the Bool the
+            // parent has, or the one-bit input it declared.
+            let v = if declared {
+                format!("(i'.{} != 0#1)", id(reset))
+            } else {
+                format!("i'.{}", id(reset))
+            };
+            args.push(format!("{} := {v}", id(reset)));
+        }
+        // The only local names of `step` are `s'`, `i'` and one `r_<child>`
+        // for each child. The parent's own names are never locals: a port
+        // is read as `i'.<name>` and driven as a field of the record of
+        // outputs, and the parent has no register, wire or temporary, for
+        // `wiring` refuses each. So `r_<child>` meets no local name of
+        // the parent's: a port named `r_a` beside a child `a` is a field
+        // label of a record next to a local of that name, which Lean
+        // keeps apart (`{ x := x }`). That is stated here and shown by a
+        // test of the printed text only, not elaborated by Lean.
+        // `r_<child>` is no namespace, which `camel` writes without an
+        // underscore, and no name of `SHADOWED`; two children's differ
+        // since their names do.
+        let _ = writeln!(
+            o,
+            "  let {} := {}.step s'.{} {{ {} }}",
+            id(&format!("r_{}", k.name)),
+            id(&camel(&k.unit.name)),
+            id(&k.name),
+            args.join(", ")
+        );
+    }
+    let r = |k: &Kid| id(&format!("r_{}", k.name));
+    let state: Vec<String> = c
+        .kids
+        .iter()
+        .map(|k| format!("{} := {}.state", id(&k.name), r(k)))
+        .collect();
+    let out: Vec<String> = outs
+        .iter()
+        .map(|(n, _)| {
+            let (k, cp) = c
+                .kids
+                .iter()
+                .find_map(|k| {
+                    k.outs.iter().find(|(p, _)| p == *n).map(|(_, cp)| (k, cp))
+                })
+                .expect("every output is driven by a child");
+            format!("{} := {}.out.{}", id(n), r(k), id(cp))
+        })
+        .collect();
+    let all = |f: &str, sep: &str| -> String {
+        c.kids
+            .iter()
+            .map(|k| format!("{}.{f}", r(k)))
+            .collect::<Vec<_>>()
+            .join(sep)
+    };
+    let _ = writeln!(
+        o,
+        "  {{ state := {{ {} }}, out := {{ {} }},\n    asserts := {}, \
+         assumes := {},\n    covers := {} }}\n",
+        state.join(", "),
+        out.join(", "),
+        all("asserts", " && "),
+        all("assumes", " && "),
+        all("covers", " ++ ")
+    );
+    let _ = writeln!(o, "/-- The outputs of a run, edge by edge. -/");
+    let _ = writeln!(
+        o,
+        "def run : State -> List Inputs -> List Outputs\n  \
+         | _, [] => []\n  \
+         | s, i :: is => (step s i).out :: run (step s i).state \
+         is\n"
+    );
+    let _ = writeln!(o, "end {}", id(&ns));
+    o
 }
 
 /// The unit with each channel port as the three plain ports the Verilog

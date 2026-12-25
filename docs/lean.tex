@@ -161,17 +161,28 @@ clock. Its statements are the drives, \code{when!}, \code{case!},
 the table fails with a message that names the first construct it does
 not cover, and never with a wrong model.
 
+A unit of children and nothing else is covered too (issue~2112), when
+each child is admitted on its own and the parent only joins them to its
+own ports: its model holds the children's models, each printed as it
+is printed alone, and its step calls each child's step with the inputs
+the Verilog joins to the child's ports. A tie, a wire or a channel
+between children, or a child beside logic of the parent's own, is
+refused by name.
+
 There are 55 examples with one process and no foreign module. Of them,
 50 lower 77 units between them, four lower none, and one,
-\code{ex\_clock}, is not built as a program. The gate admits 43 of the
+\code{ex\_clock}, is not built as a program. The gate admits 51 of the
 77 units, listed in
-Table~\ref{tab:l-admitted}, and refuses 34, grouped by reason in
+Table~\ref{tab:l-admitted}, and refuses 26, grouped by reason in
 Table~\ref{tab:l-refused}. Both tables are rendered from
 \code{docs/lean\_units.tsv}, which records the gate's verdict on every
-one of those units. Eleven of the 43 are switches of \code{ex\_mesh}
+one of those units. Eleven of the 51 are switches of \code{ex\_mesh}
 that have the same model as its first, and a twelfth, the unit
 \code{blinky} of \code{ex\_blinky}, has that of \code{blinky\_sim}.
 Each of the twelve is checked to have it, and is replayed through it.
+The six nodes that hold the switches are units of children joined only
+to their ports: five of the six have the same model as the first, which
+is checked, and Lean elaborates the first.
 
 \begin{table}[t]
 \centering
@@ -207,6 +218,14 @@ build. Its model alone is elaborated, by
 printer raises Lean's recursion depth for the 256-word literal of its
 starting words. A replay that states a memory's changes per edge
 instead is tracked in issue~2112.
+
+The top of \code{ex\_ports}, a wrapper of the subtractor, is admitted with
+the subtractor as its child, and its model alone is elaborated, by
+\code{//lib/examples:ex\_ports\_lean\_test}.
+The subtractor's own replay is of the subtractor alone.
+The wrapper has no replay of its own: the joins from its ports to the
+subtractor are held only by Lean accepting the model, which an
+ill-typed join would fail, and not by a run (issue~2141).
 
 \begin{table}[t]
 \centering
@@ -245,7 +264,19 @@ response one at each of six nodes, are one unit too, since a node's
 column and row are inputs. The first is replayed alone, over a run that
 moves a packet from each input and chooses the room of each output, and
 the same program lowers the lattice and checks that each of the others
-has the first one's model, but for the name. The gate
+has the first one's model, but for the name. The six nodes that hold
+the switches, each a request and a response switch joined only to the
+node's ports, are admitted as units of children: a second program
+lowers the lattice and checks that each node has the first node's model,
+but for the names, comparing the whole text of the model, and Lean
+elaborates that model. A node with two joins swapped, planted by the
+program, has another text. A node has no replay of its own, as the
+wrapper of \code{ex\_ports} has none: its two switches are replayed
+alone, and the joins of the node's ports to them are held only by Lean
+accepting the model, which catches an ill-typed join and no other: a
+swap of two channels of one type, made alike in all six nodes, is not
+caught, since the six are compared only with each other (issue~2141). The lattice itself,
+whose nodes are joined by channels, is refused. The gate
 has a row for each of the two forms the switch needs: a zero extension
 on the left of a comparison (\code{compare\_zext}), for a route read
 from a part of the packet, and a choice under a bitwise operator
@@ -286,10 +317,12 @@ transition to the wrong state or a loop one turn short, and each run is
 checked to reach every state or wait of its process.
 
 Most refusals now are of two kinds: expression forms still outside the
-gate's table, which keep most of the units with channels out, and
-child units,
-which would need their models joined. Widening the gate for
-them is issue~2112. Units of several processes and units with a
+gate's table, a literal in a comparison and a bitwise condition among
+them, which keep most of the units with channels out, and child units,
+of which those whose children are joined only to the parent's ports are
+admitted, and the rest wait for the channel between children, the
+constant tie and the units under them. Widening the
+gate for them is issue~2112. Units of several processes and units with a
 foreign module are outside the survey altogether.
 
 \section{Where the Model Stops}

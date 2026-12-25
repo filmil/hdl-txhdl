@@ -1418,6 +1418,21 @@ lean_check(
     srcs = [":ex_cast_lean"],
 )
 
+# The top of ex_ports, a wrapper of the subtractor, admitted by the Lean
+# gate with the subtractor as its child: its model alone is elaborated,
+# the subtractor's replay being a run of the subtractor alone (issue 2112).
+genrule(
+    name = "ex_ports_lean",
+    outs = ["ex_ports_model.lean"],
+    cmd = "$(execpath :ex_ports) --lean > $@",
+    tools = [":ex_ports"],
+)
+
+lean_check(
+    name = "ex_ports_lean_test",
+    srcs = [":ex_ports_lean"],
+)
+
 # The binary that prints an example's replay, where it is not the
 # example's own: ex_cheat.rs is shown whole in the tutorial and the cheat
 # sheet, so its run for the replay is in a binary of its own.
@@ -1739,6 +1754,20 @@ lean_check(
         ":ex_mesh_replay_wrong_" + which: "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected"
         for which in _MESH_WRONG
     },
+)
+
+# The composed model of a node of ex_mesh (issue 2112): Lean elaborates
+# it, and the binary asserts that the six nodes have it.
+genrule(
+    name = "ex_mesh_node_model",
+    outs = ["ex_mesh_node_model.lean"],
+    cmd = "$(execpath :ex_mesh_node_lean) > $@",
+    tools = [":ex_mesh_node_lean"],
+)
+
+lean_check(
+    name = "ex_mesh_node_lean_test",
+    srcs = [":ex_mesh_node_model"],
 )
 
 [genrule(
@@ -2251,6 +2280,23 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# The model of a node of ex_mesh's lattice, a unit of two switches joined
+# only to its own ports, and the six nodes held to it (issue 2112).
+rust_binary(
+    name = "ex_mesh_node_lean",
+    srcs = [
+        "ex_mesh.rs",
+        "ex_mesh_node_lean.rs",
+    ],
+    crate_root = "ex_mesh_node_lean.rs",
+    edition = "2021",
+    deps = [
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # Arrays of ports inside a struct of ports, and field paths in an array
 # passed to a child (issue 1636):
 #   bazel run //lib/examples:ex_port_arrays
@@ -2331,6 +2377,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_cond_bitwise_lean.rs",
         "ex_alu_lean.rs",
         "ex_mesh_lean.rs",
+        "ex_mesh_node_lean.rs",
         "ex_group.rs",
         "ex_port_arrays.rs",
         "ex_value_arrays.rs",
