@@ -2972,6 +2972,14 @@ impl Lowered {
             Expr::Num(_) => 0,
             Expr::Bits(w, _) => *w,
             Expr::Bin(..) if e.is_bool() => 1,
+            // A shift is as wide as what it shifts, however wide its
+            // amount is (issue 2152). A bare number that is shifted has
+            // no width of its own, and both emitters write it at its
+            // amount's.
+            Expr::Bin("<<" | ">>" | ">>>", a, b) => match self.ewidth(a) {
+                0 => self.ewidth(b),
+                w => w,
+            },
             Expr::Bin(_, a, b) | Expr::Cond(_, a, b) => {
                 self.ewidth(a).max(self.ewidth(b))
             }
