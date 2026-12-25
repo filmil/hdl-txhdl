@@ -401,6 +401,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# A shift by an amount wider than its value is as wide as the value, in
+# Verilog and in VHDL, as in the Rust run (issue 2152).
+rust_test(
+    name = "shift_width_test",
+    srcs = ["tests/shift_width.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # A choice on a configuration constant: folded when its selector is a
 # bare literal, legal VHDL when it is not (issue 2069).
 rust_test(
