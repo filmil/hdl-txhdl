@@ -16,6 +16,8 @@ pub struct Shift {
     pub cat: Reg<U<12>>,
     pub named: Reg<U<8>>,
     pub kept: Reg<U<12>>,
+    pub right: Reg<U<12>>,
+    pub down: Reg<U<8>>,
 }
 
 #[lower]
@@ -31,6 +33,8 @@ impl Unit for Shift {
                 cat: x.concat::<8, 12>((x << (d.raw() as usize)).zext::<8>()),
                 named: s.zext::<8>(),
                 kept: x.concat::<8, 12>(x.sra(d.raw() as usize).zext::<8>()),
+                right: x.concat::<8, 12>((x >> (d.raw() as usize)).zext::<8>()),
+                down: (x >> (d.raw() as usize)).zext::<8>(),
             });
             q.set(self.ext.get());
         }
@@ -38,12 +42,13 @@ impl Unit for Shift {
 }
 
 /// The registers after an edge with `a` and the amount `n` at the inputs.
-fn after(a: u8, n: u8) -> [u128; 4] {
+fn after(a: u8, n: u8) -> [u128; 6] {
     let (a_out, a_in) = signal::<U<4>, DefaultClock>();
     let (n_out, n_in) = signal::<U<8>, DefaultClock>();
     let (q_out, _q) = signal::<U<8>, DefaultClock>();
     let mut unit = Shift::default();
-    let (ext, cat, named, kept) = (unit.ext, unit.cat, unit.named, unit.kept);
+    let (ext, cat, named) = (unit.ext, unit.cat, unit.named);
+    let (kept, right, down) = (unit.kept, unit.right, unit.down);
     let mut sim = Running::new(unit.run((a_in, n_in), q_out));
     a_out.set(U::from(a));
     n_out.set(U::from(n));
@@ -54,15 +59,17 @@ fn after(a: u8, n: u8) -> [u128; 4] {
         cat.get().raw(),
         named.get().raw(),
         kept.get().raw(),
+        right.get().raw(),
+        down.get().raw(),
     ]
 }
 
 #[test]
 fn the_rust_run_cuts_a_shift_at_its_value() {
-    assert_eq!(after(15, 1), [14, 0xf0e, 14, 0xf0f]);
+    assert_eq!(after(15, 1), [14, 0xf0e, 14, 0xf0f, 0xf07, 7]);
     // Past the value's width, and an amount only eight bits can hold.
-    assert_eq!(after(15, 4), [0, 0xf00, 0, 0xf0f]);
-    assert_eq!(after(9, 16), [0, 0x900, 0, 0x90f]);
+    assert_eq!(after(15, 4), [0, 0xf00, 0, 0xf0f, 0xf00, 0]);
+    assert_eq!(after(9, 16), [0, 0x900, 0, 0x90f, 0x900, 0]);
 }
 
 #[test]
@@ -75,6 +82,8 @@ fn the_verilog_cuts_a_shift_at_its_value() {
         "assign s = (a << n);",
         "named <= {{4{1'b0}}, s};",
         "kept <= {a, {{4{1'b0}}, $unsigned($signed(a) >>> n)}};",
+        "right <= {a, {{4{1'b0}}, (a >> n)}};",
+        "down <= {{4{1'b0}}, (a >> n)};",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
@@ -91,6 +100,8 @@ fn the_vhdl_cuts_a_shift_at_its_value() {
         "named <= resize(s, 8);",
         "kept <= unsigned'(a & resize(unsigned(shift_right(signed(a), \
          to_integer(n))), 8));",
+        "right <= unsigned'(a & resize(shift_right(a, to_integer(n)), 8));",
+        "down <= resize(shift_right(a, to_integer(n)), 8);",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
