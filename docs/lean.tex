@@ -254,9 +254,14 @@ The top of \code{ex\_ports}, a wrapper of the subtractor, is admitted with
 the subtractor as its child, and its model alone is elaborated, by
 \code{//lib/examples:ex\_ports\_lean\_test}.
 The subtractor's own replay is of the subtractor alone.
-The wrapper has no replay of its own: the joins from its ports to the
-subtractor are held only by Lean accepting the model, which an
-ill-typed join would fail, and not by a run (issue~2141).
+The wrapper is also replayed over a run of its own, by
+\code{//lib/examples:ex\_ports\_top\_replay\_test}: the operands come in at
+the wrapper's ports and the replay compares those ports and the child's
+register, by the path \code{diff.count}, on each edge, so the joins from
+the wrapper's ports to the subtractor are held by a run.
+A planted copy swaps the two data joins in the wrapper's call of the
+subtractor, and Lean rejects it for the replay's statement, since the
+first pair of operands, 9 and 4, gives 5 and not 251.
 
 \begin{table}[t]
 \centering
@@ -302,12 +307,10 @@ node's ports, are admitted as units of children: a second program
 lowers the lattice and checks that each node has the first node's model,
 but for the names, comparing the whole text of the model, and Lean
 elaborates that model. A node with two joins swapped, planted by the
-program, has another text. A node has no replay of its own, as the
-wrapper of \code{ex\_ports} has none: its two switches are replayed
-alone, and the joins of the node's ports to them are held only by Lean
-accepting the model, which catches an ill-typed join and no other: a
-swap of two channels of one type, made alike in all six nodes, is not
-caught, since the six are compared only with each other (issue~2141).
+program, has another text. A node has no replay alone, and its
+two switches are replayed alone; the joins of the node's ports to them
+are held by Lean accepting the model, by the comparison of the six, and
+by the replay of the lattice, which is described below.
 The lattice itself, whose nodes are joined by channels and given their
 column and row by constants of its own, is admitted and replayed whole.
 A third program sends a request and a response from every node, so
@@ -320,9 +323,15 @@ gives node 1 another column, a constant of two bits, and one gives node
 3 another row, a constant of one bit, each in the call of its node.
 They show that those two constants are read, and the other ten are read
 in the same way and are not planted.
-The replay does not plant a change of a join inside a node, and no
-traffic goes east or west on the response switches, since every response
-goes from node $k$ to node $k+3$ and so only north or south (issue~2141).
+Two more planted copies change the joins inside node 0.
+One swaps the south and east data joins of its request switch, and one
+swaps the south and local data joins of its response switch, and each is
+rejected for the replay's statement, since the packets that cross those
+inputs in the run arrive with each other's data.
+The joins of the other five nodes are not planted, and no traffic goes
+east or west on the response switches, since every response goes from
+node $k$ to node $k+3$ and so only north or south, so a swap of those
+two joins is not shown.
 The gate
 has a row for each of the two forms the switch needs: a zero extension
 on the left of a comparison (\code{compare\_zext}), for a route read
