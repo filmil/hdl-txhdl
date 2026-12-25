@@ -340,6 +340,7 @@ fn a_comparison_with_a_number_too_wide_is_its_answer() {
 /// that its lowering refuses it.
 macro_rules! refused {
     ($name:ident, $words:literal, |$x:ident, $y:ident, $d:ident| $($e:tt)*) => {
+        #[allow(unused_imports, unused_variables)]
         mod $name {
             use txhdl::comp::{mux, Clock, DefaultClock, In, Out, Reg, Unit};
             use txhdl::types::U;
@@ -411,4 +412,41 @@ refused!(
     a_value_beside_a_number_too_wide,
     "Rust reads the number as 14",
     |x, y, d| mux(x + y == 30, d, d + 1)
+);
+refused!(
+    a_difference_after_raw,
+    "`(a - 4'h1)` in `probe`: Rust computes",
+    |x, y, d| mux(x.raw() - 1 == d.raw(), d, y.zext::<8>())
+);
+refused!(
+    a_product_after_raw,
+    "`(a * 4'h3)` in `probe`: Rust computes",
+    |x, y, d| mux(x.raw() * 3 == d.raw(), d, y.zext::<8>())
+);
+refused!(
+    an_exclusive_or_with_a_number_too_wide,
+    "`(a ^ 5'h10)` in `probe`",
+    |x, y, d| mux((x.raw() ^ 16) == d.raw(), d, y.zext::<8>())
+);
+refused!(
+    a_number_too_wide_divided,
+    "`(5'h10 / a)` in `probe`",
+    |x, y, d| mux(16 / x.raw() == d.raw(), d, y.zext::<8>())
+);
+refused!(
+    a_remainder_of_a_number_too_wide,
+    "`(5'h10 % a)` in `probe`",
+    |x, y, d| mux(16 % x.raw() == d.raw(), d, y.zext::<8>())
+);
+refused!(
+    a_choice_of_a_number_too_wide,
+    "the number 16 needs 5 bits",
+    |x, y, d| if x == y { x.raw() } else { 16 }
+);
+// The offset of the slice is added to the integer (issue 2153).
+refused!(
+    a_computed_bit_of_a_slice,
+    "`(b + 4'h2)` in `probe`: Rust computes",
+    |x, y, d| d.slice::<2, 4>().bit(y.raw() as usize).zext::<8>()
+        + x.zext::<8>()
 );
