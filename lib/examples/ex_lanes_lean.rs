@@ -100,8 +100,9 @@ fn top_replay() {
     // The run reaches what each planted copy of the model changes: the
     // lanes' inputs differ from one another, so a lane that takes its
     // data from the wrong channel gets another lane's value; and what a
-    // lane receives moves on consecutive edges, so a channel that shows
-    // its data an edge late, or not at all, shows in `got`.
+    // lane receives moves on consecutive edges, with a take and an offer
+    // on one edge, so a channel that places an offer before the take has
+    // freed the head, or loses it, shows in `got`.
     let of = |n: &str, f: fn(&Cycle) -> &Vec<(&'static str, u128)>| {
         cycles
             .iter()
