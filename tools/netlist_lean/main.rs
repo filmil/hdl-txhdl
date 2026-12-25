@@ -438,6 +438,7 @@ fn is_ff(kind: &str) -> bool {
         kind,
         "$dff"
             | "$_DFF_P_"
+            | "$_DFFE_PP_"
             | "$_SDFF_PP0_"
             | "$_SDFF_PP1_"
             | "$_SDFF_PN0_"
@@ -960,7 +961,7 @@ impl<'a> Net<'a> {
             }
             other => {
                 return Err(format!(
-                    "the cell type {other} ({}), which the tool does not read; its table: $not $pos $neg $and $or $xor $xnor $add $sub $mul $shl $shr $eq $ne $lt $le $gt $ge $logic_not $logic_and $logic_or $reduce_and $reduce_or $reduce_bool $mux $dff $_BUF_ $_NOT_ $_AND_ $_NAND_ $_OR_ $_NOR_ $_XOR_ $_XNOR_ $_ANDNOT_ $_ORNOT_ $_MUX_ $_NMUX_ $_DFF_P_ $_SDFF_PP0_ $_SDFF_PP1_ $_SDFF_PN0_ $_SDFF_PN1_",
+                    "the cell type {other} ({}), which the tool does not read; its table: $not $pos $neg $and $or $xor $xnor $add $sub $mul $shl $shr $eq $ne $lt $le $gt $ge $logic_not $logic_and $logic_or $reduce_and $reduce_or $reduce_bool $mux $dff $_BUF_ $_NOT_ $_AND_ $_NAND_ $_OR_ $_NOR_ $_XOR_ $_XNOR_ $_ANDNOT_ $_ORNOT_ $_MUX_ $_NMUX_ $_DFF_P_ $_DFFE_PP_ $_SDFF_PP0_ $_SDFF_PP1_ $_SDFF_PN0_ $_SDFF_PN1_",
                     c.name
                 ));
             }
@@ -979,6 +980,16 @@ impl<'a> Net<'a> {
         let d_expr = self.sig(d)?;
         match c.kind.as_str() {
             "$dff" | "$_DFF_P_" => Ok(d_expr),
+            // A register with an enable (issue 2112): it takes D where the
+            // enable is set, and keeps what it holds otherwise. Only the
+            // positive clock and the positive enable are read; the other
+            // polarities, and an enable with a reset, are refused by name
+            // as state the tool does not read.
+            "$_DFFE_PP_" => {
+                let e = self.bit1(self.port(c, "E")?)?;
+                let q = self.sig(self.port(c, "Q")?)?;
+                Ok(format!("(if ({e} != 0#1) then {d_expr} else {q})"))
+            }
             "$_SDFF_PP0_" | "$_SDFF_PP1_" | "$_SDFF_PN0_" | "$_SDFF_PN1_" => {
                 let r = self.bit1(self.port(c, "R")?)?;
                 let active = if c.kind.contains("_PP") {
@@ -1122,6 +1133,10 @@ impl<'a> Net<'a> {
             self.reads_nodes(self.port(c, "D")?, &mut roots)?;
             if c.kind.starts_with("$_SDFF_") {
                 self.reads_nodes(self.port(c, "R")?, &mut roots)?;
+            }
+            if c.kind == "$_DFFE_PP_" {
+                self.reads_nodes(self.port(c, "E")?, &mut roots)?;
+                self.reads_nodes(self.port(c, "Q")?, &mut roots)?;
             }
         }
         let mut stack: Vec<(Node, bool)> =

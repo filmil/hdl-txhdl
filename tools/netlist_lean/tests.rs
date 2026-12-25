@@ -709,7 +709,10 @@ fn a_gate_level_state_cell_is_refused_as_holding_state() {
     // for a port it lacks.
     for kind in [
         "$_DFF_N_",
-        "$_DFFE_PP_",
+        "$_DFFE_PN_",
+        "$_DFFE_NP_",
+        "$_SDFFE_PP0P_",
+        "$_DFFSRE_PPPP_",
         "$_ADFF_PP0_",
         "$_DFFSR_PPP_",
         "$_DLATCH_P_",
@@ -986,4 +989,40 @@ fn a_signed_parameter_of_the_module_is_refused() {
     );
     let e = translate(&net, "Digit", &["rst".to_string()]).unwrap_err();
     assert!(e.contains("a signed module parameter"), "{e}");
+}
+
+/// A register with an enable takes D where the enable is set and holds
+/// what it has otherwise, one bit and a wire of two bits driven bit by
+/// bit (issue 2112).
+#[test]
+fn a_gate_register_with_an_enable_holds_its_value_unless_it_is_set() {
+    let net = "module \\m\n\
+         \x20 wire width 2 input 1 \\a\n\
+         \x20 wire input 2 \\en\n\
+         \x20 wire input 3 \\clk\n\
+         \x20 wire width 2 output 4 \\y\n\
+         \x20 wire width 2 \\q\n\
+         \x20 cell $_DFFE_PP_ $r0\n\
+         \x20   connect \\C \\clk\n\
+         \x20   connect \\D \\a [0]\n\
+         \x20   connect \\E \\en\n\
+         \x20   connect \\Q \\q [0]\n\
+         \x20 end\n\
+         \x20 cell $_DFFE_PP_ $r1\n\
+         \x20   connect \\C \\clk\n\
+         \x20   connect \\D \\a [1]\n\
+         \x20   connect \\E \\en\n\
+         \x20   connect \\Q \\q [1]\n\
+         \x20 end\n\
+         \x20 connect \\y \\q\n\
+         end\n";
+    let out = translate(net, "M", &[]).unwrap();
+    // The enable is `en`, the second wire, and each bit keeps its own.
+    for bit in 0..2 {
+        let want = format!(
+            "(if (w1 != 0#1) then (w0.extractLsb' {bit} 1) else \
+             (w4.extractLsb' {bit} 1))"
+        );
+        assert!(out.contains(&want), "{want}:\n{out}");
+    }
 }
