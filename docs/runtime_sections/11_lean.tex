@@ -212,12 +212,27 @@ which are pulses of the step they are asserted in, from
 where a waveform samples them. A part whose name another port already
 has is refused, since the model would declare it twice.
 
+A field that is neither a register nor a memory is refused, by name: a
+wire of the unit's own, or a constant. A \code{PhantomData} is not one
+of them. It holds a type argument and no value, so its type says that
+the netlist has no such field, and it reaches neither emitter nor the
+gate.
+
+An \code{if} may have one or more arms: the row \code{else\_if} is
+an arm past the first, which is taken only where no arm before it was,
+in Lean as in Verilog. An arm may hold what the first may, so an output
+driven in any of them is refused, as a wire is driven once, outside the
+chain. The row \code{cond\_not} is \code{\~{}} of a one-bit name, once
+or more, as a condition or an operand of \code{\&\&} or \code{||}; at
+one bit it is \code{!}, and a wider name's is refused.
+
 The gate's rows for the conditions of a unit of several waits are
 \code{logic\_nested}, an operand of \code{\&\&} or \code{||} that is
-a name, a comparison, \code{!} of a comparison, or \code{\&\&} and
-\code{||} again; \code{cond\_logic}, a choice on any condition the
-gate admits; \code{cond\_nested}, a literal or a choice as a choice's
-branch; \code{bitwise\_nested}, an operand of a bitwise operator
+a name, a comparison, \code{!} of a comparison, \code{\~{}} of a
+one-bit name, once or more, or \code{\&\&} and \code{||} again;
+\code{cond\_logic}, a choice on any condition the gate admits;
+\code{cond\_nested}, a literal or a choice as a choice's branch;
+\code{bitwise\_nested}, an operand of a bitwise operator
 inside another that is one bit wide: a one-bit name, \code{\~{}} of a
 one-bit name or literal, a comparison, or a bitwise operator again;
 \code{bitwise\_cond}, a choice as an operand of a bitwise operator,

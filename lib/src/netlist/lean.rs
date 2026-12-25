@@ -1477,10 +1477,22 @@ impl<'a> Gate<'a> {
                 }
                 self.row("case")
             }
-            Stmt::If(arms, els) if arms.len() == 1 => {
-                self.cond(&arms[0].0)?;
-                for s in arms[0].1.iter().chain(els) {
+            // An arm past the first is an `else if` (issue 2112, row
+            // `else_if`): its condition counts only where every one before
+            // it failed, in the model as in the Verilog. What an arm may
+            // drive is what the first may.
+            Stmt::If(arms, els) if !arms.is_empty() => {
+                for (c, ss) in arms {
+                    self.cond(c)?;
+                    for s in ss {
+                        self.stmt(s, false)?;
+                    }
+                }
+                for s in els {
                     self.stmt(s, false)?;
+                }
+                if arms.len() > 1 {
+                    self.row("else_if")?;
                 }
                 self.row("if")
             }
@@ -1495,9 +1507,7 @@ impl<'a> Gate<'a> {
             ),
             Stmt::When(..) => Err("a when! under a condition or empty".into()),
             Stmt::Case(..) => Err("a case! under a condition or empty".into()),
-            Stmt::If(..) => {
-                Err("an if with no condition, or with an else if".into())
-            }
+            Stmt::If(..) => Err("an if with no condition".into()),
             Stmt::Guard(_) => Err("a guard (several waits)".into()),
         }
     }
@@ -1625,7 +1635,8 @@ impl<'a> Gate<'a> {
     }
 
     /// A condition: a name, a comparison, `&&` or `||` of names, `!`
-    /// of a comparison, or a bitwise operator over one-bit operands.
+    /// of a comparison, `~` of a one-bit name, or a bitwise operator over
+    /// one-bit operands.
     fn cond(&mut self, c: &Expr) -> Result<(), String> {
         match c {
             Expr::Name(n) => self.name(n),
@@ -1643,16 +1654,32 @@ impl<'a> Gate<'a> {
                     self.compare(x, y)?;
                     self.row("not_bool")
                 }
-                _ => Err(format!("`!` of {}", kind(a))),
+                a => {
+                    self.not_bit(a)?;
+                    self.row("cond_not")
+                }
             },
             c => Err(format!("{} as a condition", kind(c))),
         }
     }
 
+    /// What `~` stands before in a condition (issue 2112, `cond_not`): a
+    /// one-bit name, or `~` of one again. At one bit `~` is `!`; a wider
+    /// name's `~` is not nought unless every bit is set, which is seldom
+    /// what a condition means, so it stays refused.
+    fn not_bit(&mut self, x: &Expr) -> Result<(), String> {
+        match x {
+            Expr::Name(n) if self.width(n) == 1 => self.name(n),
+            Expr::Not(y) if !y.is_bool() => self.not_bit(y),
+            x => Err(format!("`!` of {}", kind(x))),
+        }
+    }
+
     /// `&&` or `||` of two operands: names, which is the row `logic`, or
-    /// conditions themselves, comparisons, `!` of one, or `&&` and `||`
-    /// again, which is `logic_nested`. The Verilog writer prints each as
-    /// Verilog's logical operator, a one-bit value, and so does the model.
+    /// conditions themselves, comparisons, `!` of one, `~` of a one-bit
+    /// name, or `&&` and `||` again, which is `logic_nested`. The Verilog
+    /// writer prints each as Verilog's logical operator, a one-bit value,
+    /// and so does the model.
     fn logic(&mut self, a: &Expr, b: &Expr) -> Result<(), String> {
         let named = |x: &Expr| matches!(x, Expr::Name(_));
         if named(a) && named(b) {
@@ -1668,7 +1695,8 @@ impl<'a> Gate<'a> {
                 }
                 Expr::Bin("&&" | "||", p, q) => self.logic(p, q),
                 Expr::Not(y)
-                    if matches!(&**y,
+                    if matches!(&**y, Expr::Name(_) | Expr::Not(_))
+                        || matches!(&**y,
                     Expr::Bin(op, ..) if Self::compare_op(op)) =>
                 {
                     self.cond(x)
