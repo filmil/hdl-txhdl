@@ -417,11 +417,13 @@ fn walk_for(
         ));
     }
     // The last value the counter takes: `hi` itself for `..=`, one
-    // less otherwise.
-    let last_text = if closed {
-        format!("({})", text(&hi))
-    } else {
-        format!("(({}) - 1)", text(&hi))
+    // less otherwise. The less one goes under a computed bound's
+    // `.raw()`, where it is the bound's own arithmetic; it is read only
+    // once the range is known to hold a value, so it does not wrap.
+    let last_text = match (closed, before_raw(&hi)) {
+        (true, _) => format!("({})", text(&hi)),
+        (false, Some(n)) => format!("(({}) - 1).raw()", text(&hi[..n])),
+        (false, None) => format!("(({}) - 1)", text(&hi)),
     };
     last_text
         .parse::<TokenStream>()
@@ -1265,22 +1267,66 @@ fn register_read(ts: &[TokenTree]) -> Option<String> {
 /// A bound with its integer clothing off. A register's value is a
 /// `U`, and Rust's range wants an integer, so a bound on a register
 /// is written `self.name.get().raw() as usize`; the netlist compares
-/// the register itself, so the cast and the `raw` come off.
+/// the register itself, so the cast and the `raw` come off. The `raw`
+/// of a computed bound, `(self.n.get() - 4).raw() as usize`, stays: it
+/// cuts the bound to its own width, which a comparison with a wider
+/// counter or number would not (issue 2151).
 fn unwrapped(mut ts: Vec<TokenTree>) -> Vec<TokenTree> {
     let n = ts.len();
     if n >= 2 && is_ident(&ts[n - 2], "as") && is_ident(&ts[n - 1], "usize") {
         ts.truncate(n - 2);
-        let n = ts.len();
-        if n >= 3
-            && matches!(&ts[n - 3], TokenTree::Punct(p) if p.as_char() == '.')
-            && is_ident(&ts[n - 2], "raw")
-            && matches!(&ts[n - 1], TokenTree::Group(g)
-                    if g.delimiter() == Delimiter::Parenthesis)
-        {
-            ts.truncate(n - 3);
+        if let Some(n) = ends_in_raw(&ts) {
+            // A register read as it stands: a path, an index of it, and
+            // a call with nothing in it.
+            let read = |t: &TokenTree| match t {
+                TokenTree::Punct(p) => p.as_char() == '.',
+                TokenTree::Group(g) => {
+                    g.delimiter() == Delimiter::Bracket || g.stream().is_empty()
+                }
+                TokenTree::Ident(_) | TokenTree::Literal(_) => true,
+            };
+            if ts[..n].iter().all(read) {
+                ts.truncate(n);
+            }
         }
     }
     ts
+}
+
+/// Where the `.raw()` that ends a bound begins, if one ends it.
+fn ends_in_raw(ts: &[TokenTree]) -> Option<usize> {
+    let n = ts.len().checked_sub(3)?;
+    let raw = matches!(&ts[n], TokenTree::Punct(p) if p.as_char() == '.')
+        && is_ident(&ts[n + 1], "raw")
+        && matches!(&ts[n + 2], TokenTree::Group(g)
+                if g.delimiter() == Delimiter::Parenthesis);
+    raw.then_some(n)
+}
+
+/// The length of what a bound's last `.raw()` is read of, if that is
+/// the whole of the bound, `(self.n.get() - 4).raw()`, and not the last
+/// term of it, `K + self.n.get().raw()`.
+fn before_raw(ts: &[TokenTree]) -> Option<usize> {
+    let n = ends_in_raw(ts)?;
+    let mut generic = 0;
+    let mut whole = true;
+    for (i, t) in ts[..n].iter().enumerate() {
+        let TokenTree::Punct(p) = t else { continue };
+        match p.as_char() {
+            '.' | ':' => {}
+            // The angles of a turbofish, `zext::<8>()`.
+            '<' if generic > 0
+                || matches!(ts[..i].last(), Some(TokenTree::Punct(q))
+                    if q.as_char() == ':') =>
+            {
+                generic += 1
+            }
+            '>' if generic > 0 => generic -= 1,
+            _ if generic > 0 => {}
+            _ => whole = false,
+        }
+    }
+    whole.then_some(n)
 }
 /// The terms of `e` taken apart at its top-level `&&`s: the Rust
 /// source of a netlist expression, `NlE::bin("&&", a, b)`, is `a` and
