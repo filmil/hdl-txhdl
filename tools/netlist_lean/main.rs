@@ -338,12 +338,14 @@ fn parse(text: &str) -> Result<Module> {
                 let Some(c) = cell.as_mut() else {
                     // A parameter of the module itself, which `chparam` has
                     // set (issue 2112): every width in the netlist is a
-                    // number already, so only its value is read, as one,
-                    // and set aside. It is a record and is checked against
-                    // nothing: a `chparam` that had failed to set it would
-                    // leave the default, and the netlist's widths, which
-                    // are what the model is held to, would then differ
-                    // from the model's, which Lean refuses.
+                    // number already, so the line is read as exactly
+                    // `parameter \NAME VALUE`, its value as a number, and set
+                    // aside. It is a record, checked against nothing here.
+                    // The build checks the line against the width the target
+                    // names: absent or 1 at width 1, the Verilog's own
+                    // default, where the proof does not depend on `chparam`
+                    // at all, and `\W 2` at width 2, which Lean's check of
+                    // the widths holds as well.
                     if module.is_none() {
                         return Err("a parameter outside a module".into());
                     }
@@ -353,6 +355,22 @@ fn parse(text: &str) -> Result<Module> {
                         ));
                     }
                     let v = toks.get(2).ok_or("a parameter without a value")?;
+                    let name = toks[1].strip_prefix('\\').unwrap_or("");
+                    if name.is_empty()
+                        || !name.chars().all(|c| {
+                            c.is_ascii_alphanumeric() || "_$.".contains(c)
+                        })
+                    {
+                        return Err(format!(
+                            "a module parameter that is no name: {line}"
+                        ));
+                    }
+                    if toks.len() != 3 {
+                        return Err(format!(
+                            "a module parameter with more than a name and \
+                             a value: {line}"
+                        ));
+                    }
                     param_value(v)
                         .map_err(|e| format!("a module parameter: {e}"))?;
                     continue;
@@ -981,10 +999,13 @@ impl<'a> Net<'a> {
         match c.kind.as_str() {
             "$dff" | "$_DFF_P_" => Ok(d_expr),
             // A register with an enable (issue 2112): it takes D where the
-            // enable is set, and keeps what it holds otherwise. Only the
-            // positive clock and the positive enable are read; the other
-            // polarities, and an enable with a reset, are refused by name
-            // as state the tool does not read.
+            // enable is set, and keeps what it holds otherwise. Of the
+            // registers with an enable only this one, the positive clock
+            // and the positive enable, is read; a synchronous reset is read
+            // on its own, in the four `$_SDFF_` cells without an enable;
+            // every other register cell, the other enable polarities, an
+            // enable with a reset, an asynchronous reset, is refused by
+            // name as state the tool does not read.
             "$_DFFE_PP_" => {
                 let e = self.bit1(self.port(c, "E")?)?;
                 let q = self.sig(self.port(c, "Q")?)?;

@@ -711,6 +711,7 @@ fn a_gate_level_state_cell_is_refused_as_holding_state() {
         "$_DFF_N_",
         "$_DFFE_PN_",
         "$_DFFE_NP_",
+        "$_DFFE_NN_",
         "$_SDFFE_PP0P_",
         "$_DFFSRE_PPPP_",
         "$_ADFF_PP0_",
@@ -1025,4 +1026,72 @@ fn a_gate_register_with_an_enable_holds_its_value_unless_it_is_set() {
         );
         assert!(out.contains(&want), "{want}:\n{out}");
     }
+}
+
+/// A register of one bit with an enable, a whole wire of its own: it takes
+/// D where the enable is set and holds what it has.
+#[test]
+fn a_one_bit_register_with_an_enable_is_a_wire_of_its_own() {
+    let net = "module \\m\n\
+         \x20 wire input 1 \\a\n\
+         \x20 wire input 2 \\en\n\
+         \x20 wire input 3 \\clk\n\
+         \x20 wire output 4 \\y\n\
+         \x20 wire \\q\n\
+         \x20 cell $_DFFE_PP_ $r\n\
+         \x20   connect \\C \\clk\n\
+         \x20   connect \\D \\a\n\
+         \x20   connect \\E \\en\n\
+         \x20   connect \\Q \\q\n\
+         \x20 end\n\
+         \x20 connect \\y \\q\n\
+         end\n";
+    let out = translate(net, "M", &[]).unwrap();
+    assert!(out.contains("(if (w1 != 0#1) then w0 else w4)"), "{out}");
+}
+
+/// A register with an enable that nothing else reads: its own value is
+/// read for the hold, so its wire is bound all the same.
+#[test]
+fn a_register_with_an_enable_that_nothing_reads_is_still_bound() {
+    let net = "module \\m\n\
+         \x20 wire input 1 \\a\n\
+         \x20 wire input 2 \\en\n\
+         \x20 wire input 3 \\clk\n\
+         \x20 wire output 4 \\y\n\
+         \x20 wire \\q\n\
+         \x20 cell $_DFFE_PP_ $r\n\
+         \x20   connect \\C \\clk\n\
+         \x20   connect \\D \\a\n\
+         \x20   connect \\E \\en\n\
+         \x20   connect \\Q \\q\n\
+         \x20 end\n\
+         \x20 connect \\y \\a\n\
+         end\n";
+    let out = translate(net, "M", &[]).unwrap();
+    assert!(out.contains("let w4 : BitVec 1 := s."), "{out}");
+    assert!(out.contains("(if (w1 != 0#1) then w0 else w4)"), "{out}");
+}
+
+/// A line of the module's parameter is exactly `parameter \NAME VALUE`.
+#[test]
+fn a_parameter_line_of_another_form_is_refused() {
+    let with = |line: &str| {
+        DIGIT
+            .replace("module \\digit\n", &format!("module \\digit\n  {line}\n"))
+    };
+    for (line, why) in [
+        ("parameter \\W", "a parameter without a value"),
+        ("parameter \\W 2 3", "more than a name and a value"),
+        ("parameter W 2", "is no name"),
+        ("parameter \\ 2", "is no name"),
+    ] {
+        let e =
+            translate(&with(line), "Digit", &["rst".to_string()]).unwrap_err();
+        assert!(e.contains(why), "{line}: {e}");
+    }
+    let before =
+        DIGIT.replace("module \\digit\n", "parameter \\W 2\nmodule \\digit\n");
+    let e = translate(&before, "Digit", &["rst".to_string()]).unwrap_err();
+    assert!(e.contains("a parameter outside a module"), "{e}");
 }
