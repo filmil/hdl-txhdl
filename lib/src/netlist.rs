@@ -6808,6 +6808,12 @@ mod tests {
             inline_bind("f_y", Expr::name("a"), 3),
             Expr::Name(n) if n == "a"
         ));
+        // Nor does the mark of a `.raw()` on a name (issue 2151).
+        let raw = inline_bind("f_z", Expr::raw(Expr::name("a")), 2);
+        assert!(
+            matches!(&raw, Expr::Raw(x) if matches!(&**x, Expr::Name(_))),
+            "{raw:?}"
+        );
         let w = inline_bind("f_x", sum(), 2);
         assert!(matches!(&w, Expr::Name(n) if n == "f_x_i1"), "{w:?}");
         let wires = inlined_end();

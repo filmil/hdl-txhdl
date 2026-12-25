@@ -17,7 +17,12 @@
 //! Rust. VHDL does not resize a value to its target, so an integer driven
 //! into another width, or joined by `&`, `|`, `^` or a choice to one of
 //! another width, is extended here.
-use super::{Expr, Lowered, Stmt, Target};
+//!
+//! What the netlist cannot follow is refused, naming the expression and
+//! what to write: arithmetic on an integer, which Rust does in 128 bits or
+//! the integer's own, and a number too wide for the value beside it. An
+//! integer compared with such a number is the one answer it can have.
+use super::{vexpr, Expr, Lowered, Stmt, Target};
 
 /// What Rust holds a value as.
 #[derive(Clone, Copy, PartialEq)]
@@ -46,6 +51,25 @@ struct Settler<'a> {
     l: &'a Lowered,
     /// The named wires that hold integers, `let s = x.raw() & 3`.
     raw: Vec<String>,
+    /// Whether `raw` is complete, so that what is wrong can be refused.
+    known: bool,
+}
+
+/// How many bits the number `k` needs.
+fn bits_of(k: u128) -> usize {
+    128 - k.leading_zeros() as usize
+}
+
+/// What an integer below `k`, on the left of `op`, compared with `k`
+/// gives, or on the right when `turned`; none for no comparison.
+fn below(op: &str, turned: bool) -> Option<bool> {
+    match op {
+        "==" => Some(false),
+        "!=" => Some(true),
+        "<" | "<=" => Some(!turned),
+        ">" | ">=" => Some(turned),
+        _ => None,
+    }
 }
 
 impl Lowered {
@@ -57,6 +81,7 @@ impl Lowered {
         let mut s = Settler {
             l: &self,
             raw: Vec::new(),
+            known: false,
         };
         // Which wires hold integers, first, and until no more are found:
         // a helper's wires are listed after the `let` that calls it, so
@@ -73,6 +98,7 @@ impl Lowered {
             }
             s.raw.extend(found);
         }
+        s.known = true;
         for (_, e) in &mut wires {
             // A named wire is declared at its value's own width, so it is
             // the cut. The lowering refuses a type on a `let`, so none is
@@ -180,7 +206,11 @@ impl Settler<'_> {
             }
             Expr::Bin("<<" | ">>" | ">>>", a, b) => {
                 self.settle(b, true);
-                self.settle(a, false)
+                let held = self.settle(a, false);
+                if held == Held::Raw && matches!(e, Expr::Bin("<<", ..)) {
+                    self.refuse_arithmetic(e);
+                }
+                held
             }
             Expr::Index(a, i) => {
                 self.settle(a, false);
@@ -188,11 +218,26 @@ impl Settler<'_> {
                 Held::Own
             }
             Expr::Bin(op, a, b) => {
+                let op = *op;
                 let held = self.settle(a, false).with(self.settle(b, false));
-                if matches!(*op, "&" | "|" | "^") && held == Held::Raw {
-                    self.level(a, b);
+                if matches!(op, "&&" | "||") {
+                    return Held::Own;
                 }
-                match *op {
+                if held == Held::Raw {
+                    match op {
+                        "+" | "-" | "*" => self.refuse_arithmetic(e),
+                        "&" => {
+                            self.level(a, b);
+                            self.fit(a, b);
+                        }
+                        "|" | "^" => self.level(a, b),
+                        _ => {}
+                    }
+                }
+                if let Some(one) = self.number(e, held) {
+                    *e = Expr::Bits(1, if one { "1" } else { "0" }.into());
+                }
+                match op {
                     "+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" => held,
                     _ => Held::Own,
                 }
@@ -202,7 +247,18 @@ impl Settler<'_> {
                 self.settle(b, false);
                 Held::Own
             }
-            Expr::Not(a) => self.settle(a, false),
+            Expr::Not(a) => {
+                let truth = a.is_bool();
+                let held = self.settle(a, false);
+                if held == Held::Raw {
+                    self.refuse_arithmetic(e);
+                } else if let (true, Expr::Bits(1, b)) = (truth, &**a) {
+                    // A comparison that has one answer, negated.
+                    let not = if b == "1" { "0" } else { "1" };
+                    *e = Expr::Bits(1, not.into());
+                }
+                held
+            }
             Expr::Slice(a, ..) | Expr::Sext(a, _) | Expr::Zext(a, _) => {
                 self.settle(a, false);
                 Held::Own
@@ -212,10 +268,86 @@ impl Settler<'_> {
                 let held = self.settle(a, false).with(self.settle(b, false));
                 if held == Held::Raw {
                     self.level(a, b);
+                    self.number(e, held);
                 }
                 held
             }
         }
+    }
+
+    /// The number of an `&` with an integer, cut to the integer's width:
+    /// the bits it loses meet noughts.
+    fn fit(&self, a: &mut Expr, b: &mut Expr) {
+        Self::cut(a, self.l.ewidth(b));
+        Self::cut(b, self.l.ewidth(a));
+    }
+
+    fn cut(n: &mut Expr, w: usize) {
+        if let Expr::Num(k) = n {
+            if (1..128).contains(&w) {
+                *k &= (1 << w) - 1;
+            }
+        }
+    }
+
+    /// Looks at a number beside a value that is too narrow for it, in an
+    /// operator or a choice. The answer of a comparison, where the value
+    /// is an integer; refused elsewhere.
+    fn number(&self, e: &Expr, held: Held) -> Option<bool> {
+        let (op, a, b) = match e {
+            Expr::Bin(op, a, b) => (*op, &**a, &**b),
+            Expr::Cond(_, a, b) => ("", &**a, &**b),
+            _ => return None,
+        };
+        let (k, x, turned) = match (a, b) {
+            (Expr::Num(_), Expr::Num(_)) => return None,
+            (x, Expr::Num(k)) => (*k, x, false),
+            (Expr::Num(k), x) => (*k, x, true),
+            _ => return None,
+        };
+        let (w, need) = (self.l.ewidth(x), bits_of(k));
+        if !self.known || w == 0 || need <= w {
+            return None;
+        }
+        if held == Held::Raw {
+            if let Some(one) = below(op, turned) {
+                return Some(one);
+            }
+            panic!(
+                "`{}` in `{}`: the number {k} needs {need} bits, and the \
+                 integer beside it is one of {w} in the netlist, where the \
+                 rest would be lost. Extend the value before its `.raw()`, \
+                 `x.zext::<{need}>().raw()` (issue 2151)",
+                vexpr(e, self.l),
+                self.l.name
+            );
+        }
+        panic!(
+            "`{}` in `{}`: the number {k} needs {need} bits, and the value \
+             beside it has {w}, so Rust reads the number as {}. Write that, \
+             or extend the value, `x.zext::<{need}>()` (issue 2151)",
+            vexpr(e, self.l),
+            self.l.name,
+            k & ((1 << w) - 1)
+        );
+    }
+
+    /// Refuses `e`, which computes with an integer.
+    fn refuse_arithmetic(&self, e: &Expr) {
+        if !self.known {
+            return;
+        }
+        let w = self.l.ewidth(e);
+        panic!(
+            "`{}` in `{}`: Rust computes this on an integer, after a \
+             `.raw()` or an `as`, and keeps bits that the {w} bits of the \
+             netlist lose. Compute first, at the width you need, and take \
+             `.raw()` last, `(x.zext::<{}>() + 1).raw()` or `(!x).raw()` \
+             (issue 2151)",
+            vexpr(e, self.l),
+            self.l.name,
+            w + 1
+        );
     }
 
     /// Two integers that are to be of one width: the narrower extended.

@@ -10,7 +10,7 @@ use txhdl::comp::trace::stop;
 use txhdl::comp::{
     mux, signal, Clock, DefaultClock, In, Out, Reg, Running, Unit,
 };
-use txhdl::types::U;
+use txhdl::types::{Bit, U};
 use txhdl::{lower, with, Trace};
 
 /// An integer from a helper with a `let`, which is a wire of the unit.
@@ -18,6 +18,18 @@ use txhdl::{lower, with, Trace};
 fn mix(v: U<4>) -> u128 {
     let t = v.raw() | 2;
     t ^ (t >> 1)
+}
+
+/// A helper the unit does not see the body of, as one in another file.
+mod far {
+    use txhdl::lower;
+    use txhdl::types::U;
+
+    #[lower]
+    pub fn gray(v: U<4>) -> u128 {
+        let t = v.raw();
+        t ^ (t >> 1)
+    }
 }
 
 #[derive(Trace, Default)]
@@ -35,6 +47,7 @@ pub struct Cut {
     pub through: Reg<U<8>>,
     pub late: Reg<U<8>>,
     pub via: Reg<U<8>>,
+    pub far: Reg<U<8>>,
 }
 
 // `acc = acc | ..`: the lowering takes no `|=`.
@@ -64,6 +77,7 @@ impl Unit for Cut {
             let late = acc & d.raw();
             // The helper's wire is listed after this one, which reads it.
             let via = mix(x);
+            let code = far::gray(x);
             with!(self <= {
                 sum: (x + y).raw(),
                 eq: mux((x + y).raw() == d.raw(), d, d + 1),
@@ -78,6 +92,7 @@ impl Unit for Cut {
                 through: met,
                 late: late,
                 via: via,
+                far: code,
             });
             q.set(self.sum.get());
         }
@@ -85,7 +100,7 @@ impl Unit for Cut {
 }
 
 /// The registers after an edge with `a`, `b` and `c` at the inputs.
-fn after(a: u8, b: u8, c: u8) -> [u128; 13] {
+fn after(a: u8, b: u8, c: u8) -> [u128; 14] {
     let (a_out, a_in) = signal::<U<4>, DefaultClock>();
     let (b_out, b_in) = signal::<U<4>, DefaultClock>();
     let (c_out, c_in) = signal::<U<8>, DefaultClock>();
@@ -104,6 +119,7 @@ fn after(a: u8, b: u8, c: u8) -> [u128; 13] {
         unit.through,
         unit.late,
         unit.via,
+        unit.far,
     ];
     let cut = unit.cut;
     let mut sim = Running::new(unit.run((a_in, b_in, c_in), q_out));
@@ -112,9 +128,9 @@ fn after(a: u8, b: u8, c: u8) -> [u128; 13] {
     c_out.set(U::from(c));
     sim.cycle();
     stop();
-    let mut all = [0; 13];
-    all[..12].copy_from_slice(&regs.map(|r| r.get().raw()));
-    all[12] = cut.get().raw();
+    let mut all = [0; 14];
+    all[..13].copy_from_slice(&regs.map(|r| r.get().raw()));
+    all[13] = cut.get().raw();
     all
 }
 
@@ -124,10 +140,13 @@ fn the_rust_run_cuts_at_raw() {
     // 7, and not the 15 that the carry shifted down would make it.
     assert_eq!(
         after(15, 15, 14),
-        [14, 14, 14, 0, 15, 15, 15, 15, 7, 14, 14, 8, 2]
+        [14, 14, 14, 0, 15, 15, 15, 15, 7, 14, 14, 8, 8, 2]
     );
     // 9 + 8 is 1: the amount is one, not seventeen.
-    assert_eq!(after(9, 8, 9), [1, 10, 9, 18, 9, 9, 9, 9, 0, 9, 9, 14, 1]);
+    assert_eq!(
+        after(9, 8, 9),
+        [1, 10, 9, 18, 9, 9, 9, 9, 0, 9, 9, 14, 13, 1]
+    );
 }
 
 #[test]
@@ -151,6 +170,8 @@ fn the_verilog_has_a_wire_for_each_cut() {
         "through <= met;",
         "= ({{4{1'b0}}, acc_l",
         "via <= {{4{1'b0}}, via_w};",
+        // Read twice in the helper, and no wire: a name is a name.
+        "assign code = (a ^ (a >> 4'h1));",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
@@ -241,3 +262,153 @@ fn a_computed_bound_is_cut_where_it_is_compared() {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
 }
+
+/// An integer compared with a number too wide for it has one answer.
+#[derive(Trace, Default)]
+pub struct Fold {
+    pub eq: Reg<Bit>,
+    pub ne: Reg<Bit>,
+    pub lt: Reg<Bit>,
+    pub ge: Reg<Bit>,
+    pub gt: Reg<Bit>,
+    pub le: Reg<Bit>,
+    pub not: Reg<Bit>,
+    pub and: Reg<U<4>>,
+}
+
+#[lower]
+impl Unit for Fold {
+    async fn run(&mut self, (a, b): (In<U<4>>, In<U<4>>), q: Out<Bit>) {
+        loop {
+            DefaultClock::rising().await;
+            let x = a.get();
+            let y = b.get();
+            with!(self <= {
+                eq: Bit::from((x + y).raw() == 30),
+                ne: Bit::from((x + y).raw() != 30),
+                lt: Bit::from(x.raw() < 16),
+                ge: Bit::from(x.raw() >= 16),
+                gt: Bit::from(16 > x.raw()),
+                le: Bit::from(16 <= x.raw()),
+                not: Bit::from(!(x.raw() < 16)),
+                and: x.raw() & 19,
+            });
+            q.set(self.eq.get());
+        }
+    }
+}
+
+#[test]
+fn a_comparison_with_a_number_too_wide_is_its_answer() {
+    let (a_out, a_in) = signal::<U<4>, DefaultClock>();
+    let (b_out, b_in) = signal::<U<4>, DefaultClock>();
+    let (q_out, _q) = signal::<Bit, DefaultClock>();
+    let mut unit = Fold::default();
+    let regs = [
+        unit.eq, unit.ne, unit.lt, unit.ge, unit.gt, unit.le, unit.not,
+    ];
+    let and = unit.and;
+    let mut sim = Running::new(unit.run((a_in, b_in), q_out));
+    a_out.set(U::from(15u8));
+    b_out.set(U::from(15u8));
+    sim.cycle();
+    stop();
+    let want = [false, true, true, false, true, false, false];
+    assert_eq!(regs.map(|r| r.get().to_bool()), want);
+    assert_eq!(and.get().raw(), 3);
+    let net = Fold::lowered("fold");
+    let (v, h) = (net.verilog(), net.vhdl());
+    let names = ["eq", "ne", "lt", "ge", "gt", "le", "not"];
+    for (n, one) in names.iter().zip(want) {
+        let one = u8::from(one);
+        let line = |t: &str, x: String| {
+            assert!(
+                t.lines()
+                    .any(|l| l.contains(n) && l.trim_end().ends_with(&x)),
+                "no `{n}{x}` in\n{t}"
+            );
+        };
+        line(&v, format!(" <= 1'b{one};"));
+        line(&h, format!(" <= '{one}';"));
+    }
+    // What an `&` loses meets noughts.
+    assert!(h.contains("<= (a and to_unsigned(3, 4));"), "in\n{h}");
+    assert!(!h.contains("to_unsigned(30") && !h.contains("to_unsigned(16"));
+}
+
+/// A unit that drives its register with one expression, and the test
+/// that its lowering refuses it.
+macro_rules! refused {
+    ($name:ident, $words:literal, |$x:ident, $y:ident, $d:ident| $($e:tt)*) => {
+        mod $name {
+            use txhdl::comp::{mux, Clock, DefaultClock, In, Out, Reg, Unit};
+            use txhdl::types::U;
+            use txhdl::{lower, Trace};
+
+            #[derive(Trace, Default)]
+            pub struct Probe {
+                pub r: Reg<U<8>>,
+            }
+
+            #[lower]
+            impl Unit for Probe {
+                async fn run(
+                    &mut self,
+                    (a, b, c): (In<U<4>>, In<U<4>>, In<U<8>>),
+                    q: Out<U<8>>,
+                ) {
+                    loop {
+                        DefaultClock::rising().await;
+                        let $x = a.get();
+                        let $y = b.get();
+                        let $d = c.get();
+                        self.r.set($($e)*);
+                        q.set(self.r.get());
+                    }
+                }
+            }
+
+            #[test]
+            #[should_panic(expected = $words)]
+            fn is_refused() {
+                Probe::lowered("probe");
+            }
+        }
+    };
+}
+
+refused!(
+    a_sum_after_raw,
+    "`(a + 4'h1)` in `probe`: Rust computes this on",
+    |x, y, d| mux(x.raw() + 1 == d.raw(), d, y.zext::<8>())
+);
+refused!(
+    a_sum_of_two_integers,
+    "`(a + b)` in `probe`: Rust computes this on",
+    |x, y, d| mux(x.raw() + y.raw() == d.raw(), d, d + 1)
+);
+refused!(
+    a_sum_after_a_cast,
+    "`(a + 4'h1)` in `probe`: Rust computes this on",
+    |x, y, d| mux(x.raw() as usize + 1 == d.raw() as usize, d, y.zext::<8>())
+);
+refused!(
+    a_not_after_raw,
+    "`(~a)` in `probe`: Rust computes this on",
+    |x, y, d| mux(!x.raw() == d.raw(), d, y.zext::<8>())
+);
+refused!(
+    a_left_shift_after_raw,
+    "`(a << 4'h1)` in `probe`: Rust computes",
+    |x, y, d| mux(x.raw() << 1 == d.raw(), d, y.zext::<8>())
+);
+refused!(
+    an_or_with_a_number_too_wide,
+    "x.zext::<5>().raw()",
+    |x, y, d| mux((x.raw() | 16) == d.raw(), d, y.zext::<8>())
+);
+refused!(
+    a_value_beside_a_number_too_wide,
+    "Rust reads the number as 14",
+    |x, y, d| mux(x + y == 30, d, d + 1)
+);
