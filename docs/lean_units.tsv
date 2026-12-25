@@ -32,7 +32,7 @@ ex_loop	merge	admitted	replayed between sources and a sink; output data changed 
 ex_map	decode	an expression form outside the table	& where a name is required, in the wire hit_l0
 ex_mem	scratch	admitted	replayed; four planted copies
 ex_mems	ways	a synchroniser or an array of registers	a synchroniser's registers or an array of registers
-ex_mesh	mesh	admitted	replayed whole, its nodes' channels not compared; a node's column changed in the call of its node
+ex_mesh	mesh	admitted	replayed whole, its nodes' channels not compared; a node's column or a node's row changed in the call of its node
 ex_mesh	mesh_nodes_0	admitted	model elaborated, no replay of its own; its switches are replayed alone
 ex_mesh	mesh_nodes_0_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
 ex_mesh	mesh_nodes_0_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it

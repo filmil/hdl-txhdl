@@ -169,9 +169,11 @@ the Verilog joins to the child's ports.
 A tie, the constant that \code{tie(v)} joins to a child's input, is a wire
 of the parent's that holds the writer's own bits, and the step passes
 those bits as a literal where the input would have come from a port.
-The wire must be as wide as the input, hold nothing but 0s and 1s, and
-be joined only to inputs; any other wire of the parent's is refused by
-name.
+The wire must be as wide as the input, hold nothing but 0s and 1s, be
+joined only to inputs and be taken as a tie by some child's input, and
+share its name with no port of the parent and with no other wire; a
+wire that does not meet them, and any other wire of the parent's, is
+refused by name.
 A wire between children, an unregistered channel, or a child beside
 logic of the parent's own, is refused by name too.
 
@@ -313,9 +315,15 @@ that each of the twelve exits offers, and compares the lattice's own
 ports and the register of each of the twelve switches, by path; the
 channels between the nodes are stated as they start, as for the lanes'
 ring.
-A planted copy that gives node 1 another column in the call of its node
-is rejected for the replay's statement, so the constants are read.
-The replay does not hold the joins inside a node (issue~2141). The gate
+Two planted copies are each rejected for the replay's statement: one
+gives node 1 another column, a constant of two bits, and one gives node
+3 another row, a constant of one bit, each in the call of its node.
+They show that those two constants are read, and the other ten are read
+in the same way and are not planted.
+The replay does not plant a change of a join inside a node, and no
+traffic goes east or west on the response switches, since every response
+goes from node $k$ to node $k+3$ and so only north or south (issue~2141).
+The gate
 has a row for each of the two forms the switch needs: a zero extension
 on the left of a comparison (\code{compare\_zext}), for a route read
 from a part of the packet, and a choice under a bitwise operator

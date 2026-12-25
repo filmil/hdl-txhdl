@@ -96,7 +96,8 @@ holds is refused by name.
 A tie (issue 498) is a wire of the parent's that holds the writer's own bits, joined to a child's input.
 The gate finds it by the wire's expression and by the join, never by its name.
 The call passes the bits as a Lean literal, so a tie adds no state, input or output to the model.
-The wire is refused unless its expression is bits of the input's width with no digit but 0 and 1, so \code{x} and \code{z} are refused by name, it is joined only to inputs, and some child's input reads it.
+The wire is refused unless its expression is bits of the input's width with no digit but 0 and 1, so \code{x} and \code{z} are refused by name, it is joined only to inputs, some child's input takes it as a tie, no port of the parent has its name, and no other wire has.
+A wire that a join names only as a channel's name is taken by no input, and is refused and not dropped.
 The parent has no logic that could read it, since a process of its own is refused.
 This row is \code{tie}.
 A port of a child and the port of the parent it is joined to are of one
