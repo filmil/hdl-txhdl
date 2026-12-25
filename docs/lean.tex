@@ -185,8 +185,12 @@ no run of an admitted unit, so the model of the channel is held to the
 Verilog the writer prints for it instead: Lean decides, for the data of
 one bit and of two, that the netlist Yosys reads and the model agree for
 every state, offer, take and reset.
-The width the lanes run at, 8, is not decided, and rests on every data
-bit going through the same two places and the same muxes.
+The width the lanes run at, 8, is not decided: it rests on every data
+bit going through the same two places and the same muxes, which the two
+widths together support and do not prove, and synthesis at that width is
+not checked either.
+The channel's instantiation inside the lanes is not in this proof; the
+lanes are held by their replay.
 
 There are 55 examples with one process and no foreign module. Of them,
 50 lower 77 units between them, four lower none, and one,
