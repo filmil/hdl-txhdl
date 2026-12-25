@@ -2003,7 +2003,11 @@ fn kind(e: &Expr) -> String {
 /// Whether a branch of a choice is a bitwise operator with a `~` or a
 /// `!` among its operands, or a choice with such a branch. What a comparison
 /// compares, and what a choice chooses on, has a width of its own and is
-/// not looked into.
+/// not looked into. Verilog sizes the operands of arithmetic and what a
+/// shift shifts by the context too, but no `~` gets here under those:
+/// `Gate::operand` refuses a `~` in arithmetic, a shift takes only a name,
+/// and `Gate::bit_operand` refuses both inside a bitwise operator. A row
+/// that admits one of them has to be looked into here.
 fn inverts(branch: &Expr) -> bool {
     fn not(x: &Expr) -> bool {
         match x {

@@ -2805,6 +2805,36 @@ refused!(
         )
     )
 );
+// Verilog sizes a `~` under a sum or a shift by the choice's context too.
+// `inverts` does not look under those: the rules for operands refuse them
+// first. The sum is the first operand, so that the reason is the sum's.
+/// `count + ~count`.
+fn count_plus_not_count() -> Expr {
+    bin("+", n("count"), Expr::Not(Box::new(n("count"))))
+}
+refused!(
+    a_branch_with_a_not_in_a_sum_under_an_and,
+    "`+` as an operand of a nested bitwise operator",
+    chosen(8, bin("&", count_plus_not_count(), n("count")), n("count"))
+);
+refused!(
+    a_branch_with_a_not_in_a_shift_under_an_and,
+    "`<<` as an operand of a nested bitwise operator",
+    chosen(
+        8,
+        bin(
+            "&",
+            bin("<<", Expr::Not(Box::new(n("count"))), num(1)),
+            n("count")
+        ),
+        n("count")
+    )
+);
+refused!(
+    a_branch_that_is_a_sum_with_a_not,
+    "`!` or `~` as an operand of arithmetic",
+    chosen(8, count_plus_not_count(), n("count"))
+);
 refused!(
     a_branch_that_nests_a_wide_operand,
     "the name `count` as an operand of a nested bitwise operator",
