@@ -202,11 +202,117 @@ fn lean_replay_run() {
     print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
 }
 
+/// The run for `--lean-top-replay`: the wrapper `Top` itself, with the
+/// subtractor as its child, over the run `main` drives and the edges
+/// `lean_replay_run` replays: the operands come in at the wrapper's own
+/// ports, `inp_minuend` and `inp_subtrahend`, and the model compares the
+/// wrapper's ports and the child's register, `diff.count`, on each edge.
+/// What it holds that the subtractor's replay does not is the joins of
+/// the wrapper's ports to the child's (issue 2141): each value is read
+/// where `lean_replay_run` reads it.
+fn lean_top_replay_run() {
+    let (source, sink) = Operands::new();
+    let (res_tx, res_rx) = chan::<U<8>, DefaultClock>();
+    let (borrow_out, borrow) = signal::<Bit, DefaultClock>();
+    let (mi, su, re) = (
+        collect("inp_minuend", &sink.minuend),
+        collect("inp_subtrahend", &sink.subtrahend),
+        collect("out_diff", &res_rx),
+    );
+    let mut probes = collect("inp_minuend", &sink.minuend);
+    probes.extend(collect("inp_subtrahend", &sink.subtrahend));
+    probes.extend(collect("out_diff", &res_rx));
+    let kept = keep(probes);
+    let pulse = |t: u64, path: &str| {
+        let bits = kept.at(t, path).expect("a step the trace kept");
+        u128::from_str_radix(&bits, 2).expect("a probe's bits")
+    };
+    let mut top = Top::default();
+    let count = top.diff.count;
+    let init = vec![("diff.count", count.get().raw())];
+    let edges = 16;
+    let sender = async move {
+        let (mut m, mut s) = (0, 0);
+        for t in 0..edges {
+            DefaultClock::rising().await;
+            if m < PAIRS.len() && source.minuend.ready().to_bool() {
+                source.minuend.send(U::<8>::from(PAIRS[m].0));
+                m += 1;
+            }
+            if s < PAIRS.len()
+                && t % 2 == 0
+                && source.subtrahend.ready().to_bool()
+            {
+                source.subtrahend.send(U::<8>::from(PAIRS[s].1));
+                s += 1;
+            }
+        }
+        loop {
+            DefaultClock::rising().await;
+        }
+    };
+    let taker = async move {
+        for t in 0..edges {
+            DefaultClock::rising().await;
+            let _ = res_rx.recv_if(Bit::from_bool(!(6..9).contains(&t)));
+        }
+        loop {
+            DefaultClock::rising().await;
+        }
+    };
+    let out = DiffOut {
+        diff: res_tx,
+        borrow: borrow_out,
+    };
+    let run = top.run(sink, out);
+    let mut sim = Running::new(join2(run, join2(sender, taker)));
+    let mut cycles = Vec::new();
+    for _ in 0..edges {
+        let inputs = vec![
+            ("inp_minuend_data", value(&mi, "inp_minuend.rx_data")),
+            ("inp_minuend_valid", value(&mi, "inp_minuend.rx_valid")),
+            ("inp_subtrahend_data", value(&su, "inp_subtrahend.rx_data")),
+            (
+                "inp_subtrahend_valid",
+                value(&su, "inp_subtrahend.rx_valid"),
+            ),
+            ("out_diff_ready", value(&re, "out_diff.tx_ready")),
+        ];
+        let edge = now();
+        sim.cycle();
+        cycles.push(Cycle {
+            inputs,
+            reset: false,
+            state: vec![("diff.count", count.get().raw())],
+            words: vec![],
+            outputs: vec![
+                ("inp_minuend_ready", pulse(edge, "inp_minuend.rx_ready")),
+                (
+                    "inp_subtrahend_ready",
+                    pulse(edge, "inp_subtrahend.rx_ready"),
+                ),
+                ("out_diff_data", pulse(edge, "out_diff.tx_data")),
+                ("out_diff_valid", pulse(edge, "out_diff.tx_valid")),
+                ("out_borrow", u128::from(borrow.get().to_bool())),
+            ],
+        });
+    }
+    stop();
+    let net = Top::lowered("ports");
+    print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
+}
+
 fn main() {
     // With --lean-replay, the subtractor's Lean model and a run replayed
     // in it (issue 2112).
     if std::env::args().any(|a| a == "--lean-replay") {
         lean_replay_run();
+        return;
+    }
+    // With --lean-top-replay, the wrapper's model, the subtractor inside
+    // it, and a run of the wrapper replayed in it (issue 2141).
+    if std::env::args().any(|a| a == "--lean-top-replay") {
+        lean_top_replay_run();
         return;
     }
     // With --lean, the Lean model of the top alone, the subtractor

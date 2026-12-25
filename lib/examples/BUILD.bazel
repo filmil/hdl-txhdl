@@ -1486,6 +1486,38 @@ lean_check(
     srcs = [":ex_ports_lean"],
 )
 
+# The wrapper of ex_ports replayed over a run of the wrapper itself, the
+# subtractor inside it as its child (issue 2141): its ports, and the
+# child's register by the path `diff.count`, are compared on each edge, so
+# the joins of the wrapper's ports to the child's are held by a run. The
+# planted copy swaps the two data joins in the wrapper's call of the
+# subtractor, the minuend taking the subtrahend's value and the other way
+# round. The first pair of the run is (9, 4): the subtractor gives 9 - 4 =
+# 5 and the planted copy 4 - 9 = 251 (eight bits), so the first `diff`
+# the run saw offered, 5, is not what the model offers, and Lean rejects
+# the statement; five of the six pairs differ in the same way.
+genrule(
+    name = "ex_ports_top_replay",
+    outs = ["ex_ports_top_replay.lean"],
+    cmd = "$(execpath :ex_ports) --lean-top-replay > $@",
+    tools = [":ex_ports"],
+)
+
+genrule(
+    name = "ex_ports_top_replay_wrong_swap",
+    srcs = [":ex_ports_top_replay"],
+    outs = ["ex_ports_top_replay_wrong_swap.lean"],
+    cmd = "sed \"/let «r_diff» := /s/«subtrahend_data» := i'.«inp_subtrahend_data»\\(.*\\)«minuend_data» := i'.«inp_minuend_data»/«subtrahend_data» := i'.«inp_minuend_data»\\1«minuend_data» := i'.«inp_subtrahend_data»/\" $< > $@ && ! cmp -s $< $@",
+)
+
+lean_check(
+    name = "ex_ports_top_replay_test",
+    srcs = [":ex_ports_top_replay"],
+    rejects = {
+        ":ex_ports_top_replay_wrong_swap": "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected",
+    },
+)
+
 # The binary that prints an example's replay, where it is not the
 # example's own: ex_cheat.rs is shown whole in the tutorial and the cheat
 # sheet, so its run for the replay is in a binary of its own.
