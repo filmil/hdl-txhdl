@@ -464,7 +464,8 @@ pub fn lean_replay<V: ReplayValue>(
              would be compared on no edge"
         );
     }
-    if senders.is_empty() {
+    let hidden = chan_units(unit) > 0;
+    if senders.is_empty() && !hidden {
         let _ = writeln!(
             o,
             "{opt}/-- The model does what the run did, on every edge of \
@@ -472,7 +473,15 @@ pub fn lean_replay<V: ReplayValue>(
              replayExpected := by\n  decide\n"
         );
     } else {
-        let mut parts = vec!["m.1 == e.1".to_string(), "m.2.2 == e.2.2".into()];
+        // The registers of every unit are compared, and a channel's
+        // buffer between children is not: no run shows it, so the row
+        // states it as it starts and the comparison leaves it out.
+        let states = if hidden {
+            agrees(unit, "m.1", "e.1")
+        } else {
+            "m.1 == e.1".to_string()
+        };
+        let mut parts = vec![states, "m.2.2 == e.2.2".to_string()];
         for (n, _) in &outs {
             let f = |x: &str| format!("{x}.2.1.{}", id(n));
             match senders.iter().find(|s| *n == format!("{s}_data")) {
@@ -665,6 +674,9 @@ fn nest(
     }
     let c = wiring(unit)
         .unwrap_or_else(|why| panic!("lean: unit `{}` has {why}", unit.name));
+    // A channel's buffer is hidden state: no run shows it, so a replay
+    // states the channel as it starts, empty, and does not compare it
+    // (see `lean_replay`).
     let parts: Vec<String> = c
         .kids
         .iter()
@@ -673,8 +685,31 @@ fn nest(
                 nest(&k.unit, &format!("{prefix}{}.", k.name), regs, words);
             format!("{} := {{ {inner} }}", id(&k.name))
         })
+        .chain(c.chans.iter().map(|ch| {
+            format!("{} := {}.init", id(&ch.name), id(&chan_ns(ch.width)))
+        }))
         .collect();
     parts.join(", ")
+}
+
+/// The comparison of two states of a unit that has channels between its
+/// children, `m` the model's and `e` the run's: each child's state equal,
+/// and a channel's buffer left out, since no run shows it.
+fn agrees(unit: &Lowered, m: &str, e: &str) -> String {
+    if chan_units(unit) == 0 {
+        return format!("{m} == {e}");
+    }
+    let c = wiring(unit)
+        .unwrap_or_else(|why| panic!("lean: unit `{}` has {why}", unit.name));
+    let parts: Vec<String> = c
+        .kids
+        .iter()
+        .map(|k| {
+            let f = id(&k.name);
+            agrees(&k.unit, &format!("{m}.{f}"), &format!("{e}.{f}"))
+        })
+        .collect();
+    format!("({})", parts.join(" && "))
 }
 
 /// The widest port, register, wire or value in a unit and its children.
@@ -709,8 +744,31 @@ struct Comp {
     /// three parts.
     l: Lowered,
     kids: Vec<Kid>,
+    /// The channels between the children, each a buffer of two.
+    chans: Vec<Chan>,
     /// The rows of the gate the children use, and `children`.
     rows: Vec<&'static str>,
+}
+
+/// Where an input of a child comes from.
+enum Src {
+    /// An input of the parent, by name.
+    Port(String),
+    /// An output of a channel, by its index and the output's name.
+    Chan(usize, &'static str),
+}
+
+/// A channel of the parent's between two of its children, a buffer of two
+/// that the netlist makes an instance of its own module for. Its three
+/// inputs come from the children: the sender's data and valid, and the
+/// receiver's ready, each a child's output, by the child's index and the
+/// output's name.
+struct Chan {
+    name: String,
+    width: usize,
+    tx_data: Option<(usize, String)>,
+    tx_valid: Option<(usize, String)>,
+    rx_ready: Option<(usize, String)>,
 }
 
 /// One child of a [`Comp`].
@@ -721,27 +779,87 @@ struct Kid {
     unit: Lowered,
     /// Whether the child declares `rst` itself, and so has it among `ins`.
     declares_rst: bool,
-    /// Each input of the child, and the parent's input it is joined to.
-    ins: Vec<(String, String)>,
+    /// Each input of the child, and where it comes from.
+    ins: Vec<(String, Src)>,
     /// Each output of the parent that the child drives, and the child's
     /// output that does.
     outs: Vec<(String, String)>,
 }
 
-/// The names of every unit under `unit` and itself, as Lean's namespaces.
+/// The names of every unit under `unit` and itself, as Lean's namespaces,
+/// and the namespace of the model of a channel once for each width a unit
+/// of the tree has channels of.
 fn namespaces(unit: &Lowered, out: &mut Vec<String>) {
     out.push(camel(&unit.name));
+    let mut widths: Vec<usize> = Vec::new();
+    for (n, k, w, _) in &unit.nets {
+        if *k == Kind::Tx
+            && !unit.unregistered.contains(n)
+            && !widths.contains(w)
+        {
+            widths.push(*w);
+            out.push(chan_ns(*w));
+        }
+    }
     for i in &unit.instances {
         namespaces(&i.unit, out);
     }
 }
 
-/// `unit` as a unit of children and nothing else, or why not: the
-/// first piece of the child units of issue 2112. The children are joined
-/// only to the parent's own ports, each child input to a parent input and
-/// each parent output driven by one child output; a tie, a wire or a
-/// channel between children is refused by name, and so is a unit that has
-/// children and logic of its own.
+/// The index of the instance `name` in the array of children `f`, which
+/// `Units` names `f_<index>`: a number with no sign and no leading zero.
+fn array_index(f: &str, name: &str) -> Option<usize> {
+    let k = name.strip_prefix(f)?.strip_prefix('_')?;
+    (!k.is_empty()
+        && k.chars().all(|c| c.is_ascii_digit())
+        && (k == "0" || !k.starts_with('0')))
+    .then(|| k.parse().ok())
+    .flatten()
+}
+
+/// Whether the field `f`, a field of no kind, is an array of children:
+/// the instances named `f_<digits>` are exactly `f_0` to `f_{m-1}`, each
+/// once, and no field of the parent is named so, which a child's field
+/// of that name would be. A constant `f` beside a single child `f_0` is
+/// the second case, and is refused.
+fn array_of_children(l: &Lowered, f: &str) -> bool {
+    let mut at: Vec<usize> = l
+        .instances
+        .iter()
+        .filter_map(|i| array_index(f, &i.name))
+        .collect();
+    at.sort_unstable();
+    !at.is_empty()
+        && at.iter().enumerate().all(|(k, a)| k == *a)
+        && !l.fields.iter().any(|(n, ..)| {
+            array_index(f, n).is_some()
+                && l.instances.iter().any(|i| i.name == *n)
+        })
+}
+
+/// How many units of the tree, itself included, have registered channels
+/// between their children; a wire is no channel, and is refused for what
+/// it is where it is read.
+fn chan_units(unit: &Lowered) -> usize {
+    let registered = unit
+        .nets
+        .iter()
+        .any(|(n, k, _, _)| *k == Kind::Tx && !unit.unregistered.contains(n));
+    usize::from(registered)
+        + unit
+            .instances
+            .iter()
+            .map(|i| chan_units(&i.unit))
+            .sum::<usize>()
+}
+
+/// `unit` as a unit of children and nothing else, or why not: the child
+/// units of issue 2112. The children are joined to the parent's own ports,
+/// each child input to a parent input or a channel's output and each
+/// parent output driven by one child output, and to each other by the
+/// registered channels of the parent's, in one unit of the tree at most;
+/// a tie, a wire or an unregistered channel between children is refused by
+/// name, and so is a unit that has children and logic of its own.
 fn wiring(unit: &Lowered) -> Result<Comp, String> {
     if unit.foreign.is_some() {
         return Err("a foreign module".to_string());
@@ -750,9 +868,18 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
         return Err(format!("a unit name `{}`", unit.name));
     }
     let l = unit.escaped();
-    if !l.nets.is_empty() || !l.unregistered.is_empty() {
-        return Err("children joined by a net or a channel of the \
-                    parent's, which the model does not hold yet"
+    if !l.unregistered.is_empty()
+        || l.nets.iter().any(|(_, k, _, _)| *k != Kind::Tx)
+    {
+        return Err("children joined by a wire or an unregistered channel \
+                    of the parent's, which the model does not hold yet"
+            .to_string());
+    }
+    // The model of a channel is printed once, by the unit that has it:
+    // a second unit with channels in the tree would print it again.
+    if chan_units(unit) > 1 {
+        return Err("channels between children in more than one unit of \
+                    the tree"
             .to_string());
     }
     if !l.groups.is_empty() {
@@ -773,10 +900,43 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
                 "children and a register or a memory `{n}` of its own"
             ));
         }
-        if !l.instances.iter().any(|i| i.name == *n) {
+        // The field a child lives in, or the field of an array of
+        // children, `Units<_, N>`, whose instances are `<field>_0` to
+        // `<field>_{N-1}`.
+        if !l.instances.iter().any(|i| i.name == *n)
+            && !array_of_children(&l, n)
+        {
             return Err(format!(
                 "children and a field `{n}` that is no child, no register \
                  and no memory"
+            ));
+        }
+    }
+    // Every instance is held by one field: the field it is named for, or
+    // the array of children it is an index of. An instance no field holds
+    // is not accounted for, and is refused.
+    for i in &l.instances {
+        let mut holders: Vec<&str> = l
+            .fields
+            .iter()
+            .filter(|(n, k, _, _)| {
+                k.is_none()
+                    && (*n == i.name
+                        || (array_of_children(&l, n)
+                            && array_index(n, &i.name).is_some()))
+            })
+            .map(|(n, ..)| *n)
+            .collect();
+        holders.dedup();
+        if holders.len() != 1 {
+            return Err(format!(
+                "an instance `{}` that {} field holds",
+                i.name,
+                if holders.is_empty() {
+                    "no"
+                } else {
+                    "more than one"
+                }
             ));
         }
     }
@@ -793,7 +953,7 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
         (1..spaces.len()).find(|k| spaces[..*k].contains(&spaces[*k]))
     {
         return Err(format!(
-            "two units that give the namespace `{}`",
+            "two units, or a unit and a channel, that give the namespace `{}`",
             spaces[k]
         ));
     }
@@ -825,7 +985,25 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
     }
     let mut rows: Vec<&'static str> = vec!["children"];
     let mut kids: Vec<Kid> = Vec::new();
+    let mut chans: Vec<Chan> = l
+        .nets
+        .iter()
+        .map(|(n, _, w, c)| {
+            clocks.push(*c);
+            Chan {
+                name: n.clone(),
+                width: *w,
+                tx_data: None,
+                tx_valid: None,
+                rx_ready: None,
+            }
+        })
+        .collect();
+    // The strands of each channel joined, once each: (channel, side
+    // and strand).
+    let mut joined: Vec<(usize, String)> = Vec::new();
     for inst in &l.instances {
+        let ki = kids.len();
         let name = inst.name.clone();
         if !plain(&name) || kids.iter().any(|k| k.name == name) {
             return Err(format!("a child named `{name}`"));
@@ -835,7 +1013,7 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
         })?;
         rows.extend(krows);
         clocks.extend(cl.ports.iter().map(|(_, _, _, c)| *c));
-        let mut ins: Vec<(String, String)> = Vec::new();
+        let mut ins: Vec<(String, Src)> = Vec::new();
         let mut outs: Vec<(String, String)> = Vec::new();
         // A port the child does not have is refused here: `joins` panics
         // on it, which `admitted`'s `Result` must not.
@@ -854,6 +1032,67 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
                 cl.ports.iter().find(|(n, ..)| *n == cp).ok_or_else(|| {
                     format!("a joined port `{cp}` of `{name}`")
                 })?;
+            // A strand of a channel of the parent's: the netlist names
+            // them `<channel>_tx_data` and so on, a sender's side and a
+            // receiver's, each of data, valid and ready.
+            let strand = chans.iter().enumerate().find_map(|(ci, ch)| {
+                ["tx", "rx"].into_iter().find_map(|side| {
+                    ["data", "valid", "ready"].into_iter().find_map(|st| {
+                        (pp == format!("{}_{side}_{st}", ch.name))
+                            .then_some((ci, side, st))
+                    })
+                })
+            });
+            if let Some((ci, side, st)) = strand {
+                // The child's part is an output where the channel takes it,
+                // the sender's data and valid and the receiver's ready,
+                // and an input where the channel gives it.
+                let (kind, field) = match (side, st) {
+                    ("tx", "ready") => (Kind::In, "tx_ready"),
+                    ("rx", "data") => (Kind::In, "rx_data"),
+                    ("rx", "valid") => (Kind::In, "rx_valid"),
+                    _ => (Kind::Out, ""),
+                };
+                let ch = &mut chans[ci];
+                if c.1 != kind {
+                    return Err(format!(
+                        "the port `{cp}` of `{name}` joined to the channel \
+                         `{}`, against its direction",
+                        ch.name
+                    ));
+                }
+                let width = if st == "data" { ch.width } else { 1 };
+                if c.2 != width {
+                    return Err(format!(
+                        "the port `{cp}` of `{name}` is {} bits wide, joined \
+                         to the channel `{}`, which is {width} bits wide \
+                         there",
+                        c.2, ch.name
+                    ));
+                }
+                let key = (ci, format!("{side}_{st}"));
+                if joined.contains(&key) {
+                    return Err(format!(
+                        "the {side} {st} of the channel `{}` joined twice",
+                        ch.name
+                    ));
+                }
+                joined.push(key);
+                match (side, st) {
+                    ("tx", "data") => ch.tx_data = Some((ki, cp)),
+                    ("tx", "valid") => ch.tx_valid = Some((ki, cp)),
+                    ("rx", "ready") => ch.rx_ready = Some((ki, cp)),
+                    _ => {
+                        if ins.iter().any(|(x, _)| *x == cp) {
+                            return Err(format!(
+                                "the port `{cp}` of `{name}` joined twice"
+                            ));
+                        }
+                        ins.push((cp, Src::Chan(ci, field)));
+                    }
+                }
+                continue;
+            }
             let p =
                 pl.ports.iter().find(|(n, ..)| *n == pp).ok_or_else(|| {
                     format!(
@@ -888,7 +1127,7 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
                             "the port `{cp}` of `{name}` joined twice"
                         ));
                     }
-                    ins.push((cp, pp));
+                    ins.push((cp, Src::Port(pp)));
                 }
                 Kind::Out => outs.push((pp, cp)),
                 k => {
@@ -929,6 +1168,34 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
             k.name
         ));
     }
+    for (k, ch) in chans.iter().enumerate() {
+        let n = &ch.name;
+        let strand = |p: &str| {
+            ["tx", "rx"].iter().any(|side| {
+                ["data", "valid", "ready"]
+                    .iter()
+                    .any(|st| p == format!("{n}_{side}_{st}"))
+            })
+        };
+        if let Some((p, ..)) = pl.ports.iter().find(|(p, ..)| strand(p)) {
+            return Err(format!(
+                "a channel named `{n}`, one of whose strands is the port \
+                 `{p}` of the parent"
+            ));
+        }
+        if !plain(n)
+            || SHADOWED.contains(&n.as_str())
+            || *n == ns
+            || spaces.contains(n)
+            || kids.iter().any(|x| x.name == *n)
+            || chans[..k].iter().any(|x| x.name == *n)
+        {
+            return Err(format!(
+                "a channel named `{n}`, which is a name the model binds or \
+                 another unit's"
+            ));
+        }
+    }
     if clocks.iter().any(|c| *c != clocks[0]) {
         return Err("children on more than one clock".to_string());
     }
@@ -945,18 +1212,109 @@ fn wiring(unit: &Lowered) -> Result<Comp, String> {
             return Err(format!("the output `{n}` driven {drivers} times"));
         }
     }
+    if !chans.is_empty() {
+        rows.push("channels");
+    }
     rows.sort_unstable();
     rows.dedup();
-    Ok(Comp { l: pl, kids, rows })
+    // Each channel is joined at both ends, all six strands.
+    for (ci, ch) in chans.iter().enumerate() {
+        let n = joined.iter().filter(|(c, _)| *c == ci).count();
+        if n != 6 {
+            return Err(format!(
+                "the channel `{}` joined at {n} of its six strands, its \
+                 sender's data, valid and ready and its receiver's",
+                ch.name
+            ));
+        }
+    }
+    Ok(Comp {
+        l: pl,
+        kids,
+        chans,
+        rows,
+    })
+}
+
+/// The namespace of the model of a channel of data of `w` bits.
+fn chan_ns(w: usize) -> String {
+    format!("Chan{w}")
+}
+
+/// The model of the channel between two units, a buffer of two for data
+/// of `w` bits, as the netlist's `txhdl_chan` writes it (issue 2112): the
+/// two places, `head` and `tail`, and a valid bit for each. What it shows
+/// to its two ends is a function of its state alone, and one edge moves
+/// what is offered and what is taken into the places, the take first. A
+/// reset clears the two valid bits and nothing else.
+fn chan_lean(w: usize) -> String {
+    let ns = id(&chan_ns(w));
+    let [head, tail, hv, tv] = ["head", "tail", "head_v", "tail_v"].map(id);
+    let [txd, txv, rxr] = ["tx_data", "tx_valid", "rx_ready"].map(id);
+    let [rxd, rxv, txr] = ["rx_data", "rx_valid", "tx_ready"].map(id);
+    format!(
+        "-- Generated by txhdl::netlist::lean: the channel of the netlist, a \
+         buffer of two, for data of {w} bits.\n\
+         namespace {ns}\n\n\
+         structure State where\n  \
+         {head} : BitVec {w}\n  \
+         {tail} : BitVec {w}\n  \
+         {hv} : BitVec 1\n  \
+         {tv} : BitVec 1\n\
+         deriving Repr, DecidableEq\n\n\
+         def init : State :=\n  \
+         {{ {head} := 0#{w}, {tail} := 0#{w}, {hv} := 0#1, \
+         {tv} := 0#1 }}\n\n\
+         structure Inputs where\n  \
+         {txd} : BitVec {w}\n  \
+         {txv} : BitVec 1\n  \
+         {rxr} : BitVec 1\n\
+         deriving Repr, DecidableEq\n\n\
+         structure Outputs where\n  \
+         {rxd} : BitVec {w}\n  \
+         {rxv} : BitVec 1\n  \
+         {txr} : BitVec 1\n\
+         deriving Repr, DecidableEq\n\n\
+         /-- What the channel shows its two ends: the head, where it is \
+         valid, and the room of the tail. -/\n\
+         def out (s : State) : Outputs :=\n  \
+         {{ {rxd} := if s.{hv} != 0#1 then s.{head} else 0#{w},\n    \
+         {rxv} := s.{hv},\n    \
+         {txr} := ~~~s.{tv} }}\n\n\
+         /-- One rising edge: a take moves the tail up, and an offer fills \
+         the first free place, the take first. A place that holds nothing \
+         takes `tx_data`, and its valid bit says whether it holds an \
+         offer. -/\n\
+         def next (rst : Bool) (s : State) (i : Inputs) : State :=\n  \
+         if rst then {{ s with {hv} := 0#1, {tv} := 0#1 }} else\n  \
+         let push := i.{txv} &&& ~~~s.{tv}\n  \
+         let pop := i.{rxr} &&& s.{hv}\n  \
+         let hv1 := if pop != 0#1 then s.{tv} else s.{hv}\n  \
+         let h1 := if pop != 0#1 then s.{tail} else s.{head}\n  \
+         let tv1 := if pop != 0#1 then 0#1 else s.{tv}\n  \
+         {{ {hv} := hv1 ||| push,\n    \
+         {head} := if hv1 != 0#1 then h1 else i.{txd},\n    \
+         {tv} := tv1 ||| (push &&& hv1),\n    \
+         {tail} := if tv1 != 0#1 then s.{tail} else i.{txd} }}\n\n\
+         end {ns}\n"
+    )
 }
 
 /// The Lean text of a unit of children: each child's model, then the
-/// parent's, whose state is its children's.
+/// channels' between them, then the parent's, whose state is its
+/// children's and its channels'.
 fn comp_lean(c: &Comp) -> String {
     let l = &c.l;
     let mut o = String::new();
     for k in &c.kids {
         o.push_str(&lean(&k.unit));
+        o.push('\n');
+    }
+    let mut widths: Vec<usize> = c.chans.iter().map(|ch| ch.width).collect();
+    widths.sort_unstable();
+    widths.dedup();
+    for w in widths {
+        o.push_str(&chan_lean(w));
         o.push('\n');
     }
     let ns = camel(&l.name);
@@ -988,6 +1346,14 @@ fn comp_lean(c: &Comp) -> String {
             id(&camel(&k.unit.name))
         );
     }
+    for ch in &c.chans {
+        let _ = writeln!(
+            o,
+            "  {} : {}.State",
+            id(&ch.name),
+            id(&chan_ns(ch.width))
+        );
+    }
     let _ = writeln!(o, "deriving Repr, DecidableEq\n");
     let added_rst: &[(&str, &str)] =
         if declared { &[] } else { &[(reset, "Bool")] };
@@ -999,10 +1365,18 @@ fn comp_lean(c: &Comp) -> String {
         .map(|k| {
             format!("{} := {}.init", id(&k.name), id(&camel(&k.unit.name)))
         })
+        .chain(c.chans.iter().map(|ch| {
+            format!("{} := {}.init", id(&ch.name), id(&chan_ns(ch.width)))
+        }))
         .collect();
+    let what = if c.chans.is_empty() {
+        "children's"
+    } else {
+        "children's and the channels'"
+    };
     let _ = writeln!(
         o,
-        "/-- The children's states before the first edge. -/\n\
+        "/-- The {what} states before the first edge. -/\n\
          def init : State := {{ {} }}\n",
         inits.join(", ")
     );
@@ -1017,24 +1391,47 @@ fn comp_lean(c: &Comp) -> String {
         "structure Result where\n  state : State\n  out : Outputs\n  \
          asserts : Bool\n  assumes : Bool\n  covers : List String\n"
     );
-    let _ = writeln!(
-        o,
-        "/-- One rising edge of `{}`: the edge of each child, given what the \
-         netlist joins to its ports. -/",
-        l.name
-    );
+    let sentence = if c.chans.is_empty() {
+        "the edge of each child, given what the netlist joins to its ports"
+    } else {
+        "what each channel shows, the edge of each child, given what the \
+         netlist joins to its ports, and the channels' edges, given what \
+         the children drove"
+    };
+    let _ = writeln!(o, "/-- One rising edge of `{}`: {sentence}. -/", l.name);
     let _ = writeln!(o, "def step (s' : State) (i' : Inputs) : Result :=");
+    // The parent's reset as a Bool, as the netlist sends it down.
+    let rst_bool = if declared {
+        format!("(i'.{} != 0#1)", id(reset))
+    } else {
+        format!("i'.{}", id(reset))
+    };
+    let cname = |ch: &Chan| id(&format!("c_{}", ch.name));
+    for ch in &c.chans {
+        let _ = writeln!(
+            o,
+            "  let {} := {}.out s'.{}",
+            cname(ch),
+            id(&chan_ns(ch.width)),
+            id(&ch.name)
+        );
+    }
     for k in &c.kids {
         let mut args: Vec<String> = k
             .ins
             .iter()
-            .map(|(cp, pp)| format!("{} := i'.{}", id(cp), id(pp)))
+            .map(|(cp, src)| match src {
+                Src::Port(pp) => format!("{} := i'.{}", id(cp), id(pp)),
+                Src::Chan(ci, f) => {
+                    format!("{} := {}.{}", id(cp), cname(&c.chans[*ci]), id(f))
+                }
+            })
             .collect();
         if !k.declares_rst {
             // The reset goes down as the netlist sends it: as the Bool the
             // parent has, or the one-bit input it declared.
             let v = if declared {
-                format!("(i'.{} != 0#1)", id(reset))
+                rst_bool.clone()
             } else {
                 format!("i'.{}", id(reset))
             };
@@ -1062,11 +1459,29 @@ fn comp_lean(c: &Comp) -> String {
         );
     }
     let r = |k: &Kid| id(&format!("r_{}", k.name));
-    let state: Vec<String> = c
+    let from = |at: &Option<(usize, String)>| -> String {
+        let (ki, cp) = at.as_ref().expect("a channel joined at both ends");
+        format!("{}.out.{}", r(&c.kids[*ki]), id(cp))
+    };
+    let mut state: Vec<String> = c
         .kids
         .iter()
         .map(|k| format!("{} := {}.state", id(&k.name), r(k)))
         .collect();
+    for ch in &c.chans {
+        state.push(format!(
+            "{} := {}.next {rst_bool} s'.{} {{ {} := {}, {} := {}, {} := {} }}",
+            id(&ch.name),
+            id(&chan_ns(ch.width)),
+            id(&ch.name),
+            id("tx_data"),
+            from(&ch.tx_data),
+            id("tx_valid"),
+            from(&ch.tx_valid),
+            id("rx_ready"),
+            from(&ch.rx_ready),
+        ));
+    }
     let out: Vec<String> = outs
         .iter()
         .map(|(n, _)| {

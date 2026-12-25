@@ -165,18 +165,33 @@ A unit of children and nothing else is covered too (issue~2112), when
 each child is admitted on its own and the parent only joins them to its
 own ports: its model holds the children's models, each printed as it
 is printed alone, and its step calls each child's step with the inputs
-the Verilog joins to the child's ports. A tie, a wire or a channel
-between children, or a child beside logic of the parent's own, is
-refused by name.
+the Verilog joins to the child's ports. A tie, a wire between
+children, an unregistered channel, or a child beside logic of the
+parent's own, is refused by name.
+
+A registered channel between two children of the parent is held too.
+Its model, a buffer of two, is printed once for its width, the parent's
+state holds its places, and the parent's step gives each child what the
+channels show, steps the children, and then steps each channel on what
+the children drove.
+The channels are in one unit of a tree at most, and no unit of the tree
+is named like a channel's model.
+No run sees a channel that a parent makes inside its \code{run}, so a
+replay of such a parent states the channel's buffer as it starts and
+compares the children's states only, which holds the joins, the order of
+the step and the head of the channel, the path a run takes.
+The tail of a channel, which only a stalled channel uses, is reached by
+no run of an admitted unit, and the model of it is not checked at all
+until the model of the channel is held to the netlist's own module.
 
 There are 55 examples with one process and no foreign module. Of them,
 50 lower 77 units between them, four lower none, and one,
-\code{ex\_clock}, is not built as a program. The gate admits 51 of the
+\code{ex\_clock}, is not built as a program. The gate admits 52 of the
 77 units, listed in
-Table~\ref{tab:l-admitted}, and refuses 26, grouped by reason in
+Table~\ref{tab:l-admitted}, and refuses 25, grouped by reason in
 Table~\ref{tab:l-refused}. Both tables are rendered from
 \code{docs/lean\_units.tsv}, which records the gate's verdict on every
-one of those units. Eleven of the 51 are switches of \code{ex\_mesh}
+one of those units. Eleven of the 52 are switches of \code{ex\_mesh}
 that have the same model as its first, and a twelfth, the unit
 \code{blinky} of \code{ex\_blinky}, has that of \code{blinky\_sim}.
 Each of the twelve is checked to have it, and is replayed through it.
@@ -257,7 +272,8 @@ missing and nothing is taken. A blocking receive would put the rest of
 a body under its channel's \code{valid}, but no single-process example
 has one, so the gate still refuses it. The three lanes of
 \code{ex\_lanes} are one unit, replayed once as a lane alone between a
-source and a sink.
+source and a sink, and the three in their ring are replayed in the
+model of their parent, by the run of \code{ex\_lanes} itself.
 
 The twelve switches of \code{ex\_mesh}'s lattice, a request and a
 response one at each of six nodes, are one unit too, since a node's
@@ -319,8 +335,8 @@ checked to reach every state or wait of its process.
 Most refusals now are of two kinds: expression forms still outside the
 gate's table, a literal in a comparison and a bitwise condition among
 them, which keep most of the units with channels out, and child units,
-of which those whose children are joined only to the parent's ports are
-admitted, and the rest wait for the channel between children, the
+of which those whose children are joined only to the parent's ports or
+by a registered channel are admitted, and the rest wait for the
 constant tie and the units under them. Widening the
 gate for them is issue~2112. Units of several processes and units with a
 foreign module are outside the survey altogether.

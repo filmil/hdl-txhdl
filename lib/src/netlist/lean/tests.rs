@@ -59,6 +59,22 @@ fn unit(
     }
 }
 
+/// A child with the field it lives in, as the macro lists it: a field of
+/// no kind, named for the instance.
+trait Child {
+    fn child(&mut self, i: super::super::Instance);
+}
+
+impl Child for Lowered {
+    fn child(&mut self, i: super::super::Instance) {
+        if !self.fields.iter().any(|(n, ..)| *n == i.name) {
+            let name: &'static str = Box::leak(i.name.clone().into_boxed_str());
+            self.fields.push((name, None, 0, 0));
+        }
+        self.instances.push(i);
+    }
+}
+
 fn n(s: &str) -> Expr {
     Expr::name(s)
 }
@@ -163,13 +179,41 @@ fn g_children() -> Lowered {
         Vec::new(),
         Vec::new(),
     );
-    top.instances.push(super::super::Instance {
+    top.child(super::super::Instance {
         name: "c".into(),
         unit: counter("c"),
         conns: vec![
             ("step".into(), "step".into()),
             ("value".into(), "value".into()),
         ],
+    });
+    top
+}
+
+/// A unit of two children with a channel between them: the first takes
+/// the parent's `inp` and sends on `link`, and the second receives from
+/// it and sends the parent's `out`.
+fn g_channels() -> Lowered {
+    let mut a = g_chan_parts();
+    a.name = "ca".into();
+    let mut b = g_chan_parts();
+    b.name = "cb".into();
+    let mut top = unit("pipe", &[], &[], &[], Vec::new(), Vec::new());
+    top.ports.push(("inp".into(), Kind::Rx, 8, "clk"));
+    top.ports.push(("out".into(), Kind::Tx, 8, "clk"));
+    top.nets.push(("link".into(), Kind::Tx, 8, "clk"));
+    let conns = |x: &str, y: &str| {
+        vec![("inp".into(), x.into()), ("out".into(), y.into())]
+    };
+    top.child(super::super::Instance {
+        name: "a".into(),
+        unit: a,
+        conns: conns("inp", "link"),
+    });
+    top.child(super::super::Instance {
+        name: "b".into(),
+        unit: b,
+        conns: conns("link", "out"),
     });
     top
 }
@@ -993,6 +1037,11 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         include_str!("../../../lean/children.lean"),
     ),
     (
+        "channels",
+        g_channels,
+        include_str!("../../../lean/channels.lean"),
+    ),
+    (
         "counter",
         g_counter,
         include_str!("../../../lean/counter.lean"),
@@ -1218,6 +1267,7 @@ fn every_row_of_the_gate_has_a_golden() {
         "children",
         "compare_zext",
         "bitwise_cond",
+        "channels",
     ] {
         assert!(rows.contains(&r), "no golden shows the row `{r}`");
     }
@@ -2108,7 +2158,7 @@ refused!(
     an_instance,
     "children",
     with(|u| {
-        u.instances.push(super::super::Instance {
+        u.child(super::super::Instance {
             name: "c".into(),
             unit: counter("c"),
             conns: Vec::new(),
@@ -2157,12 +2207,18 @@ refused!(
 refused!(
     a_child_named_as_a_namespace_of_the_model,
     "a child named `C`, which is a namespace",
-    parent(|u| u.instances[0].name = "C".into())
+    parent(|u| {
+        u.instances[0].name = "C".into();
+        u.fields[0].0 = "C";
+    })
 );
 refused!(
     a_child_with_a_name_lean_cannot_bind,
     "a child named `a b`",
-    parent(|u| u.instances[0].name = "a b".into())
+    parent(|u| {
+        u.instances[0].name = "a b".into();
+        u.fields[0].0 = "a b";
+    })
 );
 refused!(
     a_parent_that_has_a_process_of_its_own,
@@ -2170,9 +2226,53 @@ refused!(
     parent(|u| push(u, drive("value", num(1))))
 );
 refused!(
-    a_parent_with_a_net_between_children,
-    "children joined by a net",
+    a_parent_with_a_wire_between_children,
+    "children joined by a wire or an unregistered channel",
     parent(|u| u.nets.push(("link".into(), Kind::Out, 1, "clk")))
+);
+refused!(
+    a_field_beside_children_that_is_no_array_of_them,
+    "a field `c` that is no child, no register and no memory",
+    parent(|u| {
+        u.fields.push(("c", None, 0, 0));
+        u.instances[0].name = "c_x".into();
+    })
+);
+/// An array of children is one field of the parent's, `Units<T, N>`,
+/// with no kind, and its children are instances `<field>_<index>`.
+#[test]
+fn the_field_of_an_array_of_children_is_no_refusal() {
+    let mut u = parent(|u| {
+        u.fields.push(("c", None, 0, 0));
+        u.instances[0].name = "c_0".into();
+    });
+    let m = lean(&u);
+    assert!(m.contains("«c_0» : «C».State"), "{m}");
+    // Another field beside it is still refused, by its name.
+    u.fields.push(("k", None, 8, 0));
+    refuses(u, "a field `k` that is no child, no register and no memory");
+}
+
+// A constant `c` beside a child that lives in a field named `c_0` would
+// pass by names alone: the instance is called `c_0`. The child's own
+// field is in the list, which is what tells the two apart.
+refused!(
+    a_constant_named_as_the_array_of_a_child_beside_it,
+    "a field `c` that is no child, no register and no memory",
+    parent(|u| {
+        u.fields.push(("c", None, 8, 0));
+        u.fields.push(("c_0", None, 0, 0));
+        u.instances[0].name = "c_0".into();
+    })
+);
+// The instances of an array are `f_0` to `f_{N-1}`, with no gap.
+refused!(
+    an_array_of_children_with_a_gap,
+    "a field `c` that is no child, no register and no memory",
+    parent(|u| {
+        u.fields.push(("c", None, 0, 0));
+        u.instances[0].name = "c_1".into();
+    })
 );
 refused!(
     a_child_the_gate_refuses,
@@ -2208,7 +2308,7 @@ refused!(
         let mut again = u.instances[0].clone();
         again.name = "d".into();
         again.unit.name = "d".into();
-        u.instances.push(again);
+        u.child(again);
     })
 );
 refused!(
@@ -2222,7 +2322,7 @@ refused!(
     parent(|u| {
         let mut again = u.instances[0].clone();
         again.name = "d".into();
-        u.instances.push(again);
+        u.child(again);
     })
 );
 refused!(
@@ -2844,7 +2944,7 @@ fn two_children() -> Lowered {
         Vec::new(),
     );
     for (field, unit, out) in [("a", "ca", "value_a"), ("b", "cb", "value_b")] {
-        top.instances.push(super::super::Instance {
+        top.child(super::super::Instance {
             name: field.into(),
             unit: counter(unit),
             conns: vec![
@@ -2886,7 +2986,7 @@ fn a_child_that_is_a_parent_is_modelled_inside_its_parent() {
         Vec::new(),
         Vec::new(),
     );
-    outer.instances.push(super::super::Instance {
+    outer.child(super::super::Instance {
         name: "mid".into(),
         unit: g_children(),
         conns: vec![
@@ -2962,7 +3062,7 @@ fn three_levels() -> Lowered {
         Vec::new(),
         Vec::new(),
     );
-    outer.instances.push(super::super::Instance {
+    outer.child(super::super::Instance {
         name: "mid".into(),
         unit: g_children(),
         conns: vec![
@@ -3046,7 +3146,7 @@ fn a_replay_of_a_child_with_a_memory_gives_its_words_by_path() {
         Vec::new(),
         Vec::new(),
     );
-    top.instances.push(super::super::Instance {
+    top.child(super::super::Instance {
         name: "k".into(),
         unit: g_mem_init(),
         conns: vec![
@@ -3092,7 +3192,7 @@ fn the_widest_value_is_looked_for_down_the_children() {
         Vec::new(),
         Vec::new(),
     );
-    top.instances.push(super::super::Instance {
+    top.child(super::super::Instance {
         name: "w".into(),
         unit: wide,
         conns: vec![("a".into(), "a".into()), ("q".into(), "q".into())],
@@ -3107,7 +3207,7 @@ fn chan_parent() -> Lowered {
     let mut top = unit("chtop", &[], &[], &[], Vec::new(), Vec::new());
     top.ports.push(("inp".to_string(), Kind::Rx, 8, "clk"));
     top.ports.push(("out".to_string(), Kind::Tx, 8, "clk"));
-    top.instances.push(super::super::Instance {
+    top.child(super::super::Instance {
         name: "k".into(),
         unit: g_chan_parts(),
         conns: vec![("inp".into(), "inp".into()), ("out".into(), "out".into())],
@@ -3168,7 +3268,7 @@ fn a_channel_through_three_levels_is_admitted() {
     let mut outer = unit("chouter", &[], &[], &[], Vec::new(), Vec::new());
     outer.ports.push(("inp".to_string(), Kind::Rx, 8, "clk"));
     outer.ports.push(("out".to_string(), Kind::Tx, 8, "clk"));
-    outer.instances.push(super::super::Instance {
+    outer.child(super::super::Instance {
         name: "mid".into(),
         unit: chan_parent(),
         conns: vec![("inp".into(), "inp".into()), ("out".into(), "out".into())],
@@ -3245,7 +3345,7 @@ fn a_child_named_like_anothers_binding_is_no_collision() {
     for (field, unit, out) in
         [("a", "ca", "value_a"), ("r_a", "cra", "value_b")]
     {
-        top.instances.push(super::super::Instance {
+        top.child(super::super::Instance {
             name: field.into(),
             unit: counter(unit),
             conns: vec![
@@ -3298,3 +3398,352 @@ refused!(
     "a wire `r_c` of its own",
     parent(|u| u.wires.push(("r_c".into(), num(1))))
 );
+
+refused!(
+    a_wire_between_children,
+    "a wire or an unregistered channel",
+    {
+        let mut u = g_channels();
+        u.nets.push(("w".into(), Kind::Out, 1, "clk"));
+        u
+    }
+);
+refused!(
+    an_unregistered_channel_between_children,
+    "a wire or an unregistered channel",
+    {
+        let mut u = g_channels();
+        u.unregistered.push("link".into());
+        u
+    }
+);
+refused!(
+    a_channel_joined_to_no_child,
+    "the channel `spare` joined at 0 of its six strands",
+    {
+        let mut u = g_channels();
+        u.nets.push(("spare".into(), Kind::Tx, 8, "clk"));
+        u
+    }
+);
+refused!(
+    a_channel_of_another_width_than_its_ports,
+    "is 8 bits wide, joined to the channel `link`, which is 4 bits wide there",
+    {
+        let mut u = g_channels();
+        u.nets[0].2 = 4;
+        u
+    }
+);
+
+/// The channel's model is printed once for its width, between the
+/// children's and the parent's, and the parent's step shows what the
+/// channel gives before it steps the children and steps the channel
+/// after.
+#[test]
+fn a_channel_between_children_is_stepped_after_them() {
+    let m = lean(&g_channels());
+    let at = |s: &str| m.find(s).unwrap_or_else(|| panic!("`{s}` in\n{m}"));
+    assert!(at("namespace «Ca»") < at("namespace «Chan8»"));
+    assert!(at("namespace «Chan8»") < at("namespace «Pipe»"));
+    assert_eq!(m.matches("namespace «Chan8»").count(), 1);
+    let out = at("let «c_link» := «Chan8».out s'.«link»");
+    assert!(out < at("let «r_a» := «Ca».step"));
+    assert!(at("let «r_b» := «Cb».step") < at("«Chan8».next i'.«rst»"));
+}
+
+#[test]
+fn the_parents_reset_goes_down_to_the_channel_as_to_the_children() {
+    let mut u = g_channels();
+    u.ports.push(("rst".into(), Kind::In, 1, "clk"));
+    let m = lean(&u);
+    assert!(
+        m.contains("«Chan8».next (i'.«rst» != 0#1) s'.«link»"),
+        "{m}"
+    );
+}
+
+/// A channel's buffer is no register of a run: the replay states it as
+/// it starts, empty, and compares the states of the children only.
+#[test]
+fn a_replay_leaves_the_buffers_of_the_channels_out() {
+    let e = Cycle {
+        inputs: vec![("inp_data", 3), ("inp_valid", 1), ("out_ready", 1)],
+        reset: false,
+        state: vec![("a.r", 3), ("b.r", 0)],
+        words: vec![],
+        outputs: vec![("inp_ready", 1), ("out_data", 0), ("out_valid", 1)],
+    };
+    let m = lean_replay(&g_channels(), &[("a.r", 0), ("b.r", 0)], &[], &[e]);
+    assert!(
+        m.contains("«link» := «Chan8».init }"),
+        "the buffer starts empty in the replay:\n{m}"
+    );
+    assert!(
+        m.contains("(m.1.«a» == e.1.«a» && m.1.«b» == e.1.«b»)"),
+        "only the children's states are compared:\n{m}"
+    );
+}
+
+/// The channel end of `g_chan_parts` for data of `w` bits: a receiving
+/// end `inp` and a sending end `out`, a register between them.
+fn chan_child(name: &str, w: usize) -> Lowered {
+    let mut u = unit(
+        name,
+        &[("r", w)],
+        &[],
+        &[],
+        Vec::new(),
+        vec![
+            Stmt::When(
+                bin("&&", n("inp_valid"), n("out_ready")),
+                vec![(Target::Name("r".into()), n("inp_data"))],
+                Vec::new(),
+            ),
+            drive("inp_ready", n("out_ready")),
+            drive("out_data", n("r")),
+            drive("out_valid", Expr::Bits(1, "1".into())),
+        ],
+    );
+    u.ports.push(("inp".to_string(), Kind::Rx, w, "clk"));
+    u.ports.push(("out".to_string(), Kind::Tx, w, "clk"));
+    u
+}
+
+/// Two channels in one parent, each between two children: `a` sends on
+/// `link`, of `w1` bits, and `b` receives from it, `c` sends on `link2`,
+/// of `w2` bits, and `d` receives from that.
+fn g_two_channels(w1: usize, w2: usize) -> Lowered {
+    let mut top = unit("line", &[], &[], &[], Vec::new(), Vec::new());
+    top.ports.push(("inp".into(), Kind::Rx, w1, "clk"));
+    top.ports.push(("out".into(), Kind::Tx, w1, "clk"));
+    top.ports.push(("inp2".into(), Kind::Rx, w2, "clk"));
+    top.ports.push(("out2".into(), Kind::Tx, w2, "clk"));
+    top.nets.push(("link".into(), Kind::Tx, w1, "clk"));
+    top.nets.push(("link2".into(), Kind::Tx, w2, "clk"));
+    let mut kid = |name: &str, unit: Lowered, x: &str, y: &str| {
+        top.child(super::super::Instance {
+            name: name.into(),
+            unit,
+            conns: vec![("inp".into(), x.into()), ("out".into(), y.into())],
+        })
+    };
+    kid("a", chan_child("ca", w1), "inp", "link");
+    kid("b", chan_child("cb", w1), "link", "out");
+    kid("c", chan_child("cc", w2), "inp2", "link2");
+    kid("d", chan_child("cd", w2), "link2", "out2");
+    top
+}
+
+refused!(
+    a_child_input_joined_to_a_port_and_then_a_strand,
+    "the port `inp_data` of `b` joined twice",
+    {
+        let mut u = g_channels();
+        u.instances[1].conns.insert(0, ("inp".into(), "inp".into()));
+        u
+    }
+);
+refused!(
+    a_unit_named_like_the_channels_namespace,
+    "give the namespace `Chan8`",
+    {
+        let mut u = g_channels();
+        u.name = "chan8".into();
+        u
+    }
+);
+refused!(
+    a_unit_of_the_tree_named_like_a_childs_channels_namespace,
+    "give the namespace `Chan8`",
+    {
+        let mut outer = unit(
+            "outer",
+            &[],
+            &[("step", 2)],
+            &[("value", 4)],
+            Vec::new(),
+            Vec::new(),
+        );
+        outer.ports.push(("inp".into(), Kind::Rx, 8, "clk"));
+        outer.ports.push(("out".into(), Kind::Tx, 8, "clk"));
+        let mut pipe = g_channels();
+        pipe.name = "pipe".into();
+        outer.child(super::super::Instance {
+            name: "p".into(),
+            unit: pipe,
+            conns: vec![
+                ("inp".into(), "inp".into()),
+                ("out".into(), "out".into()),
+            ],
+        });
+        outer.child(super::super::Instance {
+            name: "q".into(),
+            unit: counter("chan8"),
+            conns: vec![
+                ("step".into(), "step".into()),
+                ("value".into(), "value".into()),
+            ],
+        });
+        outer
+    }
+);
+refused!(
+    a_wire_in_a_child_is_refused_for_what_it_is,
+    "a child `a` that the gate refuses",
+    {
+        let mut u = g_channels();
+        u.instances[0]
+            .unit
+            .nets
+            .push(("w".into(), Kind::Out, 1, "clk"));
+        u
+    }
+);
+refused!(
+    a_wire_in_a_child_of_a_parent_without_channels,
+    "a child `c` that the gate refuses",
+    parent(|u| u.instances[0].unit.nets.push((
+        "w".into(),
+        Kind::Out,
+        1,
+        "clk"
+    )))
+);
+refused!(
+    a_port_of_the_parent_named_like_a_strand_of_a_channel,
+    "one of whose strands is the port `link_tx_data` of the parent",
+    {
+        let mut u = g_channels();
+        u.ports.push(("link_tx_data".into(), Kind::In, 1, "clk"));
+        u
+    }
+);
+refused!(
+    channels_in_more_than_one_unit_of_the_tree,
+    "channels between children in more than one unit of the tree",
+    {
+        let mut u = g_channels();
+        u.instances[0].unit = g_channels();
+        u
+    }
+);
+refused!(
+    a_plain_port_joined_to_a_strand_against_its_direction,
+    "joined to the channel `link`, against its direction",
+    {
+        let mut u = g_channels();
+        u.instances[0]
+            .unit
+            .ports
+            .push(("extra".into(), Kind::In, 8, "clk"));
+        u.instances[0]
+            .conns
+            .push(("extra".into(), "link_tx_data".into()));
+        u
+    }
+);
+refused!(a_strand_joined_twice, "joined twice", {
+    let mut u = g_channels();
+    u.instances[1].conns.push(("inp".into(), "link".into()));
+    u
+});
+refused!(
+    a_channel_joined_at_three_of_its_six_strands,
+    "the channel `link` joined at 3 of its six strands",
+    {
+        // The receiver takes from another port, so that nothing else is
+        // left unjoined: the channel has its sender's three strands.
+        let mut u = g_channels();
+        u.ports.push(("inp2".into(), Kind::Rx, 8, "clk"));
+        u.instances[1].conns[0].1 = "inp2".into();
+        u
+    }
+);
+
+/// Two channels of one width have the model of the channel once; two of
+/// two widths, once each.
+#[test]
+fn a_model_of_a_channel_is_printed_once_for_each_width() {
+    let m = lean(&g_two_channels(8, 8));
+    assert_eq!(m.matches("namespace «Chan8»").count(), 1, "{m}");
+    assert!(m.contains("«Chan8».next i'.«rst» s'.«link2»"), "{m}");
+    let m = lean(&g_two_channels(8, 4));
+    assert_eq!(m.matches("namespace «Chan8»").count(), 1, "{m}");
+    assert_eq!(m.matches("namespace «Chan4»").count(), 1, "{m}");
+}
+
+/// A parent over a parent with a channel: its model holds the channel's
+/// once, and its replay states the buffer as it starts and compares the
+/// children's states, one level down.
+#[test]
+fn a_grandparent_of_a_unit_with_a_channel_is_modelled_and_replayed() {
+    let mut outer = unit("outer", &[], &[], &[], Vec::new(), Vec::new());
+    outer.ports.push(("inp".into(), Kind::Rx, 8, "clk"));
+    outer.ports.push(("out".into(), Kind::Tx, 8, "clk"));
+    outer.child(super::super::Instance {
+        name: "p".into(),
+        unit: g_channels(),
+        conns: vec![("inp".into(), "inp".into()), ("out".into(), "out".into())],
+    });
+    let m = lean(&outer);
+    assert_eq!(m.matches("namespace «Chan8»").count(), 1, "{m}");
+    assert!(m.contains("let «r_p» := «Pipe».step s'.«p»"), "{m}");
+    let e = Cycle {
+        inputs: vec![("inp_data", 3), ("inp_valid", 1), ("out_ready", 1)],
+        reset: false,
+        state: vec![("p.a.r", 3), ("p.b.r", 0)],
+        words: vec![],
+        outputs: vec![("inp_ready", 1), ("out_data", 0), ("out_valid", 1)],
+    };
+    let m = lean_replay(&outer, &[("p.a.r", 0), ("p.b.r", 0)], &[], &[e]);
+    assert!(m.contains("«link» := «Chan8».init"), "{m}");
+    assert!(
+        m.contains("m.1.«p».«a» == e.1.«p».«a» && m.1.«p».«b» == e.1.«p».«b»"),
+        "{m}"
+    );
+}
+
+/// The children of an array are `<field>_0` and on, as `Units` names
+/// them: an index with a leading zero is no index of it.
+#[test]
+fn an_array_of_children_has_no_index_with_a_leading_zero() {
+    let two = |a: &str, b: &str| {
+        let mut top = unit(
+            "arr",
+            &[],
+            &[("step", 2)],
+            &[("v0", 4), ("v1", 4)],
+            Vec::new(),
+            Vec::new(),
+        );
+        top.fields.push(("c", None, 0, 0));
+        for (name, out) in [(a, "v0"), (b, "v1")] {
+            top.instances.push(super::super::Instance {
+                name: name.into(),
+                unit: counter(&format!("u{name}")),
+                conns: vec![
+                    ("step".into(), "step".into()),
+                    ("value".into(), out.into()),
+                ],
+            });
+        }
+        top
+    };
+    let m = lean(&two("c_0", "c_1"));
+    assert!(m.contains("«c_1» : «Uc1».State"), "{m}");
+    for (a, b) in [("c_00", "c_1"), ("c_00", "c_01")] {
+        let why = super::admitted(&two(a, b)).err().expect("refused");
+        assert!(
+            why.contains("a field `c` that is no child"),
+            "{a} {b}: {why}"
+        );
+    }
+    // An instance that is no index of the array, and that no field holds,
+    // is refused by name: it would be a child the model has no field for.
+    let why = super::admitted(&two("c_0", "c_01")).err().expect("refused");
+    assert!(
+        why.contains("an instance `c_01` that no field holds"),
+        "{why}"
+    );
+}
