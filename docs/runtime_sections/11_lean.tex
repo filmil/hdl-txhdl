@@ -253,10 +253,10 @@ chain. The row \code{cond\_not} is \code{\~{}} of a one-bit name, once
 or more, as a condition or an operand of \code{\&\&} or \code{||}; at
 one bit it is \code{!}, and a wider name's is refused.
 
-A sum may be an operand of a sum: the row \code{arith\_nested}. The
-printer evaluates the inner one at the width of the whole's context, as
-Verilog does, so that a carry out of the inner sum's own width is kept
-where there is room for it. The row \code{arith\_not} is
+A sum may be an operand of a sum, the row \code{arith\_nested}, where the
+whole drives no more bits than the inner one has. Into more bits Verilog
+would keep the inner sum's carry, which the Rust run cuts, so that is
+refused. The row \code{arith\_not} is
 \code{\~{}} of a name as an operand of a sum, which is how a value is
 negated, where the sum's context is no wider than the name: in a wider
 one Verilog inverts the bits it adds as well. No other operator is taken

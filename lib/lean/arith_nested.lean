@@ -9,14 +9,13 @@ structure Inputs where
   «a» : BitVec 4
   «b» : BitVec 4
   «c» : BitVec 4
-  «d» : BitVec 8
   «rst» : Bool
 deriving Repr, DecidableEq
 
 structure Outputs where
-  «kept» : BitVec 8
   «cut» : BitVec 4
-  «right» : BitVec 8
+  «right» : BitVec 4
+  «less» : BitVec 2
   «number» : BitVec 4
 deriving Repr, DecidableEq
 
@@ -38,16 +37,15 @@ def step (s' : State) (i' : Inputs) : Result := Id.run do
   let «a» := i'.«a»
   let «b» := i'.«b»
   let «c» := i'.«c»
-  let «d» := i'.«d»
   let mut n' := s'
-  let mut o' : Outputs := { «kept» := 0#8, «cut» := 0#4, «right» := 0#8, «number» := 0#4 }
+  let mut o' : Outputs := { «cut» := 0#4, «right» := 0#4, «less» := 0#2, «number» := 0#4 }
   let mut asserts' := true
   let mut assumes' := true
   let mut covers' : List String := []
   n' := { n' with «r» := «a» }
-  o' := { o' with «kept» := (((«a».setWidth 8) + («b».setWidth 8)) + («c».setWidth 8)) }
   o' := { o' with «cut» := ((«a» + «b») + «c») }
-  o' := { o' with «right» := («d» + ((«a».setWidth 8) + («b».setWidth 8))) }
+  o' := { o' with «right» := («c» + («a» + «b»)) }
+  o' := { o' with «less» := (((«a» + «b») + «c»).setWidth 2) }
   o' := { o' with «number» := ((((«a».setWidth 5) + 20#5) + («b».setWidth 5)).setWidth 4) }
   if i'.«rst» then
     n' := «ArithNested».init

@@ -453,30 +453,30 @@ fn g_bitwise_bit() -> Lowered {
     )
 }
 
-/// A sum inside a sum (issue 2112, `arith_nested`), of four-bit names:
-/// driven into eight bits, where the inner carry is kept, and into four,
-/// where it is cut; on the right of a wider name; and with a number wider
-/// than the name beside it.
+/// A sum inside a sum (issue 2112, `arith_nested`), of four-bit names: on
+/// the left, on the right, driven into less, and with a number wider than
+/// the name beside it. None drives more bits than an inner sum has.
 fn g_arith_nested() -> Lowered {
     let ab = || bin("+", n("a"), n("b"));
     unit(
         "arith_nested",
         &[("r", 4)],
-        &[("a", 4), ("b", 4), ("c", 4), ("d", 8)],
-        &[("kept", 8), ("cut", 4), ("right", 8), ("number", 4)],
+        &[("a", 4), ("b", 4), ("c", 4)],
+        &[("cut", 4), ("right", 4), ("less", 2), ("number", 4)],
         Vec::new(),
         vec![
             drive("r", n("a")),
-            drive("kept", bin("+", ab(), n("c"))),
             drive("cut", bin("+", ab(), n("c"))),
-            drive("right", bin("+", n("d"), ab())),
+            drive("right", bin("+", n("c"), ab())),
+            drive("less", bin("+", ab(), n("c"))),
             drive("number", bin("+", bin("+", n("a"), num(20)), n("b"))),
         ],
     )
 }
 
-/// The Verilog of a nested sum casts nothing, so its own rule widens the
-/// inner sum to what the whole is driven into, as the model has it.
+/// The Verilog of a nested sum casts nothing, so by its own rule a wider
+/// target would keep the carry of the inner one, which the Rust run cuts.
+/// That is why the gate refuses it there.
 #[test]
 fn a_nested_sum_is_written_without_a_width() {
     let e = bin("+", bin("+", n("a"), n("b")), n("c"));
@@ -3386,6 +3386,34 @@ refused!(
 fn not_step_and(b: Expr) -> Expr {
     bin("+", Expr::Not(Box::new(n("step"))), b)
 }
+/// `(count + step) + count`, whose sums are four bits wide.
+fn nested_count() -> Expr {
+    bin("+", bin("+", n("count"), n("step")), n("count"))
+}
+refused!(
+    a_nested_sum_driven_wider,
+    "a sum inside a sum that drives more bits",
+    output_of(5, nested_count())
+);
+refused!(
+    a_narrow_sum_on_the_right_of_a_wider_name,
+    "a sum inside a sum that drives more bits",
+    drives_count(bin("+", n("count"), bin("+", n("step"), n("step"))))
+);
+refused!(
+    a_narrow_sum_two_deep,
+    "a sum inside a sum that drives more bits",
+    drives_count(bin(
+        "+",
+        bin("+", bin("+", n("step"), n("step")), n("count")),
+        n("count")
+    ))
+);
+refused!(
+    a_nested_sum_as_a_branch_driven_wider,
+    "a sum inside a sum that drives more bits",
+    chosen(5, n("count"), nested_count())
+);
 refused!(
     a_not_in_a_sum_driven_wider,
     "`~` of a name narrower than the sum it is in",

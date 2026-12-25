@@ -2338,8 +2338,8 @@ impl<'a> Gate<'a> {
     /// An operand of `+`: what any arithmetic takes, or a sum again
     /// (issue 2112, `arith_nested`), two numbers alone excepted. Verilog
     /// evaluates the inner sum at the width of the outer one's context,
-    /// so a carry out of its own width is kept where there is room; the
-    /// model prints it at that width.
+    /// and the model prints it at that width. The Rust run cuts it at its
+    /// own, so `value` refuses one that drives more bits than it has.
     fn sum_operand(&mut self, x: &Expr) -> Result<(), String> {
         match x {
             Expr::Bin("+", p, q)
@@ -2358,6 +2358,14 @@ impl<'a> Gate<'a> {
             }
             x => self.operand(x),
         }
+    }
+
+    /// The width of the narrowest sum in `x`, itself included.
+    fn least_sum(&self, x: &Expr) -> Option<usize> {
+        let Expr::Bin("+", p, q) = x else { return None };
+        let inner = [self.least_sum(p), self.least_sum(q)];
+        let own = Some(self.l.ewidth(x));
+        inner.into_iter().chain([own]).flatten().min()
     }
 
     /// The width of the narrowest name under a `~` in a sum.
@@ -2417,6 +2425,15 @@ impl<'a> Gate<'a> {
                     if self.least_not(e).is_some_and(|n| w.max(own) > n) {
                         return Err("`~` of a name narrower than the sum it \
                                     is in"
+                            .into());
+                    }
+                    // A carry out of an inner sum must not reach a bit
+                    // that is driven. Bits past those are cut, and do not
+                    // change the ones below them.
+                    let inner = [self.least_sum(a), self.least_sum(b)];
+                    if inner.into_iter().flatten().any(|n| w > n) {
+                        return Err("a sum inside a sum that drives more \
+                                    bits than the inner one has"
                             .into());
                     }
                 } else {

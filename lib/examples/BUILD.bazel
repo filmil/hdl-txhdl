@@ -1849,7 +1849,8 @@ lean_check(
 # The units admitted by a sum inside a sum and by `~` in one (issue
 # 2112): ex_tie's Acc, alone, and ex_arith's Arith. The planted copies:
 # Acc without the step; Arith's sum without the `~` of `b`, and without
-# the one added to it.
+# the one added to it. No run keeps a carry of an inner sum: every value
+# is eight bits wide, and the gate refuses a sum that could keep one.
 _SUM_REPLAYS = {
     "tie_acc": ("--acc", {
         "step": "s/ + «step»)/ + 0#8)/",
