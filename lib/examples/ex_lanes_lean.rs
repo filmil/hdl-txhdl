@@ -26,7 +26,7 @@
 #[allow(dead_code)]
 mod lanes;
 
-use lanes::Lane;
+use lanes::{Lane, Lanes};
 use txhdl::comp::trace::{collect, keep, stop, Probe};
 use txhdl::comp::{
     chan, join2, now, signal, Clock, DefaultClock, Running, Unit,
@@ -50,7 +50,89 @@ const TAKE: [bool; 12] = [
     true,
 ];
 
+/// The run for `--top`: the three lanes in their ring, as `ex_lanes` runs
+/// them, replayed in the model of `Lanes<3>`, whose channels are the
+/// ring's. A ring's channels are made inside the unit's `run`, so no run
+/// sees them, and the replay compares the parent's ports and each lane's
+/// register by its path, `lanes_0.got`; the ring is shown by what the
+/// lanes receive through it. Lane `k` is given `10k + t` at edge `t`, so
+/// that the lanes' inputs differ from each other and from edge to edge,
+/// and what a lane gets through the ring is its left neighbour's input
+/// two edges earlier.
+fn top_replay() {
+    let (x0_out, x0) = signal::<U<8>, DefaultClock>();
+    let (x1_out, x1) = signal::<U<8>, DefaultClock>();
+    let (x2_out, x2) = signal::<U<8>, DefaultClock>();
+    let (y0_out, y0) = signal::<U<8>, DefaultClock>();
+    let (y1_out, y1) = signal::<U<8>, DefaultClock>();
+    let (y2_out, y2) = signal::<U<8>, DefaultClock>();
+    let mut unit = Lanes::<3>::default();
+    let gots = [unit.lanes[0].got, unit.lanes[1].got, unit.lanes[2].got];
+    let init: Vec<(&'static str, u128)> = vec![
+        ("lanes_0.got", gots[0].get().raw()),
+        ("lanes_1.got", gots[1].get().raw()),
+        ("lanes_2.got", gots[2].get().raw()),
+    ];
+    let drive = [x0_out, x1_out, x2_out];
+    let ys = [y0, y1, y2];
+    let mut sim =
+        Running::new(unit.run([x0, x1, x2], [y0_out, y1_out, y2_out]));
+    let (xn, yn) = (["xs_0", "xs_1", "xs_2"], ["ys_0", "ys_1", "ys_2"]);
+    let gn = ["lanes_0.got", "lanes_1.got", "lanes_2.got"];
+    let mut cycles = Vec::new();
+    for t in 0..10u128 {
+        let mut inputs = Vec::new();
+        for (k, d) in drive.iter().enumerate() {
+            let v = 10 * k as u128 + t;
+            d.set(U::<8>::from(v as u8));
+            inputs.push((xn[k], v));
+        }
+        sim.cycle();
+        cycles.push(Cycle {
+            inputs,
+            reset: false,
+            state: (0..3).map(|k| (gn[k], gots[k].get().raw())).collect(),
+            words: vec![],
+            outputs: (0..3).map(|k| (yn[k], ys[k].get().raw())).collect(),
+        });
+    }
+    stop();
+    // The run reaches what each planted copy of the model changes: the
+    // lanes' inputs differ from one another, so a lane that takes its
+    // data from the wrong channel gets another lane's value; and what a
+    // lane receives moves on consecutive edges, with a take and an offer
+    // on one edge, so a channel that places an offer before the take has
+    // freed the head, or loses it, shows in `got`.
+    let of = |n: &str, f: fn(&Cycle) -> &Vec<(&'static str, u128)>| {
+        cycles
+            .iter()
+            .map(|c| f(c).iter().find(|(m, _)| *m == n).unwrap().1)
+            .collect::<Vec<u128>>()
+    };
+    for t in 0..cycles.len() {
+        let xs: Vec<u128> =
+            xn.iter().map(|n| of(n, |c| &c.inputs)[t]).collect();
+        assert!(
+            xs[0] != xs[1] && xs[1] != xs[2] && xs[0] != xs[2],
+            "the lanes' inputs do not differ at edge {t}"
+        );
+    }
+    for n in gn {
+        let g = of(n, |c| &c.state);
+        assert!(
+            g.windows(2).filter(|w| w[0] != w[1]).count() >= 5,
+            "`{n}` does not move on consecutive edges: {g:?}"
+        );
+    }
+    let net = Lanes::<3>::lowered("lanes");
+    print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
+}
+
 fn main() {
+    if std::env::args().any(|a| a == "--top") {
+        top_replay();
+        return;
+    }
     let (x_out, x) = signal::<U<8>, DefaultClock>();
     let (y_out, y) = signal::<U<8>, DefaultClock>();
     let (left_tx, left_rx) = chan::<U<8>, DefaultClock>();
