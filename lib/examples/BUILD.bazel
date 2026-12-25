@@ -1857,6 +1857,45 @@ lean_check(
     },
 )
 
+# The whole mesh of ex_mesh replayed in Lean (issue 2112), for the ties:
+# each node's column and row are constants of the mesh's, which the model
+# passes to the node as literals. Every node sends a request to the next
+# and a response three on, so that all twelve exits offer, as the replay
+# requires. The planted copy gives node 1 the column 2, the literal
+# `0b01#2` of its call changed to `0b10#2` there only. The packet that
+# crosses the tied column is node 0's request for node 1, a packet for
+# column 1: node 1's request switch reads the tie, sees the packet's
+# column equal to its own and sends it out by its exit, where the run saw
+# `qx_out_1_valid` high with that packet's data. With the column 2 the
+# packet's column is below it, so the switch sends it west, back to node
+# 0, and the exit's valid and data the model computes differ from the
+# run's: the statement is false and Lean rejects it.
+genrule(
+    name = "ex_mesh_top_replay",
+    outs = ["ex_mesh_top_replay.lean"],
+    cmd = "$(execpath :ex_mesh_top_lean) > $@",
+    tools = [":ex_mesh_top_lean"],
+)
+
+genrule(
+    name = "ex_mesh_top_replay_wrong_tie",
+    srcs = [":ex_mesh_top_replay"],
+    outs = ["ex_mesh_top_replay_wrong_tie.lean"],
+    cmd = "sed \"/let «r_nodes_1» := /s/«col» := 0b01#2/«col» := 0b10#2/\" $< > $@ && ! cmp -s $< $@",
+)
+
+# Both elaborations, the accepted and the planted, in five minutes: a slow
+# first replay of the lattice fails by the clock and does not hold up what
+# runs after it.
+lean_check(
+    name = "ex_mesh_top_replay_test",
+    srcs = [":ex_mesh_top_replay"],
+    timeout = "moderate",
+    rejects = {
+        ":ex_mesh_top_replay_wrong_tie": "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected",
+    },
+)
+
 # The composed model of a node of ex_mesh (issue 2112): Lean elaborates
 # it, and the binary asserts that the six nodes have it.
 genrule(
@@ -2399,6 +2438,22 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# The whole mesh replayed in Lean, for its ties (issue 2112).
+rust_binary(
+    name = "ex_mesh_top_lean",
+    srcs = [
+        "ex_mesh.rs",
+        "ex_mesh_top_lean.rs",
+    ],
+    crate_root = "ex_mesh_top_lean.rs",
+    edition = "2021",
+    deps = [
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # The model of a node of ex_mesh's lattice, a unit of two switches joined
 # only to its own ports, and the six nodes held to it (issue 2112).
 rust_binary(
@@ -2497,6 +2552,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_cond_bitwise_lean.rs",
         "ex_alu_lean.rs",
         "ex_mesh_lean.rs",
+        "ex_mesh_top_lean.rs",
         "ex_mesh_node_lean.rs",
         "ex_group.rs",
         "ex_port_arrays.rs",
