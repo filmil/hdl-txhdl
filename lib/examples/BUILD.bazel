@@ -1662,12 +1662,15 @@ lean_check(
 
 # The units admitted by `cond_operator` (issue 2112), a bitwise operator
 # as a choice's branch. The planted copies: ex_queue's full flag no longer
-# held, ex_valif's `^` and its `&` each read as `|`, and ex_inplace's mask
-# one bit lower.
+# held, or never set, ex_valif's `^` and its `&` each read as `|`, and
+# ex_inplace's mask one bit lower.
 _COND_OPERATOR_REPLAYS = {
     "queue": (
         "rowsAgree (runStates init replayInputs) replayExpected",
-        {"held": "s/(«full» ||| («push»/(0#1 ||| («push»/"},
+        {
+            "held": "s/(«full» ||| («push»/(0#1 ||| («push»/",
+            "set": "s/(«full» ||| («push»/(«full» \\&\\&\\& («push»/",
+        },
     ),
     "valif": (
         "runStates init replayInputs = replayExpected",

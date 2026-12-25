@@ -131,7 +131,8 @@ fn replay_valif() {
             b_out.set(U::from(y));
             ops[usize::from(o)] = true;
             // Where both have a bit set, `^` and `|` differ; where one has
-            // a bit the other has not, `&` and `|` do.
+            // a bit the other has not, `&` and `|` do; the shared bit keeps
+            // the `&` from being nought.
             xored |= o >= 2 && x & y != 0;
             anded |= o == 3 && x & y != 0 && x != y;
             sim.cycle();

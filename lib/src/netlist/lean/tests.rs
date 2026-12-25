@@ -2771,6 +2771,16 @@ refused!(
     chosen(4, n("f"), f_and_not_f())
 );
 refused!(
+    a_branch_with_a_not_nested_deeper,
+    "`~` in a bitwise operator as a branch",
+    chosen(4, n("f"), bin("|", n("f"), f_and_not_f()))
+);
+refused!(
+    a_branch_with_a_not_under_an_exclusive_or,
+    "`~` in a bitwise operator as a branch",
+    chosen(4, n("f"), bin("^", n("f"), Expr::Not(Box::new(n("f")))))
+);
+refused!(
     a_branch_with_a_not_beside_a_wider_one,
     "`~` in a bitwise operator as a branch",
     chosen(1, f_and_not_f(), n("count"))
@@ -2854,6 +2864,9 @@ refused!(
     "`<s` as a choice's branch",
     chosen(1, n("f"), bin("<s", n("count"), n("count")))
 );
+// Refused by `value`'s list of what a choice's branch may be, at any
+// width, before the check of what the choice is sized to. That check
+// counts a `~` alone too, should the list ever take one.
 refused!(
     a_branch_that_is_a_not,
     "`!` or `~` as a choice's branch",

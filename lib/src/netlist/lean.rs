@@ -1915,7 +1915,7 @@ impl<'a> Gate<'a> {
                 let own = Model { l: self.l }.sw(e);
                 if w.max(own) > 1 && (inverts(a) || inverts(b)) {
                     return Err("`~` in a bitwise operator as a branch of a \
-                                choice wider than one bit"
+                                choice sized wider than one bit"
                         .into());
                 }
                 self.row("cond")
@@ -2000,8 +2000,9 @@ fn kind(e: &Expr) -> String {
     }
 }
 
-/// Whether a branch of a choice is a bitwise operator with a `~` or a
-/// `!` among its operands, or a choice with such a branch. What a comparison
+/// Whether a branch of a choice has a `~` or a `!` that Verilog sizes by
+/// the choice's context: the branch itself, an operand of its bitwise
+/// operator at any depth, or a branch of a choice in it. What a comparison
 /// compares, and what a choice chooses on, has a width of its own and is
 /// not looked into. Verilog sizes the operands of arithmetic and what a
 /// shift shifts by the context too, but no `~` gets here under those:
@@ -2009,18 +2010,11 @@ fn kind(e: &Expr) -> String {
 /// and `Gate::bit_operand` refuses both inside a bitwise operator. A row
 /// that admits one of them has to be looked into here.
 fn inverts(branch: &Expr) -> bool {
-    fn not(x: &Expr) -> bool {
-        match x {
-            Expr::Not(_) => true,
-            Expr::Bin("&" | "|" | "^", p, q) | Expr::Cond(_, p, q) => {
-                not(p) || not(q)
-            }
-            _ => false,
-        }
-    }
     match branch {
-        Expr::Bin("&" | "|" | "^", ..) => not(branch),
-        Expr::Cond(_, p, q) => inverts(p) || inverts(q),
+        Expr::Not(_) => true,
+        Expr::Bin("&" | "|" | "^", p, q) | Expr::Cond(_, p, q) => {
+            inverts(p) || inverts(q)
+        }
         _ => false,
     }
 }
