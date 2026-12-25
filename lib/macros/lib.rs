@@ -4819,6 +4819,16 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
                 for x in &args {
                     a.push(tr(x, subst)?);
                 }
+                // With its width left to inference, the extension would be
+                // lost, and the netlist would size what it extends by
+                // where it goes: a carry kept, `!` of more bits, a short
+                // concatenation (issue 2148).
+                if m == "zext" {
+                    return Err("`zext` needs its width written, as \
+                                `zext::<8>()`: the lowering sees no types, \
+                                so it cannot infer one (see issue 2148)"
+                        .into());
+                }
                 return Ok(match m.as_str() {
                     "sra" => ebin(">>>", &l, &a[0]),
                     "lt_signed" => ebin("<s", &l, &a[0]),
@@ -4827,7 +4837,7 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
                     }
                     // Conversions between a bit and a truth value, and
                     // a read, are the value itself.
-                    "raw" | "to_bool" | "into" | "get" | "is_some" | "zext"
+                    "raw" | "to_bool" | "into" | "get" | "is_some"
                     | "unwrap_or_default" => l,
                     other => {
                         return Err(format!("method `{other}` is not lowered"))
