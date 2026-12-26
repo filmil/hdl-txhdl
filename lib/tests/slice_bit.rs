@@ -426,10 +426,8 @@ impl Unit for Arms {
             let n = i.get();
             self.matched
                 .set(match x.slice::<2, 4>().bit(n.raw() as usize) {
-                    // In parentheses, since a comma of a turbofish ends an arm
-                    // for the lowering (issue 2166).
-                    Bit::One => !(x.slice::<1, 4>().bit(n.raw() as usize)),
-                    Bit::Zero => !(x.slice::<3, 4>().bit(n.raw() as usize)),
+                    Bit::One => x.slice::<1, 4>().bit(n.raw() as usize),
+                    Bit::Zero => x.slice::<3, 4>().bit(n.raw() as usize),
                 });
             case!(x.slice::<2, 4>().bit(n.raw() as usize) => {
                 Bit::One => {
@@ -459,7 +457,7 @@ fn a_bit_of_a_slice_in_a_match_and_at_an_output() {
             let bit = |k: u8| (d >> k) & 1 == 1;
             let b = bit(2 + i);
             let want =
-                [!(if b { bit(1 + i) } else { bit(3 + i) }), b && bit(3 + i)];
+                [if b { bit(1 + i) } else { bit(3 + i) }, b && bit(3 + i)];
             assert_eq!(regs.map(|r| r.get().to_bool()), want, "{d} {i}");
             assert_eq!(q.get().to_bool(), b, "{d} {i}");
         }
