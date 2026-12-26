@@ -1188,6 +1188,8 @@ latex_document(
         ":helpers_timing",
         ":raw_run",
         ":raw_timing",
+        ":index_past_run",
+        ":index_past_timing",
         ":repeat_run",
         ":repeat_timing",
         ":map_run",
@@ -3235,6 +3237,20 @@ waveform(
         "//adder/len=>len",
         "//out/tx_valid=>out_valid",
         "//out/tx_data=>out",
+    ],
+)
+
+# A bit chosen by a place that can pass the end of its value, under both
+# simulators (issue 2172).
+waveform(
+    name = "index_past",
+    example = "//lib/examples:ex_index_past",
+    lowered = ("index_past", "index_past"),
+    signals = [
+        "//clocks/clk=>clk",
+        "//i=>i",
+        "//index_past/short=>short",
+        "//index_past/whole=>whole",
     ],
 )
 
