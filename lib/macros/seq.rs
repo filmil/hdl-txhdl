@@ -48,7 +48,8 @@
 //! Every wait is on one clock and one edge, since the machine is one
 //! clocked block.
 use super::{
-    ebin, ename, err, is_ident, lower_stmts, path_colon, stmts_of, tr, Cx,
+    assigns_rust_var, ebin, ename, err, inline_name, is_ident, lower_stmts,
+    path_colon, stmts_of, tr, Cx, DYN, RAW,
 };
 use proc_macro::{
     Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream,
@@ -778,6 +779,21 @@ impl Gathered<'_> {
                     .is_some_and(|p| self.pnames.iter().any(|q| q == p))
             })
     }
+    /// Whether code that `lowered` runs drives a net of a port: `"q"`, a
+    /// channel's `"tx_data"`, or one of an array, `"outs"` and an index
+    /// after its mark.
+    fn drives_a_port(&self, code: &str) -> bool {
+        code.split("NlT::Name(\"").skip(1).any(|rest| {
+            let net = rest.split('"').next().unwrap_or("");
+            match net.split_once(DYN) {
+                Some((array, _)) => {
+                    let of = format!("{array}_");
+                    self.pnames.iter().any(|p| p == array || p.starts_with(&of))
+                }
+                None => self.is_port_net(net),
+            }
+        })
+    }
     /// A lowered statement sorted into the piece's arm or the wires: an
     /// output goes to its held register and to the wires, a channel's
     /// net to the wires, anything else to the arm.
@@ -788,9 +804,23 @@ impl Gathered<'_> {
         cond: &str,
         seq: &mut Vec<String>,
     ) {
+        // The wires are written after every state, where a `let mut` has
+        // another value, or a later state's `let` its name. So what they
+        // read of one is read here (issue 2163).
+        let mut taken = |e: &str| {
+            if !e.contains("__l_") {
+                return e.to_string();
+            }
+            let at = format!("__l_{}", inline_name("wire", "v"));
+            seq.push(format!("{RAW}let {at}: NlE = {e};"));
+            format!("{at}.clone()")
+        };
+        let port = driven(&s).is_some_and(|net| self.is_port_net(net));
+        let cond = if port { taken(cond) } else { cond.to_string() };
+        let cond = cond.as_str();
         match driven(&s) {
             Some(net) if self.is_output(net) => {
-                let e = drive_of(&s, net).unwrap_or("").to_string();
+                let e = taken(drive_of(&s, net).unwrap_or(""));
                 seq.push(format!(
                     "NlS::Drive(NlT::Name(\"{net}_held\".to_string()), {e})"
                 ));
@@ -801,13 +831,69 @@ impl Gathered<'_> {
                     .push((net.to_string(), piece, cond.to_string(), e));
             }
             Some(net) if self.is_port_net(net) => {
-                let e = drive_of(&s, net).unwrap_or("").to_string();
+                let e = taken(drive_of(&s, net).unwrap_or(""));
                 self.comb
                     .push((net.to_string(), piece, cond.to_string(), e));
             }
             _ => seq.push(s),
         }
     }
+}
+
+/// The statements of a state, or of a path in one, as the code to run
+/// before them and the list of them. Plain statements are the list as it
+/// stands. Rust code among them, a `let mut` or an unrolled `for`, runs in
+/// the scope of the process, pushing the statements in their order onto a
+/// list of its own, which has a name then (issue 2163).
+fn listed(items: Vec<String>) -> (Vec<String>, String) {
+    if !items.iter().any(|s| s.starts_with(RAW)) {
+        return (Vec::new(), format!("vec![{}]", items.join(",\n")));
+    }
+    let kept = format!("__l_{}", inline_name("kept", "b"));
+    let list = format!("__l_{}", inline_name("arm", "b"));
+    let mut code = vec![format!("{RAW}let {kept} = std::mem::take(&mut __b);")];
+    code.extend(items);
+    code.push(format!(
+        "{RAW}let {list} = std::mem::replace(&mut __b, {kept});"
+    ));
+    (code, list)
+}
+
+/// The first name that `group`, the statements under one path, assigns or
+/// binds again, of the Rust variables that `subst` has from before it.
+fn changes_outer(
+    group: &[Vec<TokenTree>],
+    subst: &[(String, String)],
+) -> Option<(String, Span)> {
+    let outer: Vec<&(String, String)> = subst
+        .iter()
+        .filter(|(_, v)| v.starts_with("__l_"))
+        .collect();
+    for st in group {
+        let name = match st.as_slice() {
+            [l, m, x @ TokenTree::Ident(_), ..]
+                if is_ident(l, "let") && is_ident(m, "mut") =>
+            {
+                x
+            }
+            [l, x @ TokenTree::Ident(_), ..] if is_ident(l, "let") => x,
+            [x @ TokenTree::Ident(_), TokenTree::Punct(eq), ..]
+                if eq.as_char() == '='
+                    && eq.spacing() == proc_macro::Spacing::Alone =>
+            {
+                x
+            }
+            [t, ..] if assigns_rust_var(st, subst) => {
+                return Some(("a variable".to_string(), t.span()));
+            }
+            _ => continue,
+        };
+        let n = name.to_string();
+        if outer.iter().any(|(k, _)| *k == n) {
+            return Some((n, name.span()));
+        }
+    }
+    None
 }
 
 /// The statements of a piece, each lowered as it would be after a
@@ -832,6 +918,19 @@ fn lower_items(
         let group: Vec<Vec<TokenTree>> =
             items[i..j].iter().map(|(_, st)| st.clone()).collect();
         i = j;
+        if !path.is_empty() {
+            if let Some((name, sp)) = changes_outer(&group, &cx.subst) {
+                return Err(err(
+                    sp,
+                    &format!(
+                        "`{name}` is a `let mut` from before an `if` with a \
+                         wait inside, and is assigned or bound again under \
+                         that `if` or after it: choose the value before it \
+                         (issue 2174)"
+                    ),
+                ));
+            }
+        }
         for st in &group {
             // What a `let` binds its name to is read before the name is
             // its own, so `let a = a + 1` reads the `a` of before.
@@ -872,13 +971,22 @@ fn lower_items(
         }
         let mut under: Vec<String> = Vec::new();
         for s in out.drain(..) {
+            if s.starts_with(RAW) && g.drives_a_port(&s) {
+                return Err(err(
+                    group[0][0].span(),
+                    "an output or a `send` in an unrolled `for` of a body \
+                     with several waits: drive it after the loop, or once a \
+                     turn by hand (issue 2175)",
+                ));
+            }
             g.sort(s, piece, &guard, &mut under);
         }
         match pc {
-            Some(pc) if !under.is_empty() => seq.push(format!(
-                "NlS::If(vec![({pc}, vec![{}])], vec![])",
-                under.join(",\n")
-            )),
+            Some(pc) if !under.is_empty() => {
+                let (code, list) = listed(under);
+                seq.extend(code);
+                seq.push(format!("NlS::If(vec![({pc}, {list})], vec![])"));
+            }
             _ => seq.append(&mut under),
         }
         cx.guard = Some(cond.to_string());
@@ -932,6 +1040,8 @@ pub(crate) fn lower(
         pnames,
     };
     let mut arms: Vec<String> = Vec::new();
+    // The Rust code of the states that have any, before all statements.
+    let mut before: Vec<String> = Vec::new();
     // Each state's condition, for the tails that share it.
     let mut conds: Vec<String> = vec![String::new(); n];
     let mut clock: Option<(String, bool)> = None;
@@ -1043,10 +1153,9 @@ pub(crate) fn lower(
             }
         }
         if !seq.is_empty() {
-            arms.push(format!(
-                "NlS::If(vec![({cond}, vec![{}])], vec![])",
-                seq.join(",\n")
-            ));
+            let (code, list) = listed(seq);
+            before.extend(code);
+            arms.push(format!("NlS::If(vec![({cond}, {list})], vec![])"));
         }
     }
     let Gathered { comb, held, .. } = g;
@@ -1063,7 +1172,7 @@ pub(crate) fn lower(
     // The wires, one drive per net: a handshake is the union of its
     // states' conditions; data, and an output, the state's expression
     // selected on the register.
-    let mut stmts: Vec<String> = Vec::new();
+    let mut stmts: Vec<String> = before;
     let mut nets: Vec<String> = Vec::new();
     for (net, _, _, _) in &comb {
         if !nets.contains(net) {
