@@ -333,22 +333,30 @@ gives node 1 another column, a constant of two bits, and one gives node
 3 another row, a constant of one bit, each in the call of its node.
 They show that those two constants are read, and the other ten are read
 in the same way and are not planted.
-Two more planted copies change the joins inside node 0.
-One swaps the south and east data joins of its request switch, and one
-swaps the south and local data joins of its response switch, and each is
-rejected for the replay's statement.
+Three more planted copies change the joins inside node 0.
+One swaps the south and east data joins of its request switch, one swaps
+the south and local data joins of its response switch, and one swaps the
+east and south data joins of its response switch, and each is rejected
+for the replay's statement.
 Each valid stays with its input and the data is the other input's, and
 the route follows the destination in the data.
 Counting the run's edges from 0, the request plant first differs on edge
 4, where the planted model offers a packet at the exit of node 0 that
-the run offers only on edge 5, and the response plant on edge 1, where
-it offers one at the exit of node 0 that the run offers on edge 2.
+the run offers only on edge 5; the south and local plant of the response
+switch on edge 1, where it offers one at the exit of node 0 that the run
+offers on edge 2; and the east and south plant on edge 2, where the run
+offers the response of node 3 at the exit of node 0 and the planted
+model does not.
+Two responses cross a column: the response of node 0 goes east to node 4
+and the response of node 1 goes west to node 3, so that the east join of
+the response switch of node 0, in and out, and the west join of the
+response switch of node 1, in and out, carry traffic in the replay of the
+lattice.
+The other four responses go from node $k$ to node $(k+3) \bmod 6$ and so only north
+or south, so no other east or west join of a response switch carries
+traffic: those joins are held by Lean accepting the model and by the
+comparison of the six nodes, and by no run.
 The joins of the other five nodes are not planted.
-No response goes east or west, since every response goes from node $k$ to
-node $k+3$ and so only north or south, so no east or west join of a
-response switch carries traffic in the replay of the lattice: those joins
-are held by Lean accepting the model and by the comparison of the six
-nodes, and by no run.
 The gate
 has a row for each of the two forms the switch needs: a zero extension
 on the left of a comparison (\code{compare\_zext}), for a route read

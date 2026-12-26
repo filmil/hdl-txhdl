@@ -6,18 +6,21 @@
 //! the node as literals.
 //!
 //! Every node sends a request to the next node and a response to the
-//! node three on, so that each of the twelve exits is offered one
-//! packet, as the replay requires of every sender. Node 0's request for
-//! node 1, a packet for column 1 and row 0, goes east out of node 0's
-//! request switch and arrives at node 1's request switch, which compares
-//! the packet's column with its own, the tie, and sends it out of the
-//! lattice by the exit of node 1. A node 1 whose column constant is
-//! another, which the BUILD file plants in the model, sends the packet
-//! west instead, so that it does not leave by that exit when the run saw
-//! it leave, and the replay is rejected. A second planted copy gives node
-//! 3 the row 0, a tie of one bit, for the response of node 0 to node 3.
-//! Those two of the twelve constants are planted; the others are read in
-//! the same way and are not changed.
+//! node three on, but for node 0 and node 1, whose responses go to
+//! nodes 4 and 3, so that two responses cross a column and each of the
+//! twelve exits is offered one packet, as the replay requires of every
+//! sender.
+//!
+//! The BUILD file plants five copies of the model, each changed in the
+//! call of one node, and Lean rejects each for the replay's own
+//! statement. Two give a node another tie: node 1 the column 2, a
+//! constant of two bits, and node 3 the row 0, a constant of one bit.
+//! Three swap two data joins inside node 0: the south and east joins of
+//! its request switch, and the south and local, and the east and south,
+//! joins of its response switch. The BUILD file says on which edge each
+//! planted run first differs from the run. The other ten of the twelve
+//! constants and the joins of the other five nodes are read in the same
+//! way and are not planted.
 //!
 //! What the replay compares are the mesh's own ports and the register of
 //! each of the twelve switches, by path. The channels between the nodes
@@ -105,6 +108,16 @@ fn channel_ports(net: &Lowered) -> Vec<(String, bool)> {
         .collect()
 }
 
+/// The node that node `k` sends its response to: three on, except that
+/// nodes 0 and 1 swap theirs, which sends two responses across a column.
+fn response_to(k: usize) -> usize {
+    match k {
+        0 => 4,
+        1 => 3,
+        _ => (k + 3) % N,
+    }
+}
+
 fn chans() -> (Vec<Tx<P>>, Vec<Rx<P>>) {
     (0..N).map(|_| chan::<P, DefaultClock>()).unzip()
 }
@@ -150,6 +163,13 @@ fn main() {
         u128::from_str_radix(&bits, 2).expect("a probe's bits")
     };
 
+    // The destinations of the responses are a permutation of the exits,
+    // or an exit would be offered none and another two, and `covered`
+    // would fail at the end of the run and not here.
+    let mut dests: Vec<usize> = (0..N).map(response_to).collect();
+    dests.sort_unstable();
+    assert_eq!(dests, (0..N).collect::<Vec<_>>(), "responses to each exit");
+
     let paths = turn_paths(&net);
     let mut mesh = mesh_ex::M::default();
     let turns: Vec<_> = (0..N)
@@ -163,8 +183,11 @@ fn main() {
         .collect();
 
     // Every node sends one request, to the next node, and one response,
-    // to the node three on, so each of the twelve exits is offered one
-    // packet and the replay's rule that every sender offers is met.
+    // to the node three on, but for node 0 and node 1, whose responses go
+    // to nodes 4 and 3: the response of node 0 goes east out of node 0
+    // and the response of node 1 goes west into node 0 and then south.
+    // Each exit is still offered one packet, and the replay's rule that
+    // every sender offers is met.
     let source = async move {
         let (mut q, mut p) = ([false; N], [false; N]);
         loop {
@@ -175,7 +198,7 @@ fn main() {
                     q[k] = true;
                 }
                 if !p[k] && pi_tx[k].ready().to_bool() {
-                    pi_tx[k].send(packet(k, (k + 3) % N, Chan::R));
+                    pi_tx[k].send(packet(k, response_to(k), Chan::R));
                     p[k] = true;
                 }
             }
