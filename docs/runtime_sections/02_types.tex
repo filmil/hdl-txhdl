@@ -84,8 +84,16 @@ A bit of a slice at a place that is computed, \code{d.slice::<2,
 would wrap at the index's own width (issue~2153). Neither language indexes
 one bit, so of a slice of one bit it is \code{d[5] \& (i == 0)}. At a place
 that is known it is a bit of the value, \code{d[5]}, and nought past the
-slice's end, as in the Rust run. A computed place past the end is not
-nought in the netlist, for this or any other value: \code{x} in Verilog,
-and an error in a VHDL simulation (issue~2162).
+slice's end, as in the Rust run.
+
+A bit of any value at a place that is computed, and can pass the value's
+end, is a bit of the value extended by noughts to as many bits as the
+index has places, a wire, so that the place is always inside it and
+past the end the bit is nought, as in the Rust run: \code{sl0[i]} for
+\code{x.bit(i.raw() as usize)} of ten bits by four. An index that cannot
+pass the end keeps its plain text, and one of one bit, which neither
+language indexes, is extended too. A place that is known and past the end
+of a name is the nought. An index of more than twelve bits that can pass
+the end is refused by name, and is to be narrowed (issue~2162).
 
 \lstinputlisting[caption={\code{lib/src/netlist/raw.rs}.},label={lst:r-raw}]{lib/src/netlist/raw.rs}
