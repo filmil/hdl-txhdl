@@ -422,8 +422,13 @@ impl<
 /// goes home under the original. A request waits when the identifier
 /// whose turn it is has not been answered, which is what bounds how
 /// many bursts a peripheral has in flight.
+///
+/// `IDS` is at least `1 << ID`, which is checked where the bridge is
+/// made (issue 2165): the memories and the register of outstanding
+/// identifiers are chosen by an identifier of `ID` bits, and with more
+/// places than that the places above are never chosen.
 #[named_type_params(path = crate::bus::noc::bridge)]
-#[derive(Trace, Default)]
+#[derive(Trace)]
 pub struct PerBridge<
     const COL: usize,
     const ROW: usize,
@@ -447,7 +452,42 @@ pub struct PerBridge<
     /// Which local identifiers are out and not yet answered.
     pub busy: Reg<U<IDS>>,
 }
+
 // end{per}
+
+/// What `#[derive(Default)]` wrote, with the rule `IDS >= 1 << ID` checked
+/// where the type is made: `busy` and the three memories are chosen by a
+/// local identifier of `ID` bits (issue 2165). It is outside the excerpt
+/// above, which is the unit.
+impl<
+        const COL: usize,
+        const ROW: usize,
+        const X_BITS: usize,
+        const Y_BITS: usize,
+        const ADDR: usize,
+        const DATA: usize,
+        const STRB: usize,
+        const ID: usize,
+        const IDS: usize,
+    > Default
+    for PerBridge<COL, ROW, X_BITS, Y_BITS, ADDR, DATA, STRB, ID, IDS>
+{
+    fn default() -> Self {
+        const {
+            assert!(
+                ID < usize::BITS as usize && IDS >= 1 << ID,
+                "PerBridge: IDS must be at least 1 << ID"
+            )
+        };
+        PerBridge {
+            sx: Default::default(),
+            sy: Default::default(),
+            oid: Default::default(),
+            turn: Default::default(),
+            busy: Default::default(),
+        }
+    }
+}
 
 // begin{perrun}
 #[lower]
