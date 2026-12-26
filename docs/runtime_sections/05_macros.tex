@@ -513,9 +513,9 @@ An argument that a \code{macro\_rules!} gives a lowered item,
 \code{\$e:expr}, is one operand in Rust, and comes to \code{\#[lower]} as a
 group with no delimiters to see. The compiler does not keep such a group
 in what an attribute gives back. So before anything reads the item,
-\code{groups::grouped} writes brackets around such an argument where an
-operator beside it holds as tightly as one inside it, and its tokens as
-they are elsewhere (issue~2189).
+\code{groups::grouped} puts such an argument in brackets, unless it is
+one operand as it stands, a type by its form, or alone in its place with
+no operator beside it (issue~2189).
 
 \lstinputlisting[caption={\code{lib/macros/groups.rs}: the arguments of a \code{macro\_rules!}.},label={lst:r-groups}]{lib/macros/groups.rs}
 

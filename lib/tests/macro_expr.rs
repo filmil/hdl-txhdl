@@ -5,7 +5,7 @@
 //! more, outside of the unit, and the test holds both to that.
 use txhdl::comp::trace::stop;
 use txhdl::comp::{
-    signal, Clock, DefaultClock, In, Out, Reg, Regs, Running, Unit,
+    signal, until, Clock, DefaultClock, In, Out, Reg, Regs, Running, Unit,
 };
 use txhdl::types::{Bit, U};
 use txhdl::{case, lower, when, with, Trace};
@@ -14,8 +14,8 @@ use txhdl::{case, lower, when, with, Trace};
 const ON: bool = true;
 const OFF: bool = false;
 
-/// A unit with its arguments as operands: of a bound, of a difference, of a
-/// condition and its failure, of a method and a cast; and a type.
+/// A unit with its arguments as operands: of a bound, of a difference, and of
+/// a condition and its failure; and a type.
 macro_rules! make {
     ($unit:ident, $want:ident, $ty:ty, $turns:expr, $less:expr, $c:expr) => {
         #[derive(Trace, Default)]
@@ -169,4 +169,135 @@ fn an_argument_is_one_operand() {
     assert!(v.contains("(for0 != 3'h5)"), "in\n{v}");
     let v = check!(Shifts, SHIFTS);
     assert!(v.contains("(for0 != 2'h3)"), "in\n{v}");
+}
+
+const A: i64 = 5;
+const B: i64 = 9;
+const PAIR: &[i64; 2] = &[4, 6];
+
+/// The same function twice, as Rust has it and under `#[lower]`, which gives
+/// it back for the simulation: what the two return differs where an argument
+/// comes apart. Comparisons and shifts, whose angles are no type's; a place
+/// and a call after an argument; a reference to a sum; a sign; and types.
+macro_rules! forms {
+    ($($(#[$m:meta])? $name:ident),*; $cmp:expr, $shift:expr, $deref:expr,
+     $sum:expr, $f:expr, $neg:expr, $ty:ty, $wide:ty) => {
+        $(
+            // A closure is called where it is written, which is the form.
+            #[allow(clippy::all)]
+            $(#[$m])?
+            fn $name() -> Vec<i64> {
+                let mut out: Vec<i64> = Vec::new();
+                out.push(i64::from(!$cmp));
+                out.push(i64::from($cmp == false));
+                out.push($shift * 2);
+                out.push($deref[0]);
+                let r = &mut $sum;
+                *r += 1;
+                out.push(*r);
+                out.push($f(3));
+                out.push(10 - $neg);
+                out.push(-$neg);
+                out.push($neg.abs());
+                out.push($sum as $wide as i64);
+                // Alone in its place: a value, an argument, a condition, an
+                // assignment, and the ends of a range.
+                let mut v = $sum;
+                v += $sum;
+                out.push(v);
+                if $cmp {
+                    out.push(1);
+                }
+                for i in $neg..$sum {
+                    out.push(i);
+                }
+                // A type, where types stand.
+                let t: Vec<Vec<$ty>> = vec![vec![Some(1)]];
+                let u = Vec::<$ty>::new();
+                out.push((t.len() + u.len()) as i64);
+                out
+            }
+        )*
+    };
+}
+forms!(
+    as_rust, #[lower] as_lowered;
+    A < B && B > A, A << 1 >> 1, *PAIR, A + 2, |x: i64| x + 1, -3i64,
+    Option<u8>, u8
+);
+
+/// One macro gives its argument on to another, as an operand of its own.
+macro_rules! outer {
+    ($e:expr) => {
+        inner!($e * 2);
+    };
+}
+macro_rules! inner {
+    ($e:expr) => {
+        const NESTED: i64 = 10 - $e;
+        #[lower]
+        fn nested() -> i64 {
+            10 - $e
+        }
+    };
+}
+outer!(1 + 2);
+
+#[test]
+fn a_function_is_given_back_with_its_operands() {
+    assert_eq!(as_lowered(), as_rust());
+    assert_eq!((nested(), NESTED), (4, 4));
+}
+
+const TURNS: u8 = 3;
+
+/// Arguments that stand alone: the condition of a wait, a bound with a cast,
+/// and a value; and a comparison under a `!`.
+macro_rules! alone {
+    ($c:expr, $n:expr, $v:expr, $cmp:expr) => {
+        #[derive(Trace, Default)]
+        pub struct Alone {
+            pub turns: Reg<U<8>>,
+            pub value: Reg<U<8>>,
+            pub fails: Reg<U<8>>,
+        }
+
+        #[lower]
+        impl Unit for Alone {
+            async fn run(&mut self, go: In<Bit>, q: Out<U<8>>) {
+                loop {
+                    until(DefaultClock::rising, || $c).await;
+                    self.value.set($v);
+                    if !$cmp && go.get() == Bit::One {
+                        self.fails.set(self.fails.get() + 1);
+                    }
+                    for _ in 0..$n {
+                        DefaultClock::rising().await;
+                        self.turns.set(self.turns.get() + 1);
+                    }
+                    q.set(self.turns.get());
+                }
+            }
+        }
+    };
+}
+alone!(ON || OFF, TURNS as usize, U::<8>::from(7u8), OFF || ON);
+
+#[test]
+fn an_argument_that_stands_alone_lowers() {
+    let (go_out, go) = signal::<Bit, DefaultClock>();
+    let (q_out, _q) = signal::<U<8>, DefaultClock>();
+    let mut unit = Alone::default();
+    let regs = [unit.turns, unit.value, unit.fails];
+    let mut sim = Running::new(unit.run(go, q_out));
+    go_out.set(Bit::One);
+    for _ in 0..4 {
+        sim.cycle();
+    }
+    stop();
+    assert_eq!(regs.map(|r| r.get().raw()), [3, 7, 0]);
+    let v = Alone::lowered("alone").verilog();
+    for want in ["(for0 != 2'h2)", "(!(1'b0 || 1'b1))"] {
+        assert!(v.contains(want), "no `{want}` in\n{v}");
+    }
 }
