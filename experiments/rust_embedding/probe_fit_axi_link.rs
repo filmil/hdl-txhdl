@@ -9,9 +9,9 @@
 //! error[E0080]: evaluation panicked: host_end: NIDS must be at least 1 << I
 //! ```
 //!
-//! More places than identifiers is allowed: the links of the arbiter's
-//! tests have `NIDS = 32` with `I = 5`, and `ex_cfgflash` has `NIDS = 4`
-//! with `I = 2`.
+//! More places than identifiers is allowed: the links `l0` and `l1` of
+//! the arbiter's tests and of the monitor's test have `NIDS = 8` with
+//! `I = 2`.
 use txhdl_parts::bus::axi::{axi, Link};
 
 /// Two identifier bits and three places.
