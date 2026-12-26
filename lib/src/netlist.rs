@@ -5705,7 +5705,9 @@ impl Lowered {
     /// value where the condition fails; a wire is an `assign`, which has no
     /// condition, so the netlist would drive it in every turn. `#[lower]`
     /// refuses an output under an `if` where it is written; this is what
-    /// holds for every form, since it reads the statements themselves.
+    /// holds for every form, since it reads the statements themselves. What
+    /// is no register is a wire here, by the rule both writers have. A word
+    /// is a memory's, whose write has its condition.
     fn refuse_conditional_wires(&self, body: &[Stmt], under: bool) {
         let check = |t: &Target| {
             if let Target::Name(t) = t {
@@ -6223,31 +6225,105 @@ mod tests {
         let _ = net.checked();
     }
 
-    /// A register is driven under a condition, at any depth; a wire is not,
-    /// since its driver has none.
-    #[test]
-    #[should_panic(
-        expected = "`led` of `regs` is a wire and is driven under a condition"
-    )]
-    fn a_wire_driven_under_a_condition_is_refused() {
-        let drive = |t: &str| {
-            Stmt::Drive(Target::Name(t.into()), Expr::Name("flag".into()))
-        };
-        let under = |s: Stmt| {
-            Stmt::If(vec![(Expr::Name("flag".into()), vec![s])], Vec::new())
-        };
-        let with = |body: Vec<Stmt>| {
-            let mut net = three_regs();
-            net.ports.push(("led".into(), Kind::Out, 1, "clk"));
+    /// The three registers with an output `led` and one process per body.
+    fn led_with(bodies: Vec<Vec<Stmt>>) -> Lowered {
+        let mut net = three_regs();
+        net.ports.push(("led".into(), Kind::Out, 1, "clk"));
+        for body in bodies {
             net.procs.push(Process {
                 clock: "clk",
                 falling: false,
                 body,
             });
-            net.checked()
+        }
+        net
+    }
+    fn flag() -> Expr {
+        Expr::Name("flag".into())
+    }
+    fn driven(t: &str, e: Expr) -> Stmt {
+        Stmt::Drive(Target::Name(t.into()), e)
+    }
+    /// A drive of `t` in each place that a condition has.
+    fn under_a_condition(t: &str) -> [Stmt; 6] {
+        let to = || vec![(Target::Name(t.into()), flag())];
+        let arm = |s: Vec<Stmt>, els| Stmt::If(vec![(flag(), s)], els);
+        [
+            arm(vec![driven(t, flag())], Vec::new()),
+            arm(Vec::new(), vec![driven(t, flag())]),
+            arm(vec![arm(Vec::new(), vec![driven(t, flag())])], Vec::new()),
+            Stmt::When(flag(), to(), Vec::new()),
+            Stmt::When(flag(), Vec::new(), to()),
+            Stmt::Case(vec![(flag(), Vec::new()), (flag(), to())]),
+        ]
+    }
+
+    /// A register is driven under a condition, and an output at the top.
+    #[test]
+    fn a_register_is_driven_under_a_condition() {
+        let mut body = vec![driven("led", flag())];
+        body.extend(under_a_condition("flag"));
+        let _ = led_with(vec![body]).checked();
+    }
+
+    /// A wire is not driven under a condition, since its driver has none.
+    #[test]
+    fn a_wire_driven_under_a_condition_is_refused() {
+        for (k, s) in under_a_condition("led").into_iter().enumerate() {
+            let net = led_with(vec![vec![s]]);
+            let said =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    net.checked()
+                }));
+            let said = said.err().unwrap_or_else(|| panic!("form {k} passes"));
+            let said = said.downcast_ref::<String>().expect("a message");
+            let want = "`led` of `regs` is a wire and is driven under a cond";
+            assert!(said.contains(want), "form {k}: {said}");
+        }
+    }
+
+    /// The last drive of an output is kept, in its place, and each drive of
+    /// a register and of a channel's nets, whose handshake none may leave.
+    /// Two processes that drive one output keep two drivers.
+    #[test]
+    fn the_last_drive_of_an_output_is_kept_and_of_nothing_else() {
+        let mut net = led_with(vec![
+            vec![
+                driven("led", Expr::Num(0)),
+                driven("rx_ready", Expr::Num(0)),
+                driven("flag", Expr::Num(0)),
+                driven("led", Expr::Num(1)),
+                driven("rx_ready", Expr::Num(1)),
+                driven("flag", Expr::Num(1)),
+            ],
+            vec![driven("led", Expr::Num(2))],
+        ]);
+        net.ports.push(("rx".into(), Kind::Rx, 8, "clk"));
+        let net = net.last_set();
+        let kept: Vec<Vec<(String, u128)>> = net
+            .procs
+            .iter()
+            .map(|p| {
+                let drive = |s: &Stmt| match s {
+                    Stmt::Drive(Target::Name(t), Expr::Num(k)) => {
+                        (t.clone(), *k)
+                    }
+                    _ => panic!("no other statement was put in"),
+                };
+                p.body.iter().map(drive).collect()
+            })
+            .collect();
+        let of = |v: &[(&str, u128)]| -> Vec<(String, u128)> {
+            v.iter().map(|(t, k)| (t.to_string(), *k)).collect()
         };
-        let _ = with(vec![drive("led"), under(under(drive("flag")))]);
-        let _ = with(vec![under(under(drive("led")))]);
+        let first = [
+            ("rx_ready", 0),
+            ("flag", 0),
+            ("led", 1),
+            ("rx_ready", 1),
+            ("flag", 1),
+        ];
+        assert_eq!(kept, vec![of(&first), of(&[("led", 2)])]);
     }
 
     /// A signed compare against a number sizes the number to the other

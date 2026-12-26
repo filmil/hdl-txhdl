@@ -7,7 +7,9 @@
 //! edge beside the Rust run, in each state with each value of the inputs.
 use std::collections::{HashMap, HashSet};
 use txhdl::comp::trace::stop;
-use txhdl::comp::{signal, Clock, DefaultClock, In, Out, Reg, Running, Unit};
+use txhdl::comp::{
+    signal, Clock, DefaultClock, In, Out, Reg, Regs, Running, Unit,
+};
 use txhdl::netlist::{Expr, Lowered, Stmt, Target};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, Trace};
@@ -92,8 +94,12 @@ impl Unit for One {
     }
 }
 
-/// An output set before a loop that waits and again after it. The loop has
-/// as many turns as a register says, and with none both are in one turn.
+/// A loop that waits, with as many turns as a register says. `around` is
+/// set before it and after it, which is one turn where the loop has none.
+/// `round` is set before the wait of its body and after it: going round,
+/// the set after the wait comes first, and the one before it last. `ends`
+/// is the same where the body ends in two states, and `steady` is set in
+/// every state, each time twice.
 #[derive(Trace, Default)]
 pub struct Around {
     pub n: Reg<U<2>>,
@@ -101,16 +107,60 @@ pub struct Around {
 
 #[lower]
 impl Unit for Around {
-    async fn run(&mut self, (d, e): (In<U<2>>, In<U<2>>), q: Out<U<2>>) {
+    async fn run(
+        &mut self,
+        (d, e, c): (In<U<2>>, In<U<2>>, In<Bit>),
+        (around, round, ends, steady): (
+            Out<U<2>>,
+            Out<U<2>>,
+            Out<U<2>>,
+            Out<U<2>>,
+        ),
+    ) {
         loop {
             DefaultClock::rising().await;
-            q.set(d.get());
-            for _ in 0..self.n.get().raw() as usize {
+            around.set(d.get());
+            steady.set(d.get());
+            for i in 0..self.n.get().raw() as usize {
+                round.set(d.get() + i);
+                ends.set(d.get() + 1);
+                steady.set(e.get());
                 DefaultClock::rising().await;
+                round.set(e.get());
+                ends.set(e.get());
+                steady.set(d.get() + 2);
+                if c.get() == Bit::One {
+                    ends.set(d.get() + 2);
+                    DefaultClock::rising().await;
+                    steady.set(d.get() + 3);
+                }
+                ends.set(e.get() + 3);
+                steady.set(e.get() + 1);
             }
-            q.set(e.get());
+            around.set(e.get());
+            steady.set(e.get() + 2);
             DefaultClock::rising().await;
+            steady.set(e.get());
+            steady.set(d.get());
             self.n.set(d.get());
+        }
+    }
+}
+
+/// A set that a later one replaces is checked all the same: this one reads
+/// an array past its end.
+#[derive(Trace, Default)]
+pub struct Past {
+    pub r: Regs<U<2>, 2>,
+}
+
+#[lower]
+impl Unit for Past {
+    async fn run(&mut self, d: In<U<2>>, q: Out<U<2>>) {
+        loop {
+            DefaultClock::rising().await;
+            q.set(self.r[2].get());
+            q.set(d.get());
         }
     }
 }
@@ -208,6 +258,12 @@ impl Net {
     /// Each output has one driver, in both languages.
     fn one_driver(&self, outs: &[&str]) {
         let (v, h) = (self.l.verilog(), self.l.vhdl());
+        for q in outs {
+            // A word that a language reserves has another name there.
+            let port = format!("] {q}\n");
+            let found = v.contains(&port) || v.contains(&format!("] {q},"));
+            assert!(found, "`{q}` is no port of the netlist: rename it");
+        }
         for q in outs {
             let n = v.matches(&format!("assign {q} = ")).count();
             assert_eq!(n, 1, "the drivers of `{q}` in\n{v}");
@@ -308,34 +364,56 @@ fn the_last_set_in_a_turn_wins_after_one_wait() {
 fn the_last_set_in_a_turn_wins_around_a_loop_that_waits() {
     let (d_out, d_in) = signal::<U<2>, DefaultClock>();
     let (e_out, e_in) = signal::<U<2>, DefaultClock>();
-    let (q_out, q) = signal::<U<2>, DefaultClock>();
+    let (c_out, c_in) = signal::<Bit, DefaultClock>();
+    let (around_out, around) = signal::<U<2>, DefaultClock>();
+    let (round_out, round) = signal::<U<2>, DefaultClock>();
+    let (ends_out, ends) = signal::<U<2>, DefaultClock>();
+    let (steady_out, steady) = signal::<U<2>, DefaultClock>();
     let mut unit = Around::default();
     let turns = unit.n;
-    let mut sim = Running::new(unit.run((d_in, e_in), q_out));
+    let mut sim = Running::new(unit.run(
+        (d_in, e_in, c_in),
+        (around_out, round_out, ends_out, steady_out),
+    ));
     let mut net = Net::new(Around::lowered("around"));
-    net.one_driver(&["q"]);
+    let names = ["around", "round", "ends", "steady"];
+    net.one_driver(&names);
     let (mut x, mut seen) = (1, HashSet::new());
-    for edge in 0..4096 {
-        let i = random(&mut x) & 15;
-        let (d, e) = (i & 3, i >> 2);
+    for edge in 0..32768 {
+        let i = random(&mut x) & 31;
+        let (d, e, c) = (i & 3, (i >> 2) & 3, i >> 4);
         d_out.set(U::from(d));
         e_out.set(U::from(e));
-        net.now.insert("d".into(), (u128::from(d), 2));
-        net.now.insert("e".into(), (u128::from(e), 2));
+        c_out.set(Bit::from(c == 1));
+        for (n, v, w) in [("d", d, 2), ("e", e, 2), ("c", c, 1)] {
+            net.now.insert(n.into(), (u128::from(v), w));
+        }
         let (state, n) = (net.now["at_wait"].0, net.now["n"].0);
-        seen.insert((state, n, i));
+        let turn = net.now["for0"].0;
+        // The turn is read inside the loop alone, in its two states.
+        let inner = state == 1 || state == 2;
+        seen.insert((state, n, if inner { turn } else { 0 }, i));
         sim.cycle();
         let next = net.edge();
-        assert_eq!(
-            next["q"],
-            q.get().raw(),
-            "{n} turns, state {state}, edge {edge}, d = {d}, e = {e} in\n{}",
-            net.l.verilog()
-        );
+        for (o, q) in names.iter().zip([&around, &round, &ends, &steady]) {
+            assert_eq!(
+                next[*o],
+                q.get().raw(),
+                "`{o}` with {n} turns, in turn {turn}, state {state}, edge \
+                 {edge}, d = {d}, e = {e}, c = {c} in\n{}",
+                net.l.verilog()
+            );
+        }
         assert_eq!(net.now["n"].0, turns.get().raw(), "`n` at edge {edge}");
     }
     stop();
-    // The first state and the last with 0 to 3 turns, the loop's own with
-    // 1 to 3, each with each input.
-    assert_eq!(seen.len(), (4 + 3 + 4) * 16);
+    // The first state and the last with 0 to 3 turns, and the two of the
+    // loop in each turn of 1, 2 and 3, each with each input.
+    assert_eq!(seen.len(), (4 + 4 + 2 * (1 + 2 + 3)) * 32);
+}
+
+#[test]
+#[should_panic(expected = "past its end")]
+fn a_set_that_is_replaced_is_checked_too() {
+    let _ = Past::lowered("past");
 }
