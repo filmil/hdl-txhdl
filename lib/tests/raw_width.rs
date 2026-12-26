@@ -554,6 +554,8 @@ fn a_shifted_number_is_as_wide_as_what_it_masks() {
         // All of a drive: the register sizes it.
         "one <= (2'h1 << i);",
         "typed <= (8'b00000001 << i);",
+        // And in a choice, beside an integer of another width.
+        "{{4{1'b0}}, a} : (8'b00000001 << i));",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
@@ -739,6 +741,20 @@ refused!(
     a_shifted_number_less_one,
     "`(4'h1 << a)` in `probe`: Rust shifts the number",
     |x, y, d| (1u128 << x.raw()) - 1
+);
+refused!(
+    a_choice_with_a_shifted_number_compared,
+    "Rust shifts the number",
+    |x, y, d| mux(
+        (if x == y { x.raw() } else { 1 << x.raw() }) == d.raw(),
+        d,
+        d + 1
+    )
+);
+refused!(
+    a_shift_by_a_shifted_number,
+    "`(4'h1 << a)` in `probe`: Rust shifts the number",
+    |x, y, d| d << (1usize << x.raw())
 );
 refused!(
     a_number_shifted_right,

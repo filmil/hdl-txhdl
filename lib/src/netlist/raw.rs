@@ -103,10 +103,7 @@ impl Lowered {
             // A named wire is declared at its value's own width, so it is
             // the cut. The lowering refuses a type on a `let`, so none is
             // wider than its value.
-            let held = s.settle(e, true);
-            if s.shifted(e, held) {
-                s.refuse_shifted(e);
-            }
+            s.settle_alone(e);
         }
         for p in &mut procs {
             s.settle_body(&mut p.body);
@@ -154,7 +151,7 @@ impl Settler<'_> {
         let to = match t {
             Target::Name(n) => self.l.width(n),
             Target::Word(m, a) => {
-                self.settle(a, true);
+                self.settle_alone(a);
                 self.l.width(m)
             }
         };
@@ -178,6 +175,10 @@ impl Settler<'_> {
         if let Expr::Cond(_, a, b) = e {
             self.extend(a, to);
             self.extend(b, to);
+            return;
+        }
+        if self.shifted(e) {
+            Self::size(e, to);
             return;
         }
         let w = self.l.ewidth(e);
@@ -218,7 +219,7 @@ impl Settler<'_> {
             // A cast is the value itself or a slice of it.
             Expr::Cast(a, n) => {
                 let held = self.settle(a, alone);
-                if !self.shifted(a, held) {
+                if !self.shifted(a) {
                     return Held::Raw;
                 }
                 // A shifted number is one still, `(1 << i) as usize`, but
@@ -229,20 +230,20 @@ impl Settler<'_> {
                 held
             }
             Expr::Bin("<<" | ">>" | ">>>", a, b) => {
-                self.settle(b, true);
+                self.settle_alone(b);
                 let held = self.settle(a, false);
                 let left = matches!(e, Expr::Bin("<<", ..));
                 if held == Held::Raw && left {
                     self.refuse_arithmetic(e);
                 }
-                if self.shifted(e, held) && !left {
+                if self.shifted(e) && !left {
                     self.refuse_shifted(e);
                 }
                 held
             }
             Expr::Index(a, i) => {
                 self.settle(a, false);
-                self.settle(i, true);
+                self.settle_alone(i);
                 Held::Own
             }
             Expr::Bin(op, a, b) => {
@@ -252,11 +253,13 @@ impl Settler<'_> {
                 if matches!(op, "&&" | "||") {
                     return Held::Own;
                 }
-                let (sa, sb) = (self.shifted(a, ha), self.shifted(b, hb));
+                let (sa, sb) = (self.shifted(a), self.shifted(b));
                 // Under `&` it takes the width of an integer beside it,
                 // and beside a typed value Rust has made it one of those.
                 let typed = ha == Held::Own || hb == Held::Own;
-                let masks = op == "&" && held == Held::Raw;
+                let beside = if sa { &*b } else { &*a };
+                let masks =
+                    op == "&" && !(sa && sb) && self.l.ewidth(beside) > 0;
                 if (sa || sb) && !typed && !masks {
                     self.refuse_shifted(if sa { a } else { b });
                 }
@@ -317,7 +320,11 @@ impl Settler<'_> {
                 let (la, lb) = (of(a), of(b));
                 let held = self.settle(a, la).with(self.settle(b, lb));
                 if held == Held::Raw {
-                    self.level(a, b);
+                    // A branch that is a shifted number waits for the
+                    // width of where the choice goes.
+                    if !self.shifted(a) && !self.shifted(b) {
+                        self.level(a, b);
+                    }
                     self.number(e, held);
                 }
                 held
@@ -325,12 +332,37 @@ impl Settler<'_> {
         }
     }
 
-    /// Whether `e`, held as `held`, is made of numbers and has a shift by
-    /// a value in it, `1 << i`. The numbers have no width of their own,
-    /// and `ewidth` gives that of the shift's amount: extended as a value
-    /// of that many bits, it would lose what is shifted above them.
-    fn shifted(&self, e: &Expr, held: Held) -> bool {
-        held == Held::Num && self.l.ewidth(e) > 0
+    /// Whether `e` is a number shifted by a value, `1 << i`, or a choice
+    /// with one. The number has no width of its own, and `ewidth` gives
+    /// that of the shift's amount: extended as a value of that many bits,
+    /// it would lose what is shifted above them.
+    fn shifted(&self, e: &Expr) -> bool {
+        fn number(e: &Expr) -> bool {
+            match e {
+                Expr::Num(_) => true,
+                Expr::Bin("<<" | ">>" | ">>>", a, _)
+                | Expr::Not(a)
+                | Expr::Cast(a, _) => number(a),
+                Expr::Bin("+" | "-" | "*" | "&" | "|" | "^", a, b) => {
+                    number(a) && number(b)
+                }
+                _ => false,
+            }
+        }
+        match e {
+            Expr::Cond(_, a, b) => self.shifted(a) || self.shifted(b),
+            Expr::Cast(a, _) => self.shifted(a),
+            e => number(e) && self.l.ewidth(e) > 0,
+        }
+    }
+
+    /// Settles a shift's amount or an index, which is sized by itself, so
+    /// that a shifted number has no width in it.
+    fn settle_alone(&self, e: &mut Expr) {
+        self.settle(e, true);
+        if self.shifted(e) {
+            self.refuse_shifted(e);
+        }
     }
 
     /// The numbers that `e` computes with as `w` bits; a shift's amount
@@ -338,7 +370,9 @@ impl Settler<'_> {
     fn size(e: &mut Expr, w: usize) {
         match e {
             Expr::Num(k) if w > 0 => *e = Expr::Bits(w, numbits(*k, w)),
-            Expr::Bin("<<", a, _) | Expr::Not(a) => Self::size(a, w),
+            Expr::Bin("<<", a, _) | Expr::Not(a) | Expr::Cast(a, _) => {
+                Self::size(a, w)
+            }
             Expr::Bin(_, a, b) | Expr::Cond(_, a, b) => {
                 Self::size(a, w);
                 Self::size(b, w);
