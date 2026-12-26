@@ -3053,38 +3053,270 @@ fn x_at_i(w: usize, iw: usize) -> Lowered {
     )
 }
 // The golden `bits` has the index that just fits, three bits into eight
-// (#2134).
+// (#2134). One that can pass the top is chosen from the value extended by
+// noughts, a wire that the hoisting pass makes (#2162), which the gate
+// refuses as it does any value hoisted.
 refused!(
     a_bit_at_a_name_that_can_pass_the_top,
-    "a bit of the name `x` at the name `i`, or past the top",
+    "a value the netlist hoists into a temporary",
     x_at_i(8, 4)
 );
 refused!(
     a_bit_at_a_name_that_can_pass_the_top_by_one,
-    "a bit of the name `x` at the name `i`, or past the top",
+    "a value the netlist hoists into a temporary",
     x_at_i(7, 3)
 );
 refused!(
     a_bit_of_one_bit_at_a_name,
-    "a bit of the name `x` at the name `i`, or past the top",
+    "a value the netlist hoists into a temporary",
     x_at_i(1, 1)
 );
+/// A bit at a place known to be past the end of its value is the nought
+/// before the gate looks (issue 2162): `Lowered::hoisted` folds it, so no
+/// index past the top reaches the gate, whatever the unit around it is.
+/// The gate's own checks of a bit past the top, and of a bit as a
+/// choice's branch or an operand, are behind that fold now and are
+/// reached by no unit; they stay as a second guard.
+fn the_nought_replaces(u: Lowered, gone: &str) {
+    let (procs, _wires, temps) = u.hoisted();
+    let mut seen = String::new();
+    for st in &procs[0].body {
+        if let Stmt::Drive(_, e) = st {
+            seen.push_str(&format!("{e:?}\n"));
+        }
+    }
+    assert!(!seen.contains(gone), "`{gone}` is still in\n{seen}");
+    assert!(seen.contains("Bits(1, \"0\")"), "no nought in\n{seen}");
+    assert!(temps.is_empty(), "a wire was made for it");
+}
+#[test]
+fn a_place_past_the_top_is_the_nought_before_the_gate_looks() {
+    the_nought_replaces(
+        drives_count(Expr::Index(Box::new(n("step")), Box::new(num(2)))),
+        "Num(2)",
+    );
+    the_nought_replaces(
+        below_count(Expr::Zext(
+            Box::new(Expr::Index(Box::new(n("count")), Box::new(num(4)))),
+            4,
+        )),
+        "Num(4)",
+    );
+    the_nought_replaces(chosen(1, n("f"), count_at(num(4))), "Num(4)");
+    the_nought_replaces(
+        drives_count(bin("^", count_at(num(0)), count_at(num(4)))),
+        "Num(4)",
+    );
+    the_nought_replaces(
+        drives_count(Expr::Index(
+            Box::new(n("count")),
+            Box::new(Expr::Num((1u128 << 64) + 1)),
+        )),
+        "Num(18446744073709551617)",
+    );
+}
+/// A value and its width, as the netlist the emitters read gives it.
+type Val = (u128, usize);
+
+/// What `e` is, in that netlist, at `x` of `w` bits and `i` of `iw`: every
+/// wire has the width it is declared at, an extension is not narrower than
+/// what it extends, and a bit is chosen only from a value of more than one
+/// bit and at a place inside it, which no emitter writes otherwise.
+fn evaluate(e: &Expr, x: Val, i: Val, t: &[(String, usize, Expr)]) -> Val {
+    match e {
+        Expr::Name(n) if n == "x" => x,
+        Expr::Name(n) if n == "i" => i,
+        Expr::Name(n) => {
+            let (_, w, e) = t.iter().find(|(m, ..)| m == n).expect(n);
+            let (v, got) = evaluate(e, x, i, t);
+            assert_eq!(got, *w, "the wire `{n}` is declared at {w} bits");
+            (v, *w)
+        }
+        Expr::Bits(w, b) => (u128::from_str_radix(b, 2).unwrap(), *w),
+        Expr::Zext(a, m) => {
+            let (v, w) = evaluate(a, x, i, t);
+            assert!(*m >= w, "an extension to {m} bits of {w}");
+            (v, *m)
+        }
+        Expr::Index(a, k) => {
+            let ((v, w), (k, _)) = (evaluate(a, x, i, t), evaluate(k, x, i, t));
+            assert!(w > 1, "a bit of a value of {w} bits");
+            assert!(k < w as u128, "place {k} of {w} bits");
+            ((v >> k) & 1, 1)
+        }
+        e => panic!("{e:?} is not read here"),
+    }
+}
+
+/// The netlist the emitters read, `hoisted`, for a bit of `x`, of `w`
+/// bits, at `i`, of `iw`, evaluated at every value of both and held to
+/// `rust`, the Rust run's `U::bit` of the same widths: the bit inside,
+/// nought past the end (issue 2162). It says whether a wire was made, the
+/// value extended by noughts, and of how many bits.
+fn bit_past_the_end_is_nought(
+    w: usize,
+    iw: usize,
+    rust: &dyn Fn(u128, u128) -> bool,
+) -> Option<usize> {
+    let u = x_at_i(w, iw);
+    let (procs, _wires, temps) = u.hoisted();
+    let q = procs[0]
+        .body
+        .iter()
+        .find_map(|s| match s {
+            Stmt::Drive(Target::Name(n), e) if n == "q" => Some(e.clone()),
+            _ => None,
+        })
+        .expect("q is driven");
+    for x in 0..1u128 << w {
+        for i in 0..1u128 << iw {
+            let (got, width) = evaluate(&q, (x, w), (i, iw), &temps);
+            assert_eq!(width, 1);
+            assert_eq!(
+                got == 1,
+                rust(x, i),
+                "x = {x:#b} of {w} bits at i = {i} of {iw}: {q:?}"
+            );
+        }
+    }
+    assert!(temps.len() <= 1, "{temps:?}");
+    temps.first().map(|(_, wire, _)| *wire)
+}
+#[test]
+fn a_bit_past_the_end_is_nought_in_the_netlist_the_emitters_read() {
+    use crate::types::U;
+    macro_rules! at {
+        ($w:literal, $iw:literal, $wired:expr) => {
+            assert_eq!(
+                bit_past_the_end_is_nought($w, $iw, &|x, i| {
+                    U::<$w>::from(x as u16).bit(i as usize).to_bool()
+                }),
+                $wired,
+                "{} bits at {}",
+                $w,
+                $iw
+            );
+        };
+    }
+    // The wire has as many bits as the index has places.
+    at!(8, 4, Some(16));
+    at!(7, 3, Some(8));
+    at!(10, 4, Some(16));
+    at!(1, 1, Some(2));
+    at!(1, 2, Some(4));
+    at!(3, 2, Some(4));
+    // The index cannot pass the end: no wire.
+    at!(9, 3, None);
+    at!(8, 3, None);
+    at!(4, 2, None);
+}
+/// The widest index that may pass the end: twelve bits, a wire of 4096. An
+/// index of thirteen bits is refused by name, with the unit's name, unless
+/// the value has as many bits as it has places (issue 2162).
+#[test]
+fn an_index_of_twelve_bits_is_extended_and_one_of_thirteen_refused() {
+    let (_, _, temps) = x_at_i(8, 12).hoisted();
+    assert_eq!(temps.len(), 1);
+    assert_eq!(temps[0].1, 4096);
+    // Eight thousand places for as many bits: the index cannot pass.
+    assert!(x_at_i(8192, 13).hoisted().2.is_empty());
+    let why = refusal_of(|| {
+        x_at_i(9, 13).hoisted();
+        String::new()
+    })
+    .expect("refused");
+    assert!(
+        why.contains("an index of 13 bits in `u`")
+            && why.contains("at most 12 bits"),
+        "{why}"
+    );
+    // A value of 8192 bits is not a reason: one place past it is.
+    let why = refusal_of(|| {
+        x_at_i(8191, 13).hoisted();
+        String::new()
+    })
+    .expect("refused");
+    assert!(why.contains("an index of 13 bits"), "{why}");
+}
+
+/// A memory's word is read as it was, and a bit of a word is a bit of any
+/// value (issue 2162): an address of more places than the memory has words
+/// is the memory's own matter, and a place that can pass the word's end is
+/// chosen from the word extended by noughts.
+#[test]
+fn a_memory_is_no_value_a_bit_is_chosen_from() {
+    let read_at = |aw: usize| {
+        with_mem(
+            unit(
+                "u",
+                &[],
+                &[("ra", aw)],
+                &[("q", 8)],
+                Vec::new(),
+                vec![drive("q", read("m", n("ra")))],
+            ),
+            8,
+            5,
+        )
+    };
+    let (procs, _, temps) = read_at(3).hoisted();
+    assert!(temps.is_empty(), "{temps:?}");
+    let Stmt::Drive(_, e) = &procs[0].body[0] else {
+        panic!("a drive")
+    };
+    assert_eq!(format!("{e:?}"), "Index(Name(\"m\"), Name(\"ra\"))");
+    let bit_of_word = |iw: usize| {
+        with_mem(
+            unit(
+                "u",
+                &[],
+                &[("ra", 2), ("i", iw)],
+                &[("q", 1)],
+                Vec::new(),
+                vec![drive(
+                    "q",
+                    Expr::Index(Box::new(read("m", n("ra"))), Box::new(n("i"))),
+                )],
+            ),
+            8,
+            4,
+        )
+    };
+    // Four bits of index into a word of eight: extended to sixteen.
+    let (_, _, temps) = bit_of_word(4).hoisted();
+    assert_eq!(temps.len(), 1);
+    assert_eq!(temps[0].1, 16);
+    assert!(format!("{:?}", temps[0].2).starts_with("Zext(Index(Name(\"m\")"));
+    // Three bits into eight: it cannot pass the end.
+    assert!(bit_of_word(3).hoisted().2.is_empty());
+}
+
+/// One value chosen from at two widths of index has a wire for each, and
+/// at one width the same wire (issue 2162).
+#[test]
+fn one_value_at_two_widths_of_index_has_a_wire_for_each() {
+    let u = unit(
+        "u",
+        &[],
+        &[("x", 10), ("i", 4), ("j", 5), ("k", 4)],
+        &[("q", 1), ("r", 1), ("s", 1)],
+        Vec::new(),
+        vec![
+            drive("q", Expr::Index(Box::new(n("x")), Box::new(n("i")))),
+            drive("r", Expr::Index(Box::new(n("x")), Box::new(n("j")))),
+            drive("s", Expr::Index(Box::new(n("x")), Box::new(n("k")))),
+        ],
+    );
+    let (_, _, temps) = u.hoisted();
+    let widths: Vec<usize> = temps.iter().map(|t| t.1).collect();
+    assert_eq!(widths, [16, 32], "{temps:?}");
+}
+
 #[test]
 fn a_bit_at_a_name_well_inside_is_admitted() {
     let (.., rows) = admitted(&x_at_i(9, 3)).expect("three bits into nine");
     assert!(rows.contains(&"index_var"), "through {rows:?}");
 }
-refused!(
-    a_bit_index_beyond_64_bits,
-    "a bit of",
-    with(|u| {
-        let k = Expr::Num((1u128 << 64) + 1);
-        push(
-            u,
-            drive("count", Expr::Index(Box::new(n("count")), Box::new(k))),
-        )
-    })
-);
 refused!(
     a_wire_of_no_width,
     "of no width",
@@ -3320,14 +3552,6 @@ refused!(
     "or past the top, widened on the left of a comparison",
     below_count(Expr::Zext(
         Box::new(Expr::Slice(Box::new(n("count")), 3, 2)),
-        4
-    ))
-);
-refused!(
-    a_compared_extension_of_a_bit_past_the_top,
-    "or past the top, widened on the left of a comparison",
-    below_count(Expr::Zext(
-        Box::new(Expr::Index(Box::new(n("count")), Box::new(num(4)))),
         4
     ))
 );
@@ -3677,13 +3901,8 @@ fn count_at(i: Expr) -> Expr {
     Expr::Index(Box::new(n("count")), Box::new(i))
 }
 refused!(
-    a_branch_that_is_a_bit_past_the_top,
-    "a bit as a choice's branch",
-    chosen(1, n("f"), count_at(num(4)))
-);
-refused!(
     a_branch_that_is_a_bit_at_a_name_that_can_pass_the_top,
-    "a bit as a choice's branch",
+    "a value the netlist hoists into a temporary",
     chosen(1, n("f"), count_at(n("count")))
 );
 refused!(
@@ -3730,11 +3949,6 @@ refused!(
     a_bitwise_operand_that_is_a_bit_at_a_name,
     "a bit as an operand of a nested bitwise operator",
     drives_count(bin("^", count_at(n("step")), count_at(num(0))))
-);
-refused!(
-    a_bitwise_operand_that_is_a_bit_past_the_top,
-    "a bit as an operand of a nested bitwise operator",
-    drives_count(bin("^", count_at(num(0)), count_at(num(4))))
 );
 // Word 0, so that only the check for a memory refuses it: the words are
 // one bit wide, and a number past that is refused by the width.
@@ -3787,11 +4001,6 @@ refused!(
     an_arithmetic_shift_by_a_number,
     "`>>>`",
     drives_count(bin(">>>", n("count"), num(1)))
-);
-refused!(
-    a_bit_past_the_top,
-    "a bit of",
-    drives_count(Expr::Index(Box::new(n("step")), Box::new(num(2))))
 );
 #[test]
 fn a_bit_of_a_computed_value() {
