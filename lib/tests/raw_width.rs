@@ -172,6 +172,7 @@ fn the_verilog_has_a_wire_for_each_cut() {
         "via <= {{4{1'b0}}, via_w};",
         // Read twice in the helper, and no wire: a name is a name.
         "assign code = (a ^ (a >> 4'h1));",
+        "far <= {{4{1'b0}}, code};",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
@@ -199,9 +200,12 @@ fn the_vhdl_has_a_signal_for_each_cut() {
         "through <= met;",
         "<= (resize(acc_l",
         "via <= resize(via_w, 8);",
+        "code <= (a xor shift_right(a, 1));",
+        "far <= resize(code, 8);",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
+    assert!(!v.contains("sl3"), "a signal too many in\n{v}");
 }
 
 /// Four less than `n` turns of a loop that waits.
@@ -252,7 +256,8 @@ fn a_bound_of_nought_runs_no_turn() {
 /// bound at its own width, and the entry still tests for an empty range.
 #[test]
 fn a_computed_bound_is_cut_where_it_is_compared() {
-    let v = Turns::lowered("turns").verilog();
+    let net = Turns::lowered("turns");
+    let (v, h) = (net.verilog(), net.vhdl());
     for want in [
         "= (n - 4'h4);",
         "= ((n - 4'h4) - 4'h1);",
@@ -260,6 +265,14 @@ fn a_computed_bound_is_cut_where_it_is_compared() {
         "(for0 != sl",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
+    }
+    for want in [
+        "<= (n - to_unsigned(4, 4));",
+        "<= ((n - to_unsigned(4, 4)) - to_unsigned(1, 4));",
+        "(to_unsigned(0, 4) < sl",
+        "(for0 /= sl",
+    ] {
+        assert!(h.contains(want), "no `{want}` in\n{h}");
     }
 }
 
@@ -272,8 +285,17 @@ pub struct Fold {
     pub ge: Reg<Bit>,
     pub gt: Reg<Bit>,
     pub le: Reg<Bit>,
-    pub not: Reg<Bit>,
-    pub and: Reg<U<4>>,
+    pub neg: Reg<Bit>,
+    pub eq_l: Reg<Bit>,
+    pub ne_l: Reg<Bit>,
+    pub lt_l: Reg<Bit>,
+    pub ge_l: Reg<Bit>,
+    pub gt_r: Reg<Bit>,
+    pub le_r: Reg<Bit>,
+    pub low: Reg<U<4>>,
+    pub dna: Reg<U<4>>,
+    pub pick: Reg<U<4>>,
+    pub held: Reg<U<4>>,
 }
 
 #[lower]
@@ -290,9 +312,20 @@ impl Unit for Fold {
                 ge: Bit::from(x.raw() >= 16),
                 gt: Bit::from(16 > x.raw()),
                 le: Bit::from(16 <= x.raw()),
-                not: Bit::from(!(x.raw() < 16)),
-                and: x.raw() & 19,
+                neg: Bit::from(!(x.raw() < 16)),
+                eq_l: Bit::from(30 == (x + y).raw()),
+                ne_l: Bit::from(30 != (x + y).raw()),
+                lt_l: Bit::from(16 < x.raw()),
+                ge_l: Bit::from(16 >= x.raw()),
+                gt_r: Bit::from(x.raw() > 16),
+                le_r: Bit::from(x.raw() <= 16),
+                low: x.raw() & 19,
+                dna: 19 & x.raw(),
+                pick: mux(x.raw() < 16, x, y),
             });
+            if x.raw() > 16 {
+                self.held.set(y);
+            }
             q.set(self.eq.get());
         }
     }
@@ -305,26 +338,32 @@ fn a_comparison_with_a_number_too_wide_is_its_answer() {
     let (q_out, _q) = signal::<Bit, DefaultClock>();
     let mut unit = Fold::default();
     let regs = [
-        unit.eq, unit.ne, unit.lt, unit.ge, unit.gt, unit.le, unit.not,
+        unit.eq, unit.ne, unit.lt, unit.ge, unit.gt, unit.le, unit.neg,
+        unit.eq_l, unit.ne_l, unit.lt_l, unit.ge_l, unit.gt_r, unit.le_r,
     ];
-    let and = unit.and;
+    let (low, dna, pick, held) = (unit.low, unit.dna, unit.pick, unit.held);
     let mut sim = Running::new(unit.run((a_in, b_in), q_out));
     a_out.set(U::from(15u8));
     b_out.set(U::from(15u8));
     sim.cycle();
     stop();
-    let want = [false, true, true, false, true, false, false];
+    let want = [
+        false, true, true, false, true, false, false, false, true, false, true,
+        false, true,
+    ];
     assert_eq!(regs.map(|r| r.get().to_bool()), want);
-    assert_eq!(and.get().raw(), 3);
+    assert_eq!([low, dna, pick, held].map(|r| r.get().raw()), [3, 3, 15, 0]);
     let net = Fold::lowered("fold");
     let (v, h) = (net.verilog(), net.vhdl());
-    let names = ["eq", "ne", "lt", "ge", "gt", "le", "not"];
+    let names = [
+        "eq", "ne", "lt", "ge", "gt", "le", "neg", "eq_l", "ne_l", "lt_l",
+        "ge_l", "gt_r", "le_r",
+    ];
     for (n, one) in names.iter().zip(want) {
         let one = u8::from(one);
         let line = |t: &str, x: String| {
             assert!(
-                t.lines()
-                    .any(|l| l.contains(n) && l.trim_end().ends_with(&x)),
+                t.lines().any(|l| l.trim() == format!("{n}{x}")),
                 "no `{n}{x}` in\n{t}"
             );
         };
@@ -332,8 +371,17 @@ fn a_comparison_with_a_number_too_wide_is_its_answer() {
         line(&h, format!(" <= '{one}';"));
     }
     // What an `&` loses meets noughts.
-    assert!(h.contains("<= (a and to_unsigned(3, 4));"), "in\n{h}");
-    assert!(!h.contains("to_unsigned(30") && !h.contains("to_unsigned(16"));
+    assert!(v.contains("low <= (a & 4'h3);"), "in\n{v}");
+    assert!(v.contains("dna <= (4'h3 & a);"), "in\n{v}");
+    assert!(h.contains("low <= (a and to_unsigned(3, 4));"), "in\n{h}");
+    assert!(h.contains("dna <= (to_unsigned(3, 4) and a);"), "in\n{h}");
+    // An answer as the condition of a choice; an `if` that is never taken
+    // is not written.
+    assert!(v.contains("pick <= (1'b1 ? a : b);"), "in\n{v}");
+    assert!(
+        !v.contains("held <=") && !h.contains("held <="),
+        "in\n{v}\n{h}"
+    );
 }
 
 /// A unit that drives its register with one expression, and the test
@@ -457,6 +505,9 @@ refused!(
 pub struct Shifts {
     pub mask: Reg<U<4>>,
     pub clear: Reg<U<4>>,
+    pub one: Reg<U<8>>,
+    pub pick: Reg<U<8>>,
+    pub typed: Reg<U<8>>,
 }
 
 #[lower]
@@ -469,6 +520,9 @@ impl Unit for Shifts {
             with!(self <= {
                 mask: x.raw() & (1 << n.raw()),
                 clear: x.raw() & !(1 << n.raw()),
+                one: 1u128 << n.raw(),
+                pick: if x == n.zext::<4>() { x.raw() } else { 1 << n.raw() },
+                typed: U::<8>::from(1u8) << (n.raw() as usize),
             });
             q.set(self.mask.get());
         }
@@ -484,17 +538,22 @@ fn a_shifted_number_is_as_wide_as_what_it_masks() {
     let (q_out, _q) = signal::<U<4>, DefaultClock>();
     let mut unit = Shifts::default();
     let (mask, clear) = (unit.mask, unit.clear);
+    let wide = [unit.one, unit.pick, unit.typed];
     let mut sim = Running::new(unit.run((a_in, i_in), q_out));
     a_out.set(U::from(15u8));
     i_out.set(U::from(3u8));
     sim.cycle();
     stop();
     assert_eq!((mask.get().raw(), clear.get().raw()), (8, 7));
+    assert_eq!(wide.map(|r| r.get().raw()), [8, 8, 8]);
     let net = Shifts::lowered("shifts");
     let (v, h) = (net.verilog(), net.vhdl());
     for want in [
         "mask <= (a & (4'b0001 << i));",
         "clear <= (a & (~(4'b0001 << i)));",
+        // All of a drive: the register sizes it.
+        "one <= (2'h1 << i);",
+        "typed <= (8'b00000001 << i);",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
@@ -506,3 +565,183 @@ fn a_shifted_number_is_as_wide_as_what_it_masks() {
         assert!(h.contains(&want), "no `{want}` in\n{h}");
     }
 }
+
+/// What the review asked: a literal's integer, a quotient of two widths,
+/// and a cut value in a register of its own width.
+#[derive(Trace, Default)]
+pub struct More {
+    pub five: Reg<U<8>>,
+    pub never: Reg<Bit>,
+    pub low: Reg<U<4>>,
+    pub quot: Reg<U<8>>,
+    pub over: Reg<U<8>>,
+    pub same: Reg<U<4>>,
+    pub branch: Reg<U<4>>,
+}
+
+#[lower]
+impl Unit for More {
+    async fn run(
+        &mut self,
+        (a, b, c): (In<U<4>>, In<U<4>>, In<U<8>>),
+        q: Out<U<8>>,
+    ) {
+        loop {
+            DefaultClock::rising().await;
+            let x = a.get();
+            let y = b.get();
+            let d = c.get();
+            let five = U::<4>::from(5u8);
+            with!(self <= {
+                five: five.raw(),
+                never: Bit::from(five.raw() == 30),
+                low: five.raw() & 19,
+                quot: x.raw() / d.raw(),
+                over: d.raw() % x.raw(),
+                same: (x + y).raw(),
+                branch: if x == y { (x + y).raw() } else { x.raw() },
+            });
+            q.set(self.five.get());
+        }
+    }
+}
+
+#[test]
+fn what_the_review_asked_of_each_form() {
+    let (a_out, a_in) = signal::<U<4>, DefaultClock>();
+    let (b_out, b_in) = signal::<U<4>, DefaultClock>();
+    let (c_out, c_in) = signal::<U<8>, DefaultClock>();
+    let (q_out, _q) = signal::<U<8>, DefaultClock>();
+    let mut unit = More::default();
+    let wide = [unit.five, unit.quot, unit.over];
+    let narrow = [unit.low, unit.same, unit.branch];
+    let never = unit.never;
+    let mut sim = Running::new(unit.run((a_in, b_in, c_in), q_out));
+    a_out.set(U::from(15u8));
+    b_out.set(U::from(15u8));
+    c_out.set(U::from(7u8));
+    sim.cycle();
+    stop();
+    assert_eq!(wide.map(|r| r.get().raw()), [5, 2, 7]);
+    assert_eq!(narrow.map(|r| r.get().raw()), [1, 14, 14]);
+    assert!(!never.get().to_bool());
+    let net = More::lowered("more");
+    let (v, h) = (net.verilog(), net.vhdl());
+    for want in [
+        "five <= {{4{1'b0}}, 4'b0101};",
+        "never <= 1'b0;",
+        "low <= (4'b0101 & 4'h3);",
+        "quot <= ({{4{1'b0}}, a} / c);",
+        "over <= (c % {{4{1'b0}}, a});",
+        "same <= (a + b);",
+        "branch <= ((a == b) ? (a + b) : a);",
+    ] {
+        assert!(v.contains(want), "no `{want}` in\n{v}");
+    }
+    for want in [
+        "five <= resize(unsigned'(\"0101\"), 8);",
+        "never <= '0';",
+        "quot <= (resize(a, 8) / c);",
+        "over <= resize((c rem resize(a, 8)), 8);",
+        "same <= (a + b);",
+    ] {
+        assert!(h.contains(want), "no `{want}` in\n{h}");
+    }
+    // The register is the cut, so there is no wire for the sum.
+    assert!(!v.contains("sl0") && !h.contains("sl0"), "in\n{v}\n{h}");
+}
+
+/// Bounds that are integers but do not end in a `.raw()`, and a low bound
+/// that a narrow register never reaches.
+#[derive(Trace, Default)]
+pub struct Bounds {
+    pub n: Reg<U<4>>,
+    pub cast: Reg<U<8>>,
+    pub part: Reg<U<8>>,
+    pub none: Reg<U<8>>,
+}
+
+#[lower]
+impl Unit for Bounds {
+    async fn run(&mut self, len: In<U<4>>, q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            self.n.set(len.get());
+            DefaultClock::rising().await;
+            for _ in 0..(self.n.get().raw() as u32) as usize {
+                DefaultClock::rising().await;
+                self.cast.set(self.cast.get() + 1);
+            }
+            for _ in 0..(self.n.get().raw() & 7) as usize {
+                DefaultClock::rising().await;
+                self.part.set(self.part.get() + 1);
+            }
+            for _ in 16..self.n.get().raw() as usize {
+                DefaultClock::rising().await;
+                self.none.set(self.none.get() + 1);
+            }
+            q.set(self.part.get());
+        }
+    }
+}
+
+#[test]
+fn a_bound_that_is_an_integer_is_counted_to() {
+    let (len_out, len) = signal::<U<4>, DefaultClock>();
+    let (q_out, _q) = signal::<U<8>, DefaultClock>();
+    let mut unit = Bounds::default();
+    let counts = [unit.cast, unit.part, unit.none];
+    let mut sim = Running::new(unit.run(len, q_out));
+    len_out.set(U::from(10u8));
+    for _ in 0..16 {
+        sim.cycle();
+    }
+    stop();
+    let [cast, part, none] = counts.map(|r| r.get().raw());
+    assert!(cast == 10 && part > 0 && none == 0, "{cast} {part} {none}");
+    let net = Bounds::lowered("bounds");
+    let (v, h) = (net.verilog(), net.vhdl());
+    for want in ["= (n - 4'h1);", "= ((n & 4'h7) - 4'h1);", "(4'h0 < n)"] {
+        assert!(v.contains(want), "no `{want}` in\n{v}");
+    }
+    // `16 < n` of four bits is false, and not `0 < n`.
+    assert!(v.contains("1'b0"), "in\n{v}");
+    assert!(!v.contains("(5'h10 < n)"), "in\n{v}");
+    assert!(h.contains("<= (n - to_unsigned(1, 4));"), "in\n{h}");
+}
+
+refused!(
+    a_literal_after_raw_and_a_sum,
+    "in `probe`: Rust computes this on",
+    |x, y, d| mux(U::<4>::from(5u8).raw() + 1 == d.raw(), d, d + 1)
+);
+refused!(
+    a_quotient_by_a_number_too_wide,
+    "`(a / 5'h10)` in `probe`",
+    |x, y, d| mux(x.raw() / 16 == d.raw(), d, d + 1)
+);
+refused!(
+    a_remainder_by_a_number_too_wide,
+    "`(a % 5'h10)` in `probe`",
+    |x, y, d| mux(x.raw() % 16 == d.raw(), d, d + 1)
+);
+refused!(
+    a_number_too_wide_or_an_integer,
+    "`(5'h10 | a)` in `probe`",
+    |x, y, d| mux((16 | x.raw()) == d.raw(), d, d + 1)
+);
+refused!(
+    a_shifted_number_compared,
+    "`(4'h1 << a)` in `probe`: Rust shifts the number",
+    |x, y, d| mux((1 << x.raw()) == d.raw(), d, d + 1)
+);
+refused!(
+    a_shifted_number_less_one,
+    "`(4'h1 << a)` in `probe`: Rust shifts the number",
+    |x, y, d| (1u128 << x.raw()) - 1
+);
+refused!(
+    a_number_shifted_right,
+    "`(9'h100 >> a)` in `probe`: Rust shifts the number",
+    |x, y, d| 256u128 >> x.raw()
+);

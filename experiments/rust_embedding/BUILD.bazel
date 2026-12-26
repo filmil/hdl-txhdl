@@ -122,6 +122,7 @@ rust_binary(
         "probe_pipeline_latency",      # the macro's own message (#1888)
         "probe_hidden_for",            # the macro's own message (#1888)
         "probe_hidden_held",           # the macro's own message (#1888)
+        "probe_local_bound",           # E0425: a local in a waiting loop's bound (#2158)
     ]
 ]
 
