@@ -509,6 +509,16 @@ Signal<Data<T>>}, as every impl in the tree is, needs nothing more.
 
 \lstinputlisting[caption={\code{lib/macros/lib.rs}.},label={lst:r-macros}]{lib/macros/lib.rs}
 
+An argument that a \code{macro\_rules!} gives a lowered item,
+\code{\$e:expr}, is one operand in Rust, and comes to \code{\#[lower]} as a
+group with no delimiters to see. The compiler does not keep such a group
+in what an attribute gives back. So before anything reads the item,
+\code{groups::grouped} writes brackets around such an argument where an
+operator beside it holds as tightly as one inside it, and its tokens as
+they are elsewhere (issue~2189).
+
+\lstinputlisting[caption={\code{lib/macros/groups.rs}: the arguments of a \code{macro\_rules!}.},label={lst:r-groups}]{lib/macros/groups.rs}
+
 \lstinputlisting[caption={\code{lib/macros/named.rs}: \code{\#[named\_type\_params]}.},label={lst:r-named}]{lib/macros/named.rs}
 
 \lstinputlisting[caption={\code{lib/src/reserved.rs}: the words the two targets reserve, shared by the macros and the runtime.},label={lst:r-reserved}]{lib/src/reserved.rs}

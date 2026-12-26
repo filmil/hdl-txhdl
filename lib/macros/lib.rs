@@ -1240,6 +1240,7 @@ use reserved::{escaped, reserved_by};
 
 mod seq;
 // `#[named_type_params]`: type parameters given by name (#1899).
+mod groups;
 mod named;
 
 /// `#[named_type_params]` on a struct: each type parameter `P` given by
@@ -8240,6 +8241,7 @@ fn find_runs(ts: &[TokenTree], out: &mut Vec<(String, Group, Span)>) {
 /// runs, so a generic unit lowers once per build.
 #[proc_macro_attribute]
 pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    let item = groups::grouped(item);
     let toks: Vec<TokenTree> = item.clone().into_iter().collect();
     // On a function: the function is plain Rust for the simulation,
     // and the lowered units of its file inline it, see `find_helpers`.
