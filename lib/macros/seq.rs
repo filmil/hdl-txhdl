@@ -48,7 +48,7 @@
 //! Every wait is on one clock and one edge, since the machine is one
 //! clocked block.
 use super::{
-    assigns_rust_var, ebin, ename, err, inline_name, is_ident, lower_stmts,
+    assigned_var, ebin, ename, err, inline_name, is_ident, lower_stmts,
     path_colon, stmts_of, tr, Cx, DYN, RAW,
 };
 use proc_macro::{
@@ -197,33 +197,71 @@ fn names_a_field(rest: &[TokenTree]) -> bool {
     }
 }
 
-/// The names a `let` statement binds, one, `mut` or not, or the members of
-/// a tuple; and how many of its tokens come before what it binds them to.
+/// The names a `let` statement binds, `mut` or not: one, or those of a
+/// tuple, at any depth; and how many of its tokens come before what it
+/// binds them to.
 fn bound_by(ts: &[TokenTree]) -> (Vec<String>, usize) {
+    fn names(ts: &[TokenTree], out: &mut Vec<String>) {
+        for t in ts {
+            match t {
+                TokenTree::Ident(i) if !is_ident(t, "mut") => {
+                    out.push(i.to_string())
+                }
+                TokenTree::Group(g) => {
+                    let inner: Vec<TokenTree> =
+                        g.stream().into_iter().collect();
+                    names(&inner, out);
+                }
+                _ => {}
+            }
+        }
+    }
     if ts.len() < 2 || !is_ident(&ts[0], "let") {
         return (Vec::new(), 0);
     }
-    let at = if is_ident(&ts[1], "mut") { 2 } else { 1 };
-    let names = match ts.get(at) {
-        Some(TokenTree::Ident(i)) => vec![i.to_string()],
-        Some(TokenTree::Group(g)) => g
-            .stream()
-            .into_iter()
-            .filter_map(|t| match t {
-                TokenTree::Ident(i) => Some(i.to_string()),
-                _ => None,
-            })
-            .collect(),
-        _ => Vec::new(),
+    let at = |c: char| {
+        ts.iter()
+            .position(|t| matches!(t, TokenTree::Punct(p) if p.as_char() == c))
     };
-    (names, at + 1)
+    let eq = at('=').unwrap_or(ts.len());
+    // A type may stand between the names and the `=`.
+    let end = at(':').unwrap_or(eq).min(eq);
+    let mut out = Vec::new();
+    names(&ts[1..end], &mut out);
+    (out, (eq + 1).min(ts.len()))
 }
 
 /// A path: the conditions of the `if` arms a statement sits under,
 /// each as the tokens of a condition and whether it is the failure of
 /// that condition, which is what the arms below it and the way past
-/// an `if` with no `else` are under.
-type Path = Vec<(Vec<TokenTree>, bool)>;
+/// an `if` with no `else` are under. A wait begins a new path, so the
+/// conditions of one are all read in the turn of the state it is of.
+type Path = Vec<(Cond, bool)>;
+
+/// The condition of an `if` that waits, or of a `for` that does: its
+/// tokens, and its number among the body's conditions.
+#[derive(Clone)]
+struct Cond {
+    at: usize,
+    ts: Vec<TokenTree>,
+}
+
+/// What happens in a state: a statement, or the reading of a condition
+/// where its `if` stands, which writes nothing (issue 2196).
+#[derive(Clone)]
+enum Item {
+    Stmt(Vec<TokenTree>),
+    Reads(Cond),
+}
+
+/// What the names of a condition stood for where its `if` stands, and the
+/// states that were open there. It is translated in more places than one,
+/// for each statement and each state behind it, where the state's own
+/// names are gone or are another's (issue 2196).
+struct Read {
+    names: Vec<(String, String)>,
+    states: Vec<usize>,
+}
 
 /// Whether a path is the way past every `if` on it: only failures, so
 /// that the state's default next covers it once the branches taken
@@ -238,7 +276,7 @@ fn fallthrough(p: &Path) -> bool {
 /// after them all.
 struct State {
     wait: Vec<TokenTree>,
-    items: Vec<(Path, Vec<TokenTree>)>,
+    items: Vec<(Path, Item)>,
     branches: Vec<(Path, usize)>,
     next: Option<usize>,
 }
@@ -250,7 +288,7 @@ struct State {
 /// rather than once per member (issue 596).
 struct Tail {
     members: Vec<(usize, Path)>,
-    items: Vec<Vec<TokenTree>>,
+    items: Vec<Item>,
 }
 
 /// The states and the tails in the order the body makes them, which
@@ -261,30 +299,71 @@ enum Piece {
     Tail(usize),
 }
 
-/// The conjunction of a path, `(a) && !(b)`, as tokens.
-fn conj(path: &Path) -> Vec<TokenTree> {
-    let mut out = Vec::new();
-    for (i, (c, failed)) in path.iter().enumerate() {
-        let span = c.first().map(|t| t.span()).unwrap_or_else(Span::call_site);
-        if i > 0 {
-            let mut a = Punct::new('&', Spacing::Joint);
-            a.set_span(span);
-            let mut b = Punct::new('&', Spacing::Alone);
-            b.set_span(span);
-            out.push(TokenTree::Punct(a));
-            out.push(TokenTree::Punct(b));
-        }
-        if *failed {
-            let mut bang = Punct::new('!', Spacing::Alone);
-            bang.set_span(span);
-            out.push(TokenTree::Punct(bang));
-        }
-        let mut g =
-            Group::new(Delimiter::Parenthesis, c.iter().cloned().collect());
-        g.set_span(span);
-        out.push(TokenTree::Group(g));
+/// The conjunction of a path, `(a) && !(b)`, in state `k`, each condition
+/// with its names as they stood where it was read. A value read then is an
+/// expression of that turn's nets, so in the turn of another state it
+/// would be another value, and is refused.
+fn conj(
+    path: &Path,
+    k: usize,
+    read: &[Option<Read>],
+) -> Result<String, String> {
+    let mut all: Option<String> = None;
+    for (c, failed) in path {
+        let names = match read.get(c.at) {
+            Some(Some(r)) if r.states.contains(&k) => &r.names,
+            _ => {
+                return Err(format!(
+                    "the condition `{}` is read in a turn that is not its \
+                     own: keep it in a register",
+                    source(&c.ts)
+                ))
+            }
+        };
+        let e = tr(&c.ts, names)?;
+        let e = if *failed {
+            format!("NlE::Not(Box::new({e}))")
+        } else {
+            e
+        };
+        all = Some(match all {
+            None => e,
+            Some(a) => ebin("&&", &a, &e),
+        });
     }
-    out
+    all.ok_or_else(|| "empty expression".to_string())
+}
+
+/// Whether every condition of a path has been read by now. One read in a
+/// tail, which several states share, is read after those states.
+fn all_read(path: &Path, read: &[Option<Read>]) -> bool {
+    path.iter()
+        .all(|(c, _)| matches!(read.get(c.at), Some(Some(_))))
+}
+
+/// `subst` as it stands, for a condition that reads some of its names. A
+/// Rust variable's value is taken now, into a variable that nothing assigns
+/// to, whose code goes onto `code`.
+fn taken_names(
+    ts: &[TokenTree],
+    subst: &[(String, String)],
+    code: &mut Vec<String>,
+) -> Vec<(String, String)> {
+    let mut names = subst.to_vec();
+    for k in 0..names.len() {
+        let (n, v) = names[k].clone();
+        // A name bound again hides the one before it.
+        let hidden = names[k + 1..].iter().any(|(m, _)| *m == n);
+        if !v.starts_with("__l_") || hidden {
+            continue;
+        }
+        if first_use(ts, std::slice::from_ref(&n)).is_some() {
+            let at = format!("__l_{}", inline_name("cond", "v"));
+            code.push(format!("{RAW}let {at}: NlE = {v};"));
+            names[k].1 = format!("{at}.clone()");
+        }
+    }
+    names
 }
 
 /// The arms of `if c { .. } else if d { .. } else { .. }`: each arm's
@@ -352,6 +431,21 @@ struct Plan {
     first: usize,
     /// What the open blocks of the body have bound, so far.
     locals: Vec<Local>,
+    /// How many conditions the paths have.
+    conds: usize,
+}
+
+impl Plan {
+    /// The condition `ts`, read where the walk is, in the `open` states.
+    fn cond(&mut self, ts: &[TokenTree], open: &[(usize, Path)]) -> Cond {
+        let c = Cond {
+            at: self.conds,
+            ts: ts.to_vec(),
+        };
+        self.conds += 1;
+        push_item(self, open, Item::Reads(c.clone()));
+        c
+    }
 }
 
 /// A name that the body binds and the netlist's own code does not know: a
@@ -380,7 +474,7 @@ fn locals_of(st: &[TokenTree]) -> Vec<Local> {
 /// A statement into every open state: the one state's items when the
 /// walk is in one, otherwise the tail those states share, the last
 /// piece's if it is for them or a new one.
-fn push_item(plan: &mut Plan, open: &[(usize, Path)], st: Vec<TokenTree>) {
+fn push_item(plan: &mut Plan, open: &[(usize, Path)], st: Item) {
     if let [(s, p)] = open {
         plan.states[*s].items.push((p.clone(), st));
         return;
@@ -580,30 +674,27 @@ fn walk_for(
     .unwrap()
     .into_iter()
     .collect();
-    let (open, passed): (Vec<(usize, Path)>, Vec<(usize, Path)>) = match holds {
-        Some(true) => (open, Vec::new()),
-        _ => (
-            open.iter()
-                .map(|(s, q)| {
-                    let mut q = q.clone();
-                    q.push((nonempty.clone(), false));
-                    (*s, q)
-                })
-                .collect(),
-            open.iter()
-                .map(|(s, q)| {
-                    let mut q = q.clone();
-                    q.push((nonempty.clone(), true));
-                    (*s, q)
-                })
-                .collect(),
-        ),
-    };
+    let (open, passed): (Vec<(usize, Path)>, Vec<(usize, Path)>) =
+        if holds == Some(true) {
+            (open, Vec::new())
+        } else {
+            let holds = plan.cond(&nonempty, &open);
+            let under = |failed: bool| {
+                open.iter()
+                    .map(|(s, q)| {
+                        let mut q = q.clone();
+                        q.push((holds.clone(), failed));
+                        (*s, q)
+                    })
+                    .collect()
+            };
+            (under(false), under(true))
+        };
     // Entering: the counter to the low bound, and the set-up with the
     // variable as the low bound.
-    push_item(plan, &open, set_stmt(&reg, &lo_int, span));
+    push_item(plan, &open, Item::Stmt(set_stmt(&reg, &lo_int, span)));
     for st in &sts[..first] {
-        push_item(plan, &open, substituted(st, var, &lo));
+        push_item(plan, &open, Item::Stmt(substituted(st, var, &lo)));
     }
     // The body from its first wait, the variable the counter.
     let body_from = plan.states.len();
@@ -632,6 +723,7 @@ fn walk_for(
         .unwrap()
         .into_iter()
         .collect();
+    let more = plan.cond(&more, &ends);
     let again: Vec<(usize, Path)> = ends
         .iter()
         .map(|(s, q)| {
@@ -640,9 +732,9 @@ fn walk_for(
             (*s, q)
         })
         .collect();
-    push_item(plan, &again, set_stmt(&reg, &plus_one, span));
+    push_item(plan, &again, Item::Stmt(set_stmt(&reg, &plus_one, span)));
     for st in &sts[..first] {
-        push_item(plan, &again, substituted(st, var, &plus_one));
+        push_item(plan, &again, Item::Stmt(substituted(st, var, &plus_one)));
     }
     for (s, q) in &again {
         plan.states[*s].branches.push((q.clone(), body_from));
@@ -705,6 +797,10 @@ fn walk(
                 let mut after: Vec<(usize, Path)> = Vec::new();
                 let mut nots: Path = Vec::new();
                 let mut has_else = false;
+                let arms: Vec<(Option<Cond>, Vec<TokenTree>)> = arms
+                    .into_iter()
+                    .map(|(c, body)| (c.map(|c| plan.cond(&c, &open)), body))
+                    .collect();
                 for (cond, body) in arms {
                     let mut p = nots.clone();
                     match &cond {
@@ -748,7 +844,7 @@ fn walk(
                 continue;
             }
         }
-        push_item(plan, &open, st.clone());
+        push_item(plan, &open, Item::Stmt(st.clone()));
     }
     plan.locals.truncate(known);
     Ok(open)
@@ -762,10 +858,38 @@ struct Gathered<'a> {
     comb: Vec<(String, usize, String, String)>,
     held: Vec<String>,
     earlier: Vec<String>,
+    /// The names that the arms of this piece have bound, once the arm is
+    /// over.
+    gone: Vec<String>,
+    /// The conditions of the paths, by number, once they are read.
+    read: Vec<Option<Read>>,
     pnames: &'a [String],
 }
 
 impl Gathered<'_> {
+    /// Refuses tokens that read a name bound before an earlier wait.
+    fn known(&self, ts: &[TokenTree]) -> Result<(), TokenStream> {
+        match first_use(ts, &self.earlier) {
+            Some((name, sp)) => Err(err(
+                sp,
+                &format!(
+                    "`{name}` is bound before an earlier wait, and a \
+                     `let` is a wire that does not hold: a value that \
+                     crosses a wait is kept in a register"
+                ),
+            )),
+            None => Ok(()),
+        }
+    }
+    /// Checks what a statement reads, and takes the names it binds for its
+    /// own. What a `let` binds its name to is read before that, so
+    /// `let a = a + 1` reads the `a` of before.
+    fn enter(&mut self, st: &[TokenTree]) -> Result<(), TokenStream> {
+        let (fresh, from) = bound_by(st);
+        self.known(&st[from..])?;
+        self.earlier.retain(|e| !fresh.contains(e));
+        Ok(())
+    }
     /// Whether a name is an output port of the unit.
     fn is_output(&self, net: &str) -> bool {
         self.pnames.iter().any(|p| p == net)
@@ -786,10 +910,16 @@ impl Gathered<'_> {
         code.split("NlT::Name(\"").skip(1).any(|rest| {
             let net = rest.split('"').next().unwrap_or("");
             match net.split_once(DYN) {
-                Some((array, _)) => {
-                    let of = format!("{array}_");
-                    self.pnames.iter().any(|p| p == array || p.starts_with(&of))
-                }
+                // The port by its own name, or by that of an element.
+                Some((array, _)) => self.pnames.iter().any(|p| {
+                    let of = p.split_once(DYN).map_or(p.as_str(), |(a, _)| a);
+                    let k = of
+                        .strip_prefix(array)
+                        .and_then(|k| k.strip_prefix('_'))
+                        .unwrap_or("");
+                    let digit = |c: char| c.is_ascii_digit();
+                    of == array || (!k.is_empty() && k.chars().all(digit))
+                }),
                 None => self.is_port_net(net),
             }
         })
@@ -859,55 +989,47 @@ fn listed(items: Vec<String>) -> (Vec<String>, String) {
     (code, list)
 }
 
-/// The first name that `group`, the statements under one path, assigns or
-/// binds again, of the Rust variables that `subst` has from before it.
+/// The first name that `st`, a statement under a path, assigns or binds
+/// again, of the Rust variables that `subst` has, the names from before it.
 fn changes_outer(
-    group: &[Vec<TokenTree>],
+    st: &[TokenTree],
     subst: &[(String, String)],
 ) -> Option<(String, Span)> {
-    let outer: Vec<&(String, String)> = subst
-        .iter()
-        .filter(|(_, v)| v.starts_with("__l_"))
-        .collect();
-    for st in group {
-        let name = match st.as_slice() {
-            [l, m, x @ TokenTree::Ident(_), ..]
-                if is_ident(l, "let") && is_ident(m, "mut") =>
-            {
-                x
-            }
-            [l, x @ TokenTree::Ident(_), ..] if is_ident(l, "let") => x,
-            [x @ TokenTree::Ident(_), TokenTree::Punct(eq), ..]
-                if eq.as_char() == '='
-                    && eq.spacing() == proc_macro::Spacing::Alone =>
-            {
-                x
-            }
-            [t, ..] if assigns_rust_var(st, subst) => {
-                return Some(("a variable".to_string(), t.span()));
-            }
-            _ => continue,
-        };
-        let n = name.to_string();
-        if outer.iter().any(|(k, _)| *k == n) {
-            return Some((n, name.span()));
-        }
+    let outer = |n: &String| {
+        let last = subst.iter().rev().find(|(k, _)| k == n);
+        last.is_some_and(|(_, v)| v.starts_with("__l_"))
+    };
+    let (names, _) = bound_by(st);
+    if let Some(n) = names.into_iter().find(outer) {
+        return Some((n, st[0].span()));
     }
-    None
+    assigned_var(st, subst)
+}
+
+/// Whether code only binds and assigns variables, and so writes no
+/// statement of the netlist.
+fn writes_none(items: &[String]) -> bool {
+    items
+        .iter()
+        .all(|s| s.starts_with(RAW) && !s.contains("__b.push("))
 }
 
 /// The statements of a piece, each lowered as it would be after a
 /// single wait, then sorted into the piece's arm or the wires. Those
 /// under a path are lowered as one `if` on it, consecutive ones
-/// together, so a `let` among them is read by the next.
+/// together, so a `let` among them is read by the next. `states` are the
+/// states the piece is of.
 fn lower_items(
     cx: &mut Cx,
     g: &mut Gathered,
-    items: &[(Path, Vec<TokenTree>)],
-    piece: usize,
+    items: &[(Path, Item)],
+    (piece, states): (usize, &[usize]),
     cond: &str,
     seq: &mut Vec<String>,
 ) -> Result<(), TokenStream> {
+    // The arms the statements are in, innermost last, each with how many
+    // names were known before it.
+    let mut arms: Vec<(&Path, usize)> = Vec::new();
     let mut i = 0;
     while i < items.len() {
         let path = &items[i].0;
@@ -915,38 +1037,24 @@ fn lower_items(
         while j < items.len() && same_path(&items[j].0, path) {
             j += 1;
         }
-        let group: Vec<Vec<TokenTree>> =
-            items[i..j].iter().map(|(_, st)| st.clone()).collect();
+        let group: Vec<&Item> = items[i..j].iter().map(|(_, st)| st).collect();
         i = j;
-        if !path.is_empty() {
-            if let Some((name, sp)) = changes_outer(&group, &cx.subst) {
-                return Err(err(
-                    sp,
-                    &format!(
-                        "`{name}` is a `let mut` from before an `if` with a \
-                         wait inside, and is assigned or bound again under \
-                         that `if` or after it: choose the value before it \
-                         (issue 2174)"
-                    ),
-                ));
+        // What an arm binds is gone after it, in the `else` as well
+        // (issue 2196).
+        while let Some((arm, known)) = arms.last() {
+            if path.len() >= arm.len() && same_path(&path[..arm.len()], arm) {
+                break;
             }
+            let bound = cx.subst.drain(*known..).map(|(n, _)| n);
+            g.gone.extend(bound);
+            arms.pop();
         }
-        for st in &group {
-            // What a `let` binds its name to is read before the name is
-            // its own, so `let a = a + 1` reads the `a` of before.
-            let (fresh, from) = bound_by(st);
-            if let Some((name, sp)) = first_use(&st[from..], &g.earlier) {
-                return Err(err(
-                    sp,
-                    &format!(
-                        "`{name}` is bound before an earlier wait, and a \
-                         `let` is a wire that does not hold: a value that \
-                         crosses a wait is kept in a register"
-                    ),
-                ));
-            }
-            g.earlier.retain(|e| !fresh.contains(e));
+        let entered = arms.last().is_some_and(|(arm, _)| same_path(arm, path));
+        if !path.is_empty() && !entered {
+            arms.push((path, cx.subst.len()));
         }
+        // How many names are from before the arm.
+        let outer = arms.last().map(|(_, known)| *known);
         // Under a path, the statements are lowered as they are, with
         // the path's condition joined to the guard, so that a send or
         // a receive among them carries it; the register drives are
@@ -954,35 +1062,65 @@ fn lower_items(
         // held in its register included, takes the path with its
         // condition. Lowering them through an `if` of the source would
         // refuse an output there, which a state's output is not.
-        let (guard, pc) = if path.is_empty() {
-            (cond.to_string(), None)
-        } else {
-            let pc = match tr(&conj(path), &cx.subst) {
-                Ok(pc) => pc,
-                Err(m) => return Err(err(group[0][0].span(), &m)),
-            };
-            (ebin("&&", cond, &pc), Some(pc))
+        let first = group.iter().find_map(|x| match x {
+            Item::Stmt(st) => Some(st[0].span()),
+            Item::Reads(_) => None,
+        });
+        let (guard, pc) = match first {
+            Some(sp) if !path.is_empty() => {
+                // A path with conditions is of one state.
+                let pc =
+                    conj(path, states[0], &g.read).map_err(|m| err(sp, &m))?;
+                (ebin("&&", cond, &pc), Some(pc))
+            }
+            _ => (cond.to_string(), None),
         };
         cx.guard = Some(guard.clone());
-        let mut out = Vec::new();
-        for st in &group {
-            out.extend(lower_stmts(cx, st, None)?);
-            out.append(&mut cx.take_hoisted(0));
-        }
         let mut under: Vec<String> = Vec::new();
-        for s in out.drain(..) {
-            if s.starts_with(RAW) && g.drives_a_port(&s) {
-                return Err(err(
-                    group[0][0].span(),
-                    "an output or a `send` in an unrolled `for` of a body \
-                     with several waits: drive it after the loop, or once a \
-                     turn by hand (issue 2175)",
-                ));
+        for item in group {
+            let st = match item {
+                Item::Stmt(st) => st,
+                Item::Reads(c) => {
+                    g.known(&c.ts)?;
+                    let names = taken_names(&c.ts, &cx.subst, &mut under);
+                    g.read[c.at] = Some(Read {
+                        names,
+                        states: states.to_vec(),
+                    });
+                    continue;
+                }
+            };
+            if let Some(outer) = outer {
+                if let Some((name, sp)) = changes_outer(st, &cx.subst[..outer])
+                {
+                    return Err(err(
+                        sp,
+                        &format!(
+                            "`{name}` is a `let mut` from before an `if` with \
+                             a wait inside, and is assigned or bound again \
+                             under that `if` or after it: choose the value \
+                             before it (issue 2174)"
+                        ),
+                    ));
+                }
             }
-            g.sort(s, piece, &guard, &mut under);
+            g.enter(st)?;
+            let mut out = lower_stmts(cx, st, None)?;
+            out.append(&mut cx.take_hoisted(0));
+            for s in out {
+                if s.starts_with(RAW) && g.drives_a_port(&s) {
+                    return Err(err(
+                        st[0].span(),
+                        "an output or a `send` in an unrolled `for` of a body \
+                         with several waits: drive it after the loop, or once \
+                         a turn by hand (issue 2175)",
+                    ));
+                }
+                g.sort(s, piece, &guard, &mut under);
+            }
         }
         match pc {
-            Some(pc) if !under.is_empty() => {
+            Some(pc) if !writes_none(&under) => {
                 let (code, list) = listed(under);
                 seq.extend(code);
                 seq.push(format!("NlS::If(vec![({pc}, {list})], vec![])"));
@@ -1020,6 +1158,7 @@ pub(crate) fn lower(
         counters: Vec::new(),
         first: counters,
         locals: Vec::new(),
+        conds: 0,
     };
     let open = walk(&mut plan, &sts, Vec::new())?;
     for (s, p) in open {
@@ -1037,8 +1176,32 @@ pub(crate) fn lower(
         comb: Vec::new(),
         held: Vec::new(),
         earlier: Vec::new(),
+        gone: Vec::new(),
+        read: (0..plan.conds).map(|_| None).collect(),
         pnames,
     };
+    // Where state `k` goes: the state after it, unless a branch taken
+    // from here holds; the branches in the order written, the first
+    // that holds winning.
+    let goes = |k: usize, read: &[Option<Read>]| {
+        let state = &plan.states[k];
+        let mut next = bits(width, state.next.unwrap_or(0));
+        for (path, to) in state.branches.iter().rev() {
+            let c = conj(path, k, read)
+                .map_err(|m| err(state.wait[0].span(), &m))?;
+            next = format!(
+                "NlE::Cond(Box::new({c}), Box::new({}), \
+                 Box::new({next}))",
+                bits(width, *to)
+            );
+        }
+        Ok::<String, TokenStream>(format!(
+            "NlS::Drive(NlT::Name(\"{reg}\".to_string()), {next})"
+        ))
+    };
+    // The states that go by a condition which a later tail reads: each
+    // with its place among the arms, its condition and its statements.
+    let mut late: Vec<(usize, usize, String, String)> = Vec::new();
     let mut arms: Vec<String> = Vec::new();
     // The Rust code of the states that have any, before all statements.
     let mut before: Vec<String> = Vec::new();
@@ -1049,6 +1212,7 @@ pub(crate) fn lower(
         let start = cx.subst.len();
         cx.hoisted.clear();
         let mut seq: Vec<String> = Vec::new();
+        let mut waits_for = None;
         let cond = match what {
             Piece::State(k) => {
                 let k = *k;
@@ -1058,6 +1222,7 @@ pub(crate) fn lower(
                 cx.falling = false;
                 // The wait: its clock, its edge, and its condition,
                 // which joins the state's.
+                g.enter(&state.wait)?;
                 let head = lower_stmts(cx, &state.wait, None)?;
                 let mut cond = at(k);
                 let mut rest: Vec<String> = Vec::new();
@@ -1096,25 +1261,13 @@ pub(crate) fn lower(
                 }
                 conds[k] = cond.clone();
                 cx.guard = Some(cond.clone());
-                lower_items(cx, &mut g, &state.items, piece, &cond, &mut seq)?;
-                // Where the state goes: the state after it, unless a
-                // branch taken from here holds; the branches in the
-                // order written, the first that holds winning.
-                let mut next = bits(width, state.next.unwrap_or(0));
-                for (path, to) in state.branches.iter().rev() {
-                    let c = match tr(&conj(path), &cx.subst) {
-                        Ok(c) => c,
-                        Err(m) => return Err(err(state.wait[0].span(), &m)),
-                    };
-                    next = format!(
-                        "NlE::Cond(Box::new({c}), Box::new({}), \
-                         Box::new({next}))",
-                        bits(width, *to)
-                    );
+                let of = (piece, &[k][..]);
+                lower_items(cx, &mut g, &state.items, of, &cond, &mut seq)?;
+                if state.branches.iter().all(|(p, _)| all_read(p, &g.read)) {
+                    seq.push(goes(k, &g.read)?);
+                } else {
+                    waits_for = Some(k);
                 }
-                seq.push(format!(
-                    "NlS::Drive(NlT::Name(\"{reg}\".to_string()), {next})"
-                ));
                 cond
             }
             Piece::Tail(t) => {
@@ -1122,13 +1275,14 @@ pub(crate) fn lower(
                 // their conditions, each with the path it is under.
                 let tail = &plan.tails[*t];
                 let mut cond: Option<String> = None;
-                for (s, path) in &tail.members {
+                // One that only reads conditions has nothing to be under.
+                let writes =
+                    tail.items.iter().any(|x| matches!(x, Item::Stmt(_)));
+                for (s, path) in tail.members.iter().filter(|_| writes) {
                     let mut c = conds[*s].clone();
                     if !path.is_empty() {
-                        let p = match tr(&conj(path), &cx.subst) {
-                            Ok(p) => p,
-                            Err(m) => return Err(err(span, &m)),
-                        };
+                        let p = conj(path, *s, &g.read)
+                            .map_err(|m| err(span, &m))?;
                         c = ebin("&&", &c, &p);
                     }
                     cond = Some(match cond {
@@ -1138,25 +1292,42 @@ pub(crate) fn lower(
                 }
                 let cond = cond.unwrap_or_default();
                 cx.guard = Some(cond.clone());
-                let items: Vec<(Path, Vec<TokenTree>)> = tail
+                let states: Vec<usize> =
+                    tail.members.iter().map(|(s, _)| *s).collect();
+                let items: Vec<(Path, Item)> = tail
                     .items
                     .iter()
                     .map(|st| (Vec::new(), st.clone()))
                     .collect();
-                lower_items(cx, &mut g, &items, piece, &cond, &mut seq)?;
+                let of = (piece, &states[..]);
+                lower_items(cx, &mut g, &items, of, &cond, &mut seq)?;
                 cond
             }
         };
-        for (name, _) in cx.subst.drain(start..) {
+        let mut bound = std::mem::take(&mut g.gone);
+        bound.extend(cx.subst.drain(start..).map(|(name, _)| name));
+        for name in bound {
             if !g.earlier.contains(&name) {
                 g.earlier.push(name);
             }
         }
-        if !seq.is_empty() {
-            let (code, list) = listed(seq);
-            before.extend(code);
-            arms.push(format!("NlS::If(vec![({cond}, {list})], vec![])"));
+        if waits_for.is_none() && writes_none(&seq) {
+            before.append(&mut seq);
+            continue;
         }
+        let (code, list) = listed(seq);
+        before.extend(code);
+        if let Some(k) = waits_for {
+            late.push((arms.len(), k, cond.clone(), list.clone()));
+        }
+        arms.push(format!("NlS::If(vec![({cond}, {list})], vec![])"));
+    }
+    for (at, k, cond, list) in late {
+        let next = goes(k, &g.read)?;
+        arms[at] = format!(
+            "NlS::If(vec![({cond}, {{ let mut __s: Vec<NlS> = {list}; \
+             __s.push({next}); __s }})], vec![])"
+        );
     }
     let Gathered { comb, held, .. } = g;
     let is_output = |net: &str| pnames.iter().any(|p| p == net);
@@ -1355,12 +1526,12 @@ fn substituted(
     out
 }
 
-/// Whether two paths are the same conditions, token for token.
-fn same_path(a: &Path, b: &Path) -> bool {
+/// Whether two paths are the same conditions, read at the same places.
+fn same_path(a: &[(Cond, bool)], b: &[(Cond, bool)]) -> bool {
     a.len() == b.len()
         && a.iter()
             .zip(b)
-            .all(|((x, f), (y, g))| f == g && text(x) == text(y))
+            .all(|((x, f), (y, g))| f == g && x.at == y.at)
 }
 
 /// The bounds of a range written as numbers, `lo..hi` or `lo..=hi`.

@@ -218,9 +218,13 @@ read where the \code{send} stands, into a variable of its own
 has such a variable or a \code{for} are built by running them, in the
 scope of the process, before the statements of the states are put
 together, and what an output or a channel reads of the variable is read
-where it is set (issue~2163). There an assignment under an \code{if} with
-a wait inside, to a \code{let mut} from before it, is refused, and so is
-an output or a \code{send} in an unrolled \code{for}. An array may be one port among others in a tuple,
+where it is set (issue~2163). The condition of an \code{if} with a wait
+inside reads its names where that \code{if} stands, also for what follows
+the \code{if} (issue~2196). A \code{let mut} from before such an
+\code{if} is not assigned or bound again under it, and after it the
+name is not known any more; that is refused, and so is an output or a
+\code{send} in an unrolled \code{for} (issues~2174 and~2175). An array
+may be one port among others in a tuple,
 and a unit of units passes an array port its ends as
 \code{[a, b, c]}, joined in order to \code{x\_0} to \code{x\_2}. An
 index is a number where \code{lowered} runs, so a constant may use

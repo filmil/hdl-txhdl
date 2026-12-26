@@ -126,6 +126,8 @@ rust_binary(
         "probe_let_self_wait",         # the macro's own message (#2179)
         "probe_mut_wait_if",           # the macro's own message (#2174)
         "probe_for_output",            # the macro's own message (#2175)
+        "probe_cond_old_let",          # the macro's own message (#2196)
+        "probe_until_old_let",         # the macro's own message (#2196)
         "probe_local_bound",           # the macro's own message (#2158)
     ]
 ]
