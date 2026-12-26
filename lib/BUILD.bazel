@@ -423,6 +423,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# A bit of a slice at a computed place: the bit that the Rust run reads,
+# whatever the width of the index (issue 2153).
+rust_test(
+    name = "slice_bit_test",
+    srcs = ["tests/slice_bit.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # A choice on a configuration constant: folded when its selector is a
 # bare literal, legal VHDL when it is not (issue 2069).
 rust_test(

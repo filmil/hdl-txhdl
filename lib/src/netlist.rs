@@ -1010,10 +1010,23 @@ impl Expr {
         }
         Expr::Bin(op, Box::new(a), Box::new(b))
     }
-    /// A bit of a value. A bit of a part of a value is a bit of the
-    /// value at an offset: Verilog has no bit-select of a part-select,
-    /// and the VHDL written for one did not simulate as the run did,
-    /// which is issue 129.
+    /// A bit of a value. A bit of a part of a value, at a known place, is
+    /// a bit of the value at an offset: Verilog has no bit-select of a
+    /// part-select, and the VHDL written for one did not simulate as the
+    /// run did, which is issue 129. Past the part's end it is nought, as in
+    /// the Rust run, and not the bit beside the part.
+    ///
+    /// At a computed place it stays a bit of the part, which `hoisted`
+    /// makes a wire. An offset added to the index would wrap at the index's
+    /// own width, and past the part it would read the bits beside it
+    /// (issue 2153). On the wire a place past the end is out of range, as
+    /// for a bit of any other value: `x` in Verilog and an error in a VHDL
+    /// simulation, where the Rust run reads nought (issue 2162).
+    ///
+    /// A part of one bit cannot be indexed in either language, so at a
+    /// computed place it is that bit where the index is nought, and nought
+    /// elsewhere. One that a `let` names is a name by the time it is here,
+    /// and is indexed as one (issue 2162).
     ///
     /// A bit of a literal at a known place is that bit, as a literal.
     /// A lowered function applied to a literal reads bits of it, and
@@ -1024,18 +1037,23 @@ impl Expr {
     pub fn index(a: Expr, i: Expr) -> Expr {
         let a = a.unmarked();
         if let (Expr::Bits(w, b), Expr::Num(k)) = (&a, &i) {
-            if (*k as usize) < *w {
-                let at = *w - 1 - *k as usize;
-                return Expr::Bits(1, b[at..at + 1].to_string());
+            if *k >= *w as u128 {
+                return Expr::Bits(1, "0".to_string());
             }
+            let at = *w - 1 - *k as usize;
+            return Expr::Bits(1, b[at..at + 1].to_string());
         }
         match (a, i) {
-            (Expr::Slice(inner, lo, _), Expr::Num(k)) => {
-                Expr::Index(inner, Box::new(Expr::Num(lo as u128 + k)))
+            (Expr::Slice(_, _, len), Expr::Num(k)) if k >= len as u128 => {
+                Expr::Bits(1, "0".to_string())
             }
-            (Expr::Slice(inner, lo, _), i) => Expr::Index(
-                inner,
-                Box::new(Expr::bin("+", i, Expr::Num(lo as u128))),
+            (Expr::Slice(inner, lo, _), Expr::Num(k)) => {
+                Self::index(*inner, Expr::Num(lo as u128 + k))
+            }
+            (Expr::Slice(inner, lo, 1), i) => Expr::bin(
+                "&",
+                Self::index(*inner, Expr::Num(lo as u128)),
+                Expr::bin("==", i, Expr::Num(0)),
             ),
             (a, i) => Expr::Index(Box::new(a), Box::new(i)),
         }
