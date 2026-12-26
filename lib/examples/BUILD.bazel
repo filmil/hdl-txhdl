@@ -1965,14 +1965,20 @@ genrule(
 )
 
 _MESH_TOP_WRONG = {
-    # Node 1's column, 1, becomes 2.
+    # Node 1's column, 1, becomes 2. The first difference is on edge 1:
+    # node 1's own request, for node 2, a packet for column 2, now has the
+    # column of node 1, so the planted model offers it at `qx_out_1`, which
+    # the run does not offer until edge 2.
     "tie": "/let «r_nodes_1» := /s/«col» := 0b01#2/«col» := 0b10#2/",
-    # Node 3's row, 1, becomes 0: the response of node 1 for node 3, a
-    # packet for column 0 and row 1, goes west into node 0, south from
-    # node 0 and reaches node 3, whose switch compares the packet's row with its own, the
-    # tie. With the row 0 the packet's row is above it, so the switch
-    # sends it on by a link and not by the exit, and `px_out_3` does not
-    # offer it where the run saw it offered.
+    # Node 3's row, 1, becomes 0. Counting the run's edges from 0, the
+    # first difference is on edge 1: node 3's own response, for node 0, a
+    # packet for column 0 and row 0, now has the row of node 3, so the
+    # planted switch takes it for itself and the model offers it at
+    # `px_out_3`, which the run does not offer until edge 4, with the
+    # response of node 1 for node 3. That response goes west into node 0,
+    # south from node 0 and reaches node 3, whose switch compares the
+    # packet's row with its own, the tie: with the row 0 the packet's row
+    # is not equal to it, so the switch sends it on and not out by its exit.
     "row": "/let «r_nodes_3» := /s/«row» := 0b1#1/«row» := 0#1/",
     # The joins inside a node (issue 2141), planted on node 0, whose model
     # is the text of the five others, which ex_mesh_node_lean_test holds
@@ -1992,14 +1998,22 @@ _MESH_TOP_WRONG = {
     # response of node 0 for node 4 enters node 0 by its local input and
     # leaves east, and the response of node 3 for node 0 enters by its
     # south input, one hop. As for the request switch, each valid stays
-    # with its input and the data is the other input's.
+    # with its input and the data is the other input's. Counting the
+    # run's edges from 0, the first difference is on edge 1, where the
+    # planted model offers a packet at `px_out_0` that the run does not
+    # offer until edge 2; on edge 2 the data at `px_out_0` differs.
     "join_rsp": "/let «r_rsp» := «MeshNodes0Rsp»/s/«s_in_data» := i'.«psi_data»\\(.*\\)«x_in_data» := i'.«pxi_data»/«s_in_data» := i'.«pxi_data»\\1«x_in_data» := i'.«psi_data»/",
     # The response switch's east and south data joins swapped, on node 0
     # (issue 2156). The response of node 1 for node 3 goes west out of
     # node 1 and enters node 0 by its east input, and is sent south; the
     # response of node 3 for node 0 enters by its south input and leaves
     # by the exit. Each valid stays with its input and the data is the
-    # other input's.
+    # other input's. Counting the run's edges from 0, the first difference
+    # is on edge 2, where the run offers the response of node 3 at
+    # `px_out_0` and the planted model does not; on edge 3 the planted
+    # model offers packets at `px_out_0` and `px_out_3` that the run does
+    # not offer, and on edge 4 the run offers the response of node 1 at
+    # `px_out_3` and the planted model does not.
     "join_rsp_ew": "/let «r_rsp» := «MeshNodes0Rsp»/s/«s_in_data» := i'.«psi_data»\\(.*\\)«e_in_data» := i'.«pei_data»/«s_in_data» := i'.«pei_data»\\1«e_in_data» := i'.«psi_data»/",
 }
 
