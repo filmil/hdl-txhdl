@@ -1486,6 +1486,60 @@ lean_check(
     srcs = [":ex_ports_lean"],
 )
 
+# The wrapper of ex_ports replayed over a run of the wrapper itself, the
+# subtractor inside it as its child (issue 2141): its ports, and the
+# child's register by the path `diff.count`, are compared on each edge, so
+# the joins of the wrapper's ports to the child's are held by a run.
+genrule(
+    name = "ex_ports_top_replay",
+    outs = ["ex_ports_top_replay.lean"],
+    cmd = "$(execpath :ex_ports) --lean-top-replay > $@",
+    tools = [":ex_ports"],
+)
+
+# The planted copies of the wrapper's replay, each a change of a join in
+# the wrapper's call of the subtractor, as a sed script on the generated
+# text. "swap": the data joins swapped, the minuend taking the
+# subtrahend's value and the other way round. The first pair of the run
+# is (9, 4): the subtractor gives 9 - 4 = 5 and the planted copy 4 - 9 =
+# 251 (eight bits), so the first `diff` the run saw offered, 5, is not
+# what the model offers, and the statement is false; five of the six
+# pairs differ in the same way. "valid": the subtrahend's valid join
+# taken from the minuend's input. The run offers a minuend on every edge
+# there is room for one and a subtrahend on every other, so on edge 2,
+# the first where a minuend is valid and no subtrahend is, the planted
+# model fires and the run does not: the two `ready` pulses and the
+# valid of `diff` differ. A swap of the two valid joins is not planted,
+# since the subtractor fires on both valids and answers each ready with
+# its own valid and the fire, so that swap is the same unit and no run
+# could tell it apart. The reverse one-sided join, the minuend's valid
+# taken from the subtrahend's input, is not caught by this run, because
+# in it the minuend is valid whenever the subtrahend is: a gap of the
+# stimulus, not of the model. "ready": the join of the sink's `ready` to
+# the child's replaced by the constant 1, so the planted model can fire on
+# the edges where the run's `ready` was low, and the run does not.
+_PORTS_TOP_WRONG = {
+    "swap": "/let «r_diff» := /s/«subtrahend_data» := i'.«inp_subtrahend_data»\\(.*\\)«minuend_data» := i'.«inp_minuend_data»/«subtrahend_data» := i'.«inp_minuend_data»\\1«minuend_data» := i'.«inp_subtrahend_data»/",
+    "valid": "/let «r_diff» := /s/«subtrahend_valid» := i'.«inp_subtrahend_valid»/«subtrahend_valid» := i'.«inp_minuend_valid»/",
+    "ready": "/let «r_diff» := /s/«out_diff_ready» := i'.«out_diff_ready»/«out_diff_ready» := 1#1/",
+}
+
+[genrule(
+    name = "ex_ports_top_replay_wrong_" + which,
+    srcs = [":ex_ports_top_replay"],
+    outs = ["ex_ports_top_replay_wrong_%s.lean" % which],
+    cmd = "sed \"%s\" $< > $@ && ! cmp -s $< $@" % patch,
+) for which, patch in _PORTS_TOP_WRONG.items()]
+
+lean_check(
+    name = "ex_ports_top_replay_test",
+    srcs = [":ex_ports_top_replay"],
+    rejects = {
+        ":ex_ports_top_replay_wrong_" + which: "proved that the proposition && rowsAgree (runStates init replayInputs) replayExpected"
+        for which in _PORTS_TOP_WRONG
+    },
+)
+
 # The binary that prints an example's replay, where it is not the
 # example's own: ex_cheat.rs is shown whole in the tutorial and the cheat
 # sheet, so its run for the replay is in a binary of its own.
@@ -1919,6 +1973,32 @@ _MESH_TOP_WRONG = {
     # sends it on by a link and not by the exit, and `px_out_3` does not
     # offer it where the run saw it offered.
     "row": "/let «r_nodes_3» := /s/«row» := 0b1#1/«row» := 0#1/",
+    # The joins inside a node (issue 2141), planted on node 0, whose model
+    # is the text of the five others, which ex_mesh_node_lean_test holds
+    # whole. The request switch's south and east data joins swapped. The
+    # run's request of node 2 for node 3 enters node 0 by its east input
+    # and the request of node 5 for node 0 by its south input, on
+    # different edges, since the first has crossed two switches before
+    # node 0 and the second three. In the planted model each valid stays
+    # with its input and the data is the other input's, and the route
+    # follows the destination in the data. Counting the run's edges from
+    # 0, the first difference is on edge 4, where the planted model
+    # offers a packet at `qx_out_0` that the run does not offer until edge
+    # 5; on edge 5 the run offers the request of node 2 at `qx_out_3` and
+    # the planted model does not, and the data at `qx_out_0` differs.
+    "join_req": "/let «r_req» := «MeshNodes0Req»/s/«s_in_data» := i'.«qsi_data»\\(.*\\)«e_in_data» := i'.«qei_data»/«s_in_data» := i'.«qei_data»\\1«e_in_data» := i'.«qsi_data»/",
+    # The response switch's south and local data joins swapped. The
+    # response of node 0 for node 3 enters node 0 by its local input and
+    # the response of node 3 for node 0 enters by its south input, one
+    # hop. As for the request switch, each valid stays with its input and
+    # the data is the other input's. The first difference is on edge 1,
+    # where the planted model offers a packet at `px_out_0` that the run
+    # does not offer until edge 2; on edge 2 the run offers the response
+    # of node 0 at `px_out_3` and the planted model does not, and the data
+    # at `px_out_0` differs. The east and west joins of the response
+    # switches carry no traffic in this run, since every response goes
+    # from node k to node k+3, and no plant touches them.
+    "join_rsp": "/let «r_rsp» := «MeshNodes0Rsp»/s/«s_in_data» := i'.«psi_data»\\(.*\\)«x_in_data» := i'.«pxi_data»/«s_in_data» := i'.«pxi_data»\\1«x_in_data» := i'.«psi_data»/",
 }
 
 [genrule(
