@@ -607,19 +607,51 @@ port_end!(Rx, Rx, crate::types::Transaction + 'static);
 /// places, so this bounds a wire of 4096 bits (issue 2162).
 const MAX_INDEX_BITS: usize = 12;
 
-/// Whether the bit `a[i]` is at a place known to be past the end of the
-/// value: a number as wide as the value or wider. A memory's word is not
-/// a bit (issue 2162).
-fn past_end(a: &Expr, i: &Expr, l: &Lowered) -> bool {
-    let w = l.ewidth(a);
-    match i {
-        Expr::Num(k) => {
-            w > 0
-                && *k >= w as u128
-                && !matches!(a, Expr::Name(m) if l.is_mem(m))
-        }
-        _ => false,
+/// The value of an index that is a number: a number, a literal, or
+/// arithmetic on numbers. A literal has a width, and Rust wraps a sum of
+/// two at it (`7 + 1` of three bits is nought), so a literal is a number
+/// only where it stands alone; arithmetic is on integers, which do not
+/// wrap, and is given up on where it would lose bits (issue 2162).
+fn constant(e: &Expr) -> Option<u128> {
+    match e {
+        Expr::Bits(_, b) => u128::from_str_radix(b, 2).ok(),
+        e => integer(e),
     }
+}
+
+/// An integer that arithmetic on numbers gives, or none.
+fn integer(e: &Expr) -> Option<u128> {
+    match e {
+        Expr::Num(k) => Some(*k),
+        Expr::Bin(op, a, c) => {
+            let (x, y) = (integer(a)?, integer(c)?);
+            match *op {
+                "+" => x.checked_add(y),
+                "-" => x.checked_sub(y),
+                "*" => x.checked_mul(y),
+                "&" => Some(x & y),
+                "|" => Some(x | y),
+                "<<" => {
+                    let r = x.checked_shl(u32::try_from(y).ok()?)?;
+                    // No bit shifted out of the 128.
+                    (r >> y == x).then_some(r)
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// A bit chosen by an index that has no width and is no number is
+/// refused, by name: whether it can pass the end is not known (issue
+/// 2162).
+fn refuse_unsized_index(unit: &str, w: usize) -> ! {
+    panic!(
+        "a bit of a value of {w} bits is chosen by an index of no width in \
+         `{unit}`, so whether it can pass the end of the value is not \
+         known. Give the index a type (issue 2162)"
+    )
 }
 
 /// A bit chosen by an index of more than `MAX_INDEX_BITS` bits where the
@@ -2865,27 +2897,41 @@ impl Lowered {
                 // A bit of a computed value is a bit of a wire, as a
                 // slice of one is: VHDL indexes only a name or a call,
                 // and nvc refuses `unsigned'(..)(1)` (issue 683). A
-                // memory's word and a one-bit value, which the
-                // emitters index as they are, stay as they are.
+                // memory's word stays as it is, and so does a bit of a
+                // one-bit value at a number, which the emitters write as
+                // the value or as nought. A one-bit value at a place
+                // that is computed is extended like any other, since no
+                // emitter indexes one.
+                //
+                // A bit past the end of its value is nought, as in the
+                // Rust run, and neither emitter may write a select out
+                // of range, which is `x` in Verilog and an error in a
+                // VHDL simulation, even in a branch not taken (issue
+                // 2162). A place known to be past the end is the
+                // nought, before anything is hoisted for it. A place
+                // that can be past the end is chosen from the value
+                // extended by noughts to as many bits as the index has
+                // places, a wire, so that the select is always inside
+                // it. An index that cannot pass the end keeps its text.
                 Expr::Index(a, i) => {
                     let word = matches!(&**a, Expr::Name(m) if l.is_mem(m));
+                    let (w, place) = (l.ewidth(a), constant(i));
+                    if let (false, Some(k)) = (word, place) {
+                        if w > 0 && k >= w as u128 {
+                            return Expr::Bits(1, "0".to_string());
+                        }
+                    }
                     let a = go(a, l, t);
-                    let i = b(i, t);
-                    // A bit past the end of its value is nought, as in
-                    // the Rust run, and neither emitter may write a
-                    // select out of range, which is `x` in Verilog and
-                    // an error in a VHDL simulation, even in a branch
-                    // not taken (issue 2162). A place that can be past
-                    // the end is chosen from the value extended by
-                    // noughts to as many bits as the index has places,
-                    // a wire, so that the select is always inside it.
-                    // An index that cannot pass the end keeps its text.
-                    // A place known to be past the end is the nought,
-                    // which the emitters write.
-                    if !word && !matches!(&*i, Expr::Num(_)) {
-                        let (w, k) = (l.ewidth(&a), l.ewidth(&i));
-                        if w > 0 && k > 0 && (k >= 64 || (1u64 << k) > w as u64)
-                        {
+                    let i = match place {
+                        Some(k) => Box::new(Expr::Num(k)),
+                        None => b(i, t),
+                    };
+                    if !word && place.is_none() && w > 0 {
+                        let k = l.ewidth(&i);
+                        if k == 0 {
+                            refuse_unsized_index(&l.name, w);
+                        }
+                        if k >= 64 || (1u64 << k) > w as u64 {
                             if k > MAX_INDEX_BITS {
                                 refuse_wide_index(&l.name, w, k);
                             }
@@ -4796,9 +4842,6 @@ fn vexpr(e: &Expr, l: &Lowered) -> String {
                 "1'b0".into()
             }
         }
-        // A place known to be past the end of a value is nought, as in the
-        // Rust run (issue 2162).
-        Expr::Index(a, i) if past_end(a, i, l) => "1'b0".into(),
         Expr::Index(a, i) => format!("{}[{}]", vexpr(a, l), vexpr(i, l)),
         Expr::Slice(a, lo, len) => {
             format!("{}[{}:{}]", vexpr(a, l), lo + len - 1, lo)
@@ -5087,9 +5130,6 @@ fn hval(e: &Expr, w: usize, l: &Lowered) -> String {
         // `hoisted` resolves every cast and every mark of a `.raw()`
         // before an emitter sees it.
         Expr::Cast(a, _) | Expr::Raw(a) => hval(a, w, l),
-        // A place known to be past the end of a value is nought, as in the
-        // Rust run (issue 2162).
-        Expr::Index(a, i) if past_end(a, i, l) => "'0'".into(),
         // A word of a memory, or a bit of a value.
         Expr::Index(a, i) => match &**a {
             Expr::Name(m) if l.is_mem(m) => {
