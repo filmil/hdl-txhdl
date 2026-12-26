@@ -423,6 +423,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# A bit of a slice at a computed place: the bit that the Rust run reads,
+# whatever the width of the index (issue 2153).
+rust_test(
+    name = "slice_bit_test",
+    srcs = ["tests/slice_bit.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # A `match` that yields a value: where an arm ends, with the comma of a
 # turbofish in it, and after an angle that compares or shifts (issue 2166).
 rust_test(

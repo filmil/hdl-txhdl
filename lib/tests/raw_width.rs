@@ -491,13 +491,6 @@ refused!(
     "the number 16 needs 5 bits",
     |x, y, d| if x == y { x.raw() } else { 16 }
 );
-// The offset of the slice is added to the integer (issue 2153).
-refused!(
-    a_computed_bit_of_a_slice,
-    "`(b + 4'h2)` in `probe`: Rust computes",
-    |x, y, d| d.slice::<2, 4>().bit(y.raw() as usize).zext::<8>()
-        + x.zext::<8>()
-);
 
 /// A shifted number, which has no width of its own: the emitters write
 /// it at its amount's, two bits here, unless it is given another.
