@@ -103,7 +103,10 @@ fn parse_item(input: TokenStream) -> Item {
                             params.last_mut().unwrap().push(t.clone())
                         }
                     }
-                    TokenTree::Punct(p) if p.as_char() == '>' => {
+                    TokenTree::Punct(p)
+                        if p.as_char() == '>'
+                            && !named::after_dash(&toks, i - 1) =>
+                    {
                         depth -= 1;
                         if depth == 0 {
                             break;
@@ -121,12 +124,9 @@ fn parse_item(input: TokenStream) -> Item {
             for p in params.into_iter().filter(|p| !p.is_empty()) {
                 // An `impl`'s parameters carry no defaults, so a
                 // default is the struct's alone (issue 1044).
-                let text: String = without_default(&p)
-                    .iter()
-                    .map(|t| t.to_string())
-                    .collect::<Vec<_>>()
-                    .join(" ");
-                full.push(text);
+                // With `->` and `'a` kept whole, which a space parts.
+                let text = text_of(without_default(&p));
+                full.push(text.trim_end().to_string());
                 let name = match &p[0] {
                     TokenTree::Ident(id) if id.to_string() == "const" => {
                         p[1].to_string()
@@ -261,7 +261,11 @@ fn field_flags(body: &Group, key: &str) -> Vec<bool> {
         }
         match &toks[i] {
             TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
-            TokenTree::Punct(p) if p.as_char() == '>' => depth -= 1,
+            TokenTree::Punct(p)
+                if p.as_char() == '>' && !named::after_dash(&toks, i) =>
+            {
+                depth -= 1
+            }
             TokenTree::Ident(_) if depth == 0 => {
                 if let Some(TokenTree::Punct(p)) = toks.get(i + 1) {
                     let path = path_colon(&toks, i + 1);
@@ -313,7 +317,11 @@ fn field_renames(body: &Group) -> Vec<Option<(String, Span)>> {
         }
         match &toks[i] {
             TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
-            TokenTree::Punct(p) if p.as_char() == '>' => depth -= 1,
+            TokenTree::Punct(p)
+                if p.as_char() == '>' && !named::after_dash(&toks, i) =>
+            {
+                depth -= 1
+            }
             TokenTree::Ident(_) if depth == 0 => {
                 if let Some(TokenTree::Punct(p)) = toks.get(i + 1) {
                     let path = path_colon(&toks, i + 1);
@@ -363,7 +371,11 @@ fn field_values(body: &Group, key: &str) -> Vec<Option<(String, Span)>> {
         }
         match &toks[i] {
             TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
-            TokenTree::Punct(p) if p.as_char() == '>' => depth -= 1,
+            TokenTree::Punct(p)
+                if p.as_char() == '>' && !named::after_dash(&toks, i) =>
+            {
+                depth -= 1
+            }
             TokenTree::Ident(_) if depth == 0 => {
                 if let Some(TokenTree::Punct(p)) = toks.get(i + 1) {
                     let path = path_colon(&toks, i + 1);
@@ -389,7 +401,11 @@ fn field_idents(body: &Group) -> Vec<Ident> {
     while i < toks.len() {
         match &toks[i] {
             TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
-            TokenTree::Punct(p) if p.as_char() == '>' => depth -= 1,
+            TokenTree::Punct(p)
+                if p.as_char() == '>' && !named::after_dash(&toks, i) =>
+            {
+                depth -= 1
+            }
             TokenTree::Ident(id) if depth == 0 => {
                 if let Some(TokenTree::Punct(p)) = toks.get(i + 1) {
                     if p.as_char() == ':' {
@@ -416,7 +432,11 @@ fn field_types(body: &Group) -> Vec<String> {
     while i < toks.len() {
         match &toks[i] {
             TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
-            TokenTree::Punct(p) if p.as_char() == '>' => depth -= 1,
+            TokenTree::Punct(p)
+                if p.as_char() == '>' && !named::after_dash(&toks, i) =>
+            {
+                depth -= 1
+            }
             TokenTree::Punct(p) if p.as_char() == ':' && depth == 0 => {
                 let path = path_colon(&toks, i);
                 if !path
@@ -429,7 +449,12 @@ fn field_types(body: &Group) -> Vec<String> {
                     while j < toks.len() {
                         match &toks[j] {
                             TokenTree::Punct(p) if p.as_char() == '<' => d += 1,
-                            TokenTree::Punct(p) if p.as_char() == '>' => d -= 1,
+                            TokenTree::Punct(p)
+                                if p.as_char() == '>'
+                                    && !named::after_dash(&toks, j) =>
+                            {
+                                d -= 1
+                            }
                             TokenTree::Punct(p)
                                 if p.as_char() == ',' && d == 0 =>
                             {
@@ -896,9 +921,13 @@ fn side_bounded(name: &str, full: &str) -> bool {
     // for it.
     let mut depth = 0i32;
     let mut parts = vec![String::new()];
+    let mut last = ' ';
     for c in bounds.chars() {
+        let arrow = last == '-' && c == '>';
+        last = c;
         match c {
             '<' | '(' | '[' => depth += 1,
+            '>' if arrow => {}
             '>' | ')' | ']' => depth -= 1,
             '+' if depth == 0 => {
                 parts.push(String::new());
@@ -1369,7 +1398,11 @@ fn parse_members(g: Group) -> Result<Vec<Field>, TokenStream> {
         }
         let mut ty = String::new();
         let mut depth = 0i32;
+        let mut dash = false;
         loop {
+            let arrow = dash;
+            dash = matches!(it.peek(), Some(TokenTree::Punct(p))
+                if p.as_char() == '-' && p.spacing() == Spacing::Joint);
             match it.peek() {
                 None => break,
                 Some(TokenTree::Punct(p))
@@ -1381,7 +1414,7 @@ fn parse_members(g: Group) -> Result<Vec<Field>, TokenStream> {
                 Some(TokenTree::Punct(p)) if p.as_char() == '<' => {
                     depth += 1;
                 }
-                Some(TokenTree::Punct(p)) if p.as_char() == '>' => {
+                Some(TokenTree::Punct(p)) if p.as_char() == '>' && !arrow => {
                     depth -= 1;
                 }
                 _ => {}
@@ -1612,7 +1645,11 @@ fn split_becomes(ts: TokenStream) -> Option<(TokenStream, TokenStream)> {
                 }
             }
             TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
-            TokenTree::Punct(p) if p.as_char() == '>' => depth -= 1,
+            TokenTree::Punct(p)
+                if p.as_char() == '>' && !named::after_dash(&toks, i) =>
+            {
+                depth -= 1
+            }
             _ => {}
         }
         i += 1;
@@ -2426,10 +2463,12 @@ fn split_commas(g: &Group) -> Vec<Vec<TokenTree>> {
 fn split_type_commas_slice(ts: &[TokenTree]) -> Vec<Vec<TokenTree>> {
     let mut out = vec![Vec::new()];
     let mut depth = 0usize;
-    for t in ts {
+    for (k, t) in ts.iter().enumerate() {
         match t {
             TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
-            TokenTree::Punct(p) if p.as_char() == '>' => {
+            TokenTree::Punct(p)
+                if p.as_char() == '>' && !named::after_dash(ts, k) =>
+            {
                 depth = depth.saturating_sub(1)
             }
             TokenTree::Punct(p) if p.as_char() == ',' && depth == 0 => {
@@ -2445,24 +2484,8 @@ fn split_type_commas_slice(ts: &[TokenTree]) -> Vec<Vec<TokenTree>> {
 }
 
 fn split_type_commas(g: &Group) -> Vec<Vec<TokenTree>> {
-    let mut out = vec![Vec::new()];
-    let mut depth = 0usize;
-    for t in g.stream() {
-        match &t {
-            TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
-            TokenTree::Punct(p) if p.as_char() == '>' => {
-                depth = depth.saturating_sub(1)
-            }
-            TokenTree::Punct(p) if p.as_char() == ',' && depth == 0 => {
-                out.push(Vec::new());
-                continue;
-            }
-            _ => {}
-        }
-        out.last_mut().unwrap().push(t);
-    }
-    out.retain(|v| !v.is_empty());
-    out
+    let ts: Vec<TokenTree> = g.stream().into_iter().collect();
+    split_type_commas_slice(&ts)
 }
 
 /// Which tokens lie inside a turbofish, `::<` to its `>`: neither
@@ -3649,7 +3672,11 @@ fn scan_helpers(ts: Vec<TokenTree>) -> Vec<Helper> {
             while j < ts.len() {
                 match &ts[j] {
                     TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
-                    TokenTree::Punct(p) if p.as_char() == '>' => depth -= 1,
+                    TokenTree::Punct(p)
+                        if p.as_char() == '>' && !named::after_dash(&ts, j) =>
+                    {
+                        depth -= 1
+                    }
                     _ => {}
                 }
                 j += 1;
@@ -3738,7 +3765,9 @@ fn angle_args(ts: &[TokenTree], at: usize) -> (Vec<Vec<TokenTree>>, usize) {
                     continue;
                 }
             }
-            TokenTree::Punct(p) if p.as_char() == '>' => {
+            TokenTree::Punct(p)
+                if p.as_char() == '>' && !named::after_dash(ts, j - 1) =>
+            {
                 depth -= 1;
                 if depth == 0 {
                     break;
@@ -3773,10 +3802,10 @@ fn unmarked(args: &[TokenTree]) -> Vec<TokenTree> {
     let inner = &args[1..args.len() - 1];
     let mut parts: Vec<Vec<TokenTree>> = vec![Vec::new()];
     let mut depth = 0i32;
-    for t in inner {
+    for (k, t) in inner.iter().enumerate() {
         if punct(t, '<') {
             depth += 1;
-        } else if punct(t, '>') {
+        } else if punct(t, '>') && !named::after_dash(inner, k) {
             depth -= 1;
         } else if punct(t, ',') && depth == 0 {
             parts.push(Vec::new());
@@ -5173,7 +5202,8 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
                                         depth += 1
                                     }
                                     TokenTree::Punct(p)
-                                        if p.as_char() == '>' =>
+                                        if p.as_char() == '>'
+                                            && !named::after_dash(ts, end) =>
                                     {
                                         depth -= 1;
                                         if depth == 0 {
@@ -5434,6 +5464,8 @@ fn depth0_comma(s: &str) -> Option<usize> {
     for (i, c) in s.char_indices() {
         match c {
             '<' => d += 1,
+            // The `>` of a `->` closes nothing.
+            '>' if s[..i].ends_with('-') => {}
             '>' => d -= 1,
             ',' if d == 0 => return Some(i),
             _ => {}
@@ -8336,7 +8368,11 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
         loop {
             match &toks[i] {
                 TokenTree::Punct(p) if p.as_char() == '<' => depth += 1,
-                TokenTree::Punct(p) if p.as_char() == '>' => depth -= 1,
+                TokenTree::Punct(p)
+                    if p.as_char() == '>' && !named::after_dash(&toks, i) =>
+                {
+                    depth -= 1
+                }
                 _ => {}
             }
             i += 1;
@@ -8344,11 +8380,7 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 break;
             }
         }
-        generics = toks[start..i]
-            .iter()
-            .map(|t| t.to_string())
-            .collect::<Vec<_>>()
-            .join(" ");
+        generics = text_of(&toks[start..i]).trim_end().to_string();
     }
     let Some(f) = toks.iter().position(
         |t| matches!(t, TokenTree::Ident(id) if id.to_string() == "for"),
