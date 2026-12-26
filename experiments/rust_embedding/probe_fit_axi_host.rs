@@ -9,7 +9,8 @@
 //! error[E0080]: evaluation panicked: AxiHost: IDS must be at least 1 << ID
 //! ```
 //!
-//! More places than identifiers is allowed: `IDS = 8` with `ID = 2`.
+//! More places than identifiers is allowed: `exmon` builds `IDS = 8` with
+//! `ID = 2`, in the tree.
 use txhdl_parts::bus::axi::AxiHost;
 
 /// Two identifier bits and three places.
