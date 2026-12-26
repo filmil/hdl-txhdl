@@ -9437,31 +9437,46 @@ fn reads_rust_var(ts: &[TokenTree], subst: &[(String, String)]) -> bool {
     })
 }
 
-/// Whether a statement in `ts`, at any depth, is `x = e` of a `let mut`.
+/// Whether a statement in `ts`, at any depth, is `x = e` of a `let mut`
+/// from outside of `ts`: one that a block of `ts` binds is that block's.
 fn assigns_rust_var(ts: &[TokenTree], subst: &[(String, String)]) -> bool {
     ts.iter().any(|t| {
         let TokenTree::Group(g) = t else { return false };
         let inner: Vec<TokenTree> = g.stream().into_iter().collect();
-        let here = g.delimiter() == Delimiter::Brace
-            && stmts_of(&inner).iter().any(|st| {
-                matches!(st.as_slice(),
-                    [x @ TokenTree::Ident(_), TokenTree::Punct(eq), ..]
-                        if eq.as_char() == '='
-                            && eq.spacing() == Spacing::Alone
-                            && reads_rust_var(std::slice::from_ref(x), subst))
-            });
-        here || assigns_rust_var(&inner, subst)
+        if g.delimiter() != Delimiter::Brace {
+            return assigns_rust_var(&inner, subst);
+        }
+        let mut seen = subst.to_vec();
+        stmts_of(&inner).iter().any(|st| match st.as_slice() {
+            [x @ TokenTree::Ident(_), TokenTree::Punct(eq), ..]
+                if eq.as_char() == '='
+                    && eq.spacing() == Spacing::Alone
+                    && reads_rust_var(std::slice::from_ref(x), &seen) =>
+            {
+                true
+            }
+            [l, m, TokenTree::Ident(x), ..]
+                if is_ident(l, "let") && is_ident(m, "mut") =>
+            {
+                seen.retain(|(n, _)| *n != x.to_string());
+                false
+            }
+            st => assigns_rust_var(st, &seen),
+        })
     })
 }
 
-/// Where the first `.send(..)` in `ts` is, at any depth.
+/// Where the first `.send(..)` in `ts` is, at any depth; a field named
+/// `send` is none.
 fn first_send(ts: &[TokenTree]) -> Option<Span> {
     ts.iter().enumerate().find_map(|(i, t)| match t {
         TokenTree::Ident(id)
             if id.to_string() == "send"
                 && i > 0
                 && matches!(&ts[i - 1], TokenTree::Punct(p)
-                    if p.as_char() == '.') =>
+                    if p.as_char() == '.')
+                && matches!(ts.get(i + 1), Some(TokenTree::Group(g))
+                    if g.delimiter() == Delimiter::Parenthesis) =>
         {
             Some(id.span())
         }

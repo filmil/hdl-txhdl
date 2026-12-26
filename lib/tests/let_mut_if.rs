@@ -252,18 +252,24 @@ fn rust(d: u8, e: u8, c: u8, s: u8) -> [u128; 15] {
     all
 }
 
-#[test]
-fn each_register_is_as_the_rust_run_has_it() {
+/// The netlist's registers after an edge from nought, for every value of
+/// the inputs, against `rust`'s.
+fn held<const N: usize>(
+    l: Lowered,
+    regs: [&str; N],
+    bits: &[&str],
+    rust: fn(u8, u8, u8, u8) -> [u128; N],
+) {
     let mut net = Net {
-        l: Paths::lowered("paths"),
+        l,
         now: HashMap::new(),
     };
     for i in 0..1u32 << 11 {
         let at = |lo: u32, w: u32| ((i >> lo) & ((1 << w) - 1)) as u8;
         let (d, e, c, s) = (at(0, 4), at(4, 4), at(8, 1), at(9, 2));
-        for r in REGS {
-            net.now
-                .insert(r.into(), (0, if r == "flag" { 1 } else { 4 }));
+        for r in regs {
+            let w = if bits.contains(&r) { 1 } else { 4 };
+            net.now.insert(r.into(), (0, w));
         }
         for (n, v, w) in [("d", d, 4), ("e", e, 4), ("c", c, 1), ("s", s, 2)] {
             net.now.insert(n.into(), (u128::from(v), w));
@@ -273,7 +279,7 @@ fn each_register_is_as_the_rust_run_has_it() {
             net.run(&p.body, &mut next);
         }
         let want = rust(d, e, c, s);
-        for (r, want) in REGS.iter().zip(want) {
+        for (r, want) in regs.iter().zip(want) {
             // One that no arm drives keeps its nought.
             let got = next.get(*r).copied().unwrap_or(0);
             assert_eq!(
@@ -283,5 +289,144 @@ fn each_register_is_as_the_rust_run_has_it() {
                 net.l.verilog()
             );
         }
+    }
+}
+
+#[test]
+fn each_register_is_as_the_rust_run_has_it() {
+    held(Paths::lowered("paths"), REGS, &["flag"], rust);
+}
+
+/// Where a condition reads what an arm under it assigns, and drives; an
+/// `if` inside an `else` and inside an `else if`; a condition that reads
+/// what only an inner `if` assigns; an assignment before the variable is
+/// shadowed; and a register with the name `send`, which sends nothing.
+#[derive(Trace, Default)]
+pub struct Deeper {
+    pub first: Reg<U<4>>,
+    pub second: Reg<U<4>>,
+    pub third: Reg<U<4>>,
+    pub in_else: Reg<U<4>>,
+    pub in_elif: Reg<U<4>>,
+    pub by_inner: Reg<U<4>>,
+    pub beside: Reg<U<4>>,
+    pub shade: Reg<U<4>>,
+    pub past: Reg<U<4>>,
+    pub send: Reg<U<4>>,
+}
+
+#[allow(clippy::assign_op_pattern)]
+#[lower]
+impl Unit for Deeper {
+    async fn run(
+        &mut self,
+        (d, e, c, s): (In<U<4>>, In<U<4>>, In<Bit>, In<U<2>>),
+        q: Out<U<4>>,
+    ) {
+        loop {
+            DefaultClock::rising().await;
+            let x = d.get();
+            let y = e.get();
+            let z = c.get();
+            let n = s.get();
+            let mut m = x;
+            if m == U::<4>::from(0u8) {
+                m = U::<4>::from(1u8);
+                self.first.set(m);
+            } else if m == U::<4>::from(1u8) {
+                m = m + y;
+                self.second.set(m);
+            } else {
+                self.third.set(m);
+            }
+            let mut h = y;
+            if z == Bit::One {
+                h = h + 1;
+            } else {
+                if n.bit(0) == Bit::One {
+                    h = x;
+                } else {
+                    h = h + 2;
+                }
+                h = h + 1;
+            }
+            self.in_else.set(h);
+            let mut g = y;
+            if n == U::<2>::from(0u8) {
+                g = x;
+            } else if z == Bit::One {
+                if n.bit(1) == Bit::One {
+                    g = g + 3;
+                }
+                g = g + 1;
+            } else {
+                g = U::<4>::from(7u8);
+            }
+            self.in_elif.set(g);
+            let mut k = x;
+            let mut o = y;
+            if k == U::<4>::from(0u8) {
+                if z == Bit::One {
+                    k = U::<4>::from(1u8);
+                }
+                o = k + 1;
+            } else if k == U::<4>::from(1u8) {
+                o = k + 7;
+            }
+            self.by_inner.set(k);
+            self.beside.set(o);
+            let mut v = x;
+            if z == Bit::One {
+                v = v + 1;
+                let mut v = y;
+                v = v + 1;
+                self.shade.set(v);
+            }
+            self.past.set(v);
+            let mut a = y;
+            if self.send.get() == U::<4>::from(0u8) {
+                a = x;
+                self.send.set(a);
+            }
+            q.set(a);
+        }
+    }
+}
+
+#[test]
+fn a_condition_and_a_nesting_are_as_the_rust_run_has_them() {
+    let regs = [
+        "first", "second", "third", "in_else", "in_elif", "by_inner", "beside",
+        "shade", "past", "send",
+    ];
+    held(Deeper::lowered("deeper"), regs, &[], |d, e, c, s| {
+        let (d_out, d_in) = signal::<U<4>, DefaultClock>();
+        let (e_out, e_in) = signal::<U<4>, DefaultClock>();
+        let (c_out, c_in) = signal::<Bit, DefaultClock>();
+        let (s_out, s_in) = signal::<U<2>, DefaultClock>();
+        let (q_out, _q) = signal::<U<4>, DefaultClock>();
+        let mut u = Deeper::default();
+        let regs = [
+            u.first, u.second, u.third, u.in_else, u.in_elif, u.by_inner,
+            u.beside, u.shade, u.past, u.send,
+        ];
+        let mut sim = Running::new(u.run((d_in, e_in, c_in, s_in), q_out));
+        d_out.set(U::from(d));
+        e_out.set(U::from(e));
+        c_out.set(Bit::from(c == 1));
+        s_out.set(U::from(s));
+        sim.cycle();
+        stop();
+        regs.map(|r| r.get().raw())
+    });
+}
+
+/// Each condition of a chain is a value from before its first arm: the
+/// second one here reads the input, and not what the first arm assigns.
+#[test]
+fn the_conditions_are_taken_before_the_first_arm() {
+    let v = Deeper::lowered("deeper").verilog();
+    for want in ["= (d == 4'b0000);", "= (d == 4'b0001);"] {
+        assert!(v.contains(want), "no `{want}` in\n{v}");
     }
 }
