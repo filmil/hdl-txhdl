@@ -415,8 +415,8 @@ mod tests {
     ) -> Mem {
         let l0 = axi::<32, 32, 4, 2, 8>();
         let l1 = axi::<32, 32, 4, 2, 8>();
-        let la = axi::<32, 32, 4, 5, 8>();
-        let lp = axi::<32, 32, 4, 5, 8>();
+        let la = axi::<32, 32, 4, 5, 32>();
+        let lp = axi::<32, 32, 4, 5, 32>();
         let mut h0 = <AxiHost![
             ADDR = 32, DATA = 32, STRB = 4, ID = 2, IDS = 8
         ]>::default();
