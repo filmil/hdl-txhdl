@@ -190,8 +190,8 @@ struct Made {
 macro_rules! forms {
     ($($(#[$m:meta])? $name:ident),*; $cmp:expr, $shift:expr, $deref:expr,
      $sum:expr, $f:expr, $neg:expr, $big:expr, $root:expr, $far:expr,
-     $alt:expr, $or:expr, $made:expr, $step:expr, $ty:ty, $wide:ty, $fun:ty, $any:ty,
-     $ptr:ty, $by:ty) => {
+     $alt:expr, $or:expr, $made:expr, $step:expr, $ty:ty, $wide:ty, $fun:ty,
+     $any:ty, $ptr:ty, $by:ty) => {
         $(
             // A closure is called where it is written, which is the form.
             #[allow(clippy::all)]
@@ -250,7 +250,7 @@ macro_rules! forms {
                 let b: Box<$any> = Box::new(1u8);
                 let by: $by = &9;
                 out.push(i64::from(*by));
-                out.push(i64::from((by as $ptr).is_null()));
+                out.push((by as $ptr).align_offset(1) as i64);
                 out.push((t.len() + u.len()) as i64);
                 out.push(i64::from(f.map_or(0, |f| f(6))));
                 out.push(std::mem::size_of_val(&*b) as i64);
@@ -298,11 +298,43 @@ macro_rules! seen {
 seen!(unseen);
 seen!(pub seen_by_all);
 
+/// A literal with a sign, by itself and given on as an expression.
+macro_rules! signed {
+    ($($(#[$m:meta])? $name:ident),*; $l:literal) => {
+        $(
+            $(#[$m])?
+            fn $name() -> [i64; 3] {
+                [$l.abs(), 10 - $l, -$l]
+            }
+        )*
+    };
+}
+macro_rules! signs {
+    ($($(#[$m:meta])? $name:ident),*; $e:expr) => {
+        $(
+            $(#[$m])?
+            fn $name() -> [i64; 3] {
+                [$e.abs(), 10 - $e, -$e]
+            }
+        )*
+    };
+}
+macro_rules! given_on {
+    ($rust:ident, $lowered:ident, $l:literal) => {
+        signs!($rust, #[lower] $lowered; $l);
+    };
+}
+signed!(sign_as_rust, #[lower] sign_as_lowered; -3i64);
+given_on!(given_as_rust, given_as_lowered, -3i64);
+
 #[test]
 fn a_function_is_given_back_with_its_operands() {
     assert_eq!(as_lowered(), as_rust());
     assert_eq!((nested(), NESTED), (4, 4));
     assert_eq!((unseen(), seen_by_all()), (7, 7));
+    assert_eq!(sign_as_lowered(), sign_as_rust());
+    assert_eq!(given_as_lowered(), given_as_rust());
+    assert_eq!(sign_as_rust(), [3, 13, 3]);
 }
 
 const TURNS: u8 = 3;

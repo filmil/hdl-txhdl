@@ -121,7 +121,8 @@ fn is_operand(ts: &[TokenTree]) -> bool {
     let first = ts.first();
     let mut k = match first {
         Some(TokenTree::Ident(_)) if !is_word(first, &REACHES) => 1,
-        Some(TokenTree::Literal(_)) => 1,
+        // A number with its sign in one token is a sign and an operand.
+        Some(TokenTree::Literal(l)) if !l.to_string().starts_with('-') => 1,
         Some(TokenTree::Group(g)) if g.delimiter() != Delimiter::Brace => 1,
         Some(_) if pair(ts, 0, ':', ':') => 0,
         _ => return false,
