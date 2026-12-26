@@ -1846,6 +1846,55 @@ lean_check(
     },
 )
 
+# The units admitted by a sum inside a sum and by `~` in one (issue
+# 2112): ex_tie's Acc, alone, and the Stepped that holds it, and
+# ex_arith's Arith. The planted copies: Acc without the step; Stepped with
+# four tied to the step and not three, and with the child's sum without
+# the step, so that the parent's replay is seen to reach into the child;
+# Arith's sum without the `~` of `b`, and without the one added to it. No run keeps a carry of an inner sum: every value
+# is eight bits wide, and the gate refuses a sum that could keep one.
+_SUM_REPLAYS = {
+    "tie_acc": ("--acc", {
+        "step": "s/ + «step»)/ + 0#8)/",
+    }),
+    "tie_stepped": ("--stepped", {
+        "tie": "s/«step» := 0b00000011#8/«step» := 0b00000100#8/",
+        "child": "s/ + «step»)/ + 0#8)/",
+    }),
+    "arith": ("--arith", {
+        "not": "s/((~~~«b») + 1#8)/(«b» + 1#8)/",
+        "one": "s/((~~~«b») + 1#8)/(~~~«b»)/",
+    }),
+    "narrow": ("--narrow", {
+        "not": "s/«neg» := ((~~~«a») + 1#1)/«neg» := («a» + 1#1)/",
+        "branch": "s/else ((~~~«a») + 1#1)/else («a» + 1#1)/",
+        "sum": "s/((«a» + «a») + «b»)/(«a» + «a»)/",
+    }),
+}
+
+[genrule(
+    name = "ex_%s_replay" % ex,
+    outs = ["ex_%s_replay.lean" % ex],
+    cmd = "$(execpath :ex_sum_lean) %s > $@" % flag,
+    tools = [":ex_sum_lean"],
+) for ex, (flag, _) in _SUM_REPLAYS.items()]
+
+[genrule(
+    name = "ex_%s_replay_wrong_%s" % (ex, which),
+    srcs = [":ex_%s_replay" % ex],
+    outs = ["ex_%s_replay_wrong_%s.lean" % (ex, which)],
+    cmd = "sed \"%s\" $< > $@ && ! cmp -s $< $@" % patch,
+) for ex, (_, wrong) in _SUM_REPLAYS.items() for which, patch in wrong.items()]
+
+[lean_check(
+    name = "ex_%s_replay_test" % ex,
+    srcs = [":ex_%s_replay" % ex],
+    rejects = {
+        ":ex_%s_replay_wrong_%s" % (ex, which): "proved that the proposition && runStates init replayInputs = replayExpected"
+        for which in wrong
+    },
+) for ex, (_, wrong) in _SUM_REPLAYS.items()]
+
 # The units newly admitted by `cond_bitwise` (issue 2112):
 # ex_rename's Queue and ex_rstmemown's Wipe.
 _COND_BITWISE_REPLAYS = [
@@ -2550,6 +2599,21 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# ex_tie's Acc and Stepped and ex_arith's unit replayed in Lean (issue
+# 2112).
+rust_binary(
+    name = "ex_sum_lean",
+    srcs = [
+        "ex_arith.rs",
+        "ex_sum_lean.rs",
+        "ex_tie.rs",
+    ],
+    crate_root = "ex_sum_lean.rs",
+    edition = "2021",
+    deps = ["//lib:txhdl"],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # ex_rename and ex_rstmemown replayed in Lean (issue 2112, cond_bitwise).
 rust_binary(
     name = "ex_cond_bitwise_lean",
@@ -2701,6 +2765,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_if_lean.rs",
         "ex_cond_operator_lean.rs",
         "ex_frame_lean.rs",
+        "ex_sum_lean.rs",
         "ex_cheat_lean.rs",
         "ex_lanes_lean.rs",
         "ex_loop_lean.rs",
