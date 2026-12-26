@@ -33,12 +33,12 @@ fn main() {
         per_in,
         per_out,
         ..
-    } = axi::<30, 32, 4, 5, 4>();
+    } = axi::<30, 32, 4, 5, 32>();
     let (aw, ar, w, _, _) = per_in;
     let (_, _, b, r) = per_out;
     let (ram, inp, outp) = pins::<30, 32, 4, 5>(aw, ar, w, b, r, 16);
     let mut tracker =
-        <AxiHost![ADDR = 30, DATA = 32, STRB = 4, ID = 5, IDS = 4]>::default();
+        <AxiHost![ADDR = 30, DATA = 32, STRB = 4, ID = 5, IDS = 32]>::default();
     let mut pinned = Pins::default();
 
     if let Some(mut wave) = Wave::from_env() {

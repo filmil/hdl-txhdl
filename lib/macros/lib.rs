@@ -1936,6 +1936,19 @@ fn station_text(name: &str, n: usize) -> String {
     // The type parameters, one per line, so a header stays under
     // eighty columns at any arity.
     let tparams = each(&|i| format!("    T{i}: Transaction + Value,"), "\n");
+    let tparams_default = each(
+        &|i| format!("    T{i}: Transaction + Value + Default,"),
+        "\n",
+    );
+    let defaults = each(
+        &|i| {
+            format!(
+                "            mem{i}: Default::default(),\n\
+                 \x20           occ{i}: Default::default(),"
+            )
+        },
+        "\n",
+    );
     let targs = each(&|i| format!("T{i}"), ", ");
     let line_fields = each(
         &|i| {
@@ -2058,7 +2071,8 @@ fn station_text(name: &str, n: usize) -> String {
          \n\
          /// A reservation station of {n} inputs, each an `Rx<Tagged<TB, T>>`\n\
          /// of its own value type, and one output, a `Tx<{lname}>`. A line\n\
-         /// per tag value, `L = 1 << TB` of them, stated; an input lands in\n\
+         /// per tag value, `L = 1 << TB` of them, stated and checked where\n\
+         /// the station is made (issue 2165); an input lands in\n\
          /// its cell of the line its tag names, and a line whose every cell\n\
          /// holds is sent as its tag and its values, at most one line per\n\
          /// cycle, the completing input of lowest index choosing when two\n\
@@ -2067,14 +2081,37 @@ fn station_text(name: &str, n: usize) -> String {
          /// its take: its cell is free, and taking it either completes\n\
          /// nothing or completes the line sent this cycle, so an input never\n\
          /// waits on another's cell, only on its own or on the output's\n\
-         /// room. The tag has two bits at least. Written in the lowered\n\
-         /// subset, so it is a netlist too.\n\
+         /// room. The tag is stated to have two bits at least, and only\n\
+         /// `L == 1 << TB` is checked. Written in the lowered subset, so it\n\
+         /// is a netlist too.\n\
          // begin{{state}}\n\
-         #[derive(Trace, Default)]\n\
+         #[derive(Trace)]\n\
          pub struct {name}<\n    const TB: usize,\n    const L: usize,\n{tparams}\n> {{\n\
          {state}\n\
          }}\n\
          // end{{state}}\n\
+         \n\
+         /// What `#[derive(Default)]` wrote, with the rule `L == 1 << TB`\n\
+         /// checked where the type is made (issue 2165).\n\
+         impl<\n\
+         \x20   const TB: usize,\n\
+         \x20   const L: usize,\n\
+         {tparams_default}\n\
+         > Default\n\
+         \x20   for {name}<TB, L, {targs}>\n\
+         {{\n\
+         \x20   fn default() -> Self {{\n\
+         \x20       const {{\n\
+         \x20           assert!(\n\
+         \x20               TB < usize::BITS as usize && L == 1 << TB,\n\
+         \x20               \"{name}: L must be 1 << TB\"\n\
+         \x20           )\n\
+         \x20       }};\n\
+         \x20       {name} {{\n\
+         {defaults}\n\
+         \x20       }}\n\
+         \x20   }}\n\
+         }}\n\
          \n\
          // begin{{ports}}\n\
          #[lower]\n\
@@ -9030,6 +9067,9 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
          // And nothing may take a clock's name, which is a port of the\n\
          // module the netlist adds by itself (issue 367).\n\
          .checked()\n\
+         // Of two sets of an output in a turn, the last (issue 2180), once\n\
+         // each has been checked.\n\
+         .last_set()\n\
          }}\n\
          /// The Verilog of this unit.\n\
          pub fn verilog(name: &str) -> String {{\n\

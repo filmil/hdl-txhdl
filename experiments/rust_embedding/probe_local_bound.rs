@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// Probe for #2158. A `for` that waits, over a bound that reads a local.
-// Expected to fail with E0425: the width of the loop's counter is the
-// bound's own text, evaluated inside `lowered`, where there is no local.
-// The bound that reads the register, `self.n.get().raw()`, lowers.
+// Probe for #2158. A `for` that waits, whose upper bound reads a local.
+// Expected to fail with the macro's own message: the width of the loop's
+// counter is evaluated inside `lowered`, where there is no local. The
+// bound that reads the register, `self.n.get().raw() as usize`, lowers.
 use txhdl::comp::{Clock, DefaultClock, In, Out, Reg, Unit};
 use txhdl::types::U;
 use txhdl::{lower, Trace};

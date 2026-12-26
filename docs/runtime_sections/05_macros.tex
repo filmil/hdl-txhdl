@@ -25,7 +25,9 @@ channel's takes that channel's clock; and a loop of several waits is
 a state machine with a state per wait. Each process reads registers
 and ports into names, predicates drives with \code{with!},
 \code{case!} and \code{if}, chooses values with \code{select!}, and
-drives registers, words of memories and output ports. The macro
+drives registers, words of memories and output ports. A register or an
+output set more than once in a turn has the last value, as in the run
+(issue~2180). The macro
 writes \code{Unit::lowered(name)}, \code{verilog} and \code{vhdl}
 beside the impl. Ports come from \code{run}'s signature, a side of several
 written as a tuple or as a struct whose fields are the ports;

@@ -667,7 +667,7 @@ impl Unit for Bounds {
             DefaultClock::rising().await;
             self.n.set(len.get());
             DefaultClock::rising().await;
-            for _ in 0..(self.n.get().raw() as u32) as usize {
+            for _ in 0..self.n.get().raw() as u32 {
                 DefaultClock::rising().await;
                 self.cast.set(self.cast.get() + 1);
             }
@@ -758,3 +758,83 @@ refused!(
     "`(9'h100 >> a)` in `probe`: Rust shifts the number",
     |x, y, d| 256u128 >> x.raw()
 );
+
+/// A constant with the name of a local below, reached by its path.
+mod limits {
+    pub const TURNS: usize = 2;
+}
+
+/// More bounds of a loop that waits: two casts, a const parameter with a
+/// cast, one that is itself counted to, and a constant by its path beside a
+/// local of its name (issue 2158).
+#[derive(Trace, Default)]
+pub struct MoreBounds<const K: usize> {
+    pub n: Reg<U<4>>,
+    pub casts: Reg<U<8>>,
+    pub param: Reg<U<8>>,
+    pub closed: Reg<U<8>>,
+    pub path: Reg<U<8>>,
+}
+
+#[allow(non_snake_case)]
+#[lower]
+impl<const K: usize> Unit for MoreBounds<K> {
+    async fn run(&mut self, len: In<U<4>>, q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            self.n.set(len.get());
+            DefaultClock::rising().await;
+            for _ in 0..(self.n.get().raw() as u32) as usize {
+                DefaultClock::rising().await;
+                self.casts.set(self.casts.get() + 1);
+            }
+            for _ in 0..K as u32 {
+                DefaultClock::rising().await;
+                self.param.set(self.param.get() + 1);
+            }
+            for _ in 0..=self.n.get().raw() as u32 {
+                DefaultClock::rising().await;
+                self.closed.set(self.closed.get() + 1);
+            }
+            let TURNS = self.casts.get();
+            q.set(TURNS);
+            for _ in 0..limits::TURNS {
+                DefaultClock::rising().await;
+                self.path.set(self.path.get() + 1);
+            }
+            DefaultClock::rising().await;
+        }
+    }
+}
+
+#[test]
+fn a_bound_is_read_as_it_is_written() {
+    for n in [0u8, 5, 10, 15] {
+        let (len_out, len) = signal::<U<4>, DefaultClock>();
+        let (q_out, _q) = signal::<U<8>, DefaultClock>();
+        let mut unit = MoreBounds::<3>::default();
+        let counts = [unit.casts, unit.param, unit.closed, unit.path];
+        let mut sim = Running::new(unit.run(len, q_out));
+        len_out.set(U::from(n));
+        // Two edges to the first loop, and then an edge a turn.
+        let n = u128::from(n);
+        let want = [n, 3, n + 1, 2];
+        for _ in 0..2 + want.iter().sum::<u128>() {
+            sim.cycle();
+        }
+        stop();
+        assert_eq!(counts.map(|r| r.get().raw()), want, "n = {n}");
+    }
+    let v = MoreBounds::<3>::lowered("more").verilog();
+    // Of each loop, whether it goes round: the last turn is one less than
+    // the bound, or the bound itself where it is counted to.
+    for want in [
+        "sl0 = (n - 4'h1);",
+        "(for0 != sl0)",
+        "(for1 != 2'h2)",
+        "(for2 != n)",
+        "(for3 != 1'h1)",
+    ] {
+        assert!(v.contains(want), "no `{want}` in\n{v}");
+    }
+}

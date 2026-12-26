@@ -2170,6 +2170,16 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# A bit chosen by a place that can pass the end of its value (issue 2172):
+#   bazel run //lib/examples:ex_index_past
+rust_binary(
+    name = "ex_index_past",
+    srcs = ["ex_index_past.rs"],
+    edition = "2021",
+    deps = ["//lib:txhdl"],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # An address map as a trait constant:  bazel run //lib/examples:ex_map
 rust_binary(
     name = "ex_map",
@@ -2878,6 +2888,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_foreign.rs",
         "ex_const_mux.rs",
         "ex_raw.rs",
+        "ex_index_past.rs",
 ]
 
 filegroup(
