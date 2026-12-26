@@ -138,6 +138,24 @@ rust_library(
     tags = ["manual"],
 )
 
+# Expected to fail (#2165): a station, an `AxiHost` or a `PerBridge` whose
+# places do not cover its tags or identifiers, refused when it is made. Apart
+# from the list above because they need the parts crate.
+[
+    rust_library(
+        name = name,
+        srcs = [name + ".rs"],
+        edition = "2021",
+        deps = DEPS + ["//lib/parts:txhdl_parts"],
+        tags = ["manual"],
+    )
+    for name in [
+        "probe_fit_station",     # L is not 1 << TB
+        "probe_fit_axi_host",    # IDS is less than 1 << ID
+        "probe_fit_per_bridge",  # IDS is less than 1 << ID
+    ]
+]
+
 # Expected to compile, on nightly only:
 #   --@rules_rust//rust/toolchain/channel=nightly
 rust_library(
