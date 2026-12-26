@@ -8,7 +8,7 @@ use txhdl::comp::{
     signal, until, Clock, DefaultClock, In, Out, Reg, Regs, Running, Unit,
 };
 use txhdl::types::{Bit, U};
-use txhdl::{case, lower, when, with, Trace};
+use txhdl::{case, lower, select, when, with, Trace};
 
 /// Two conditions of the build that differ.
 const ON: bool = true;
@@ -391,5 +391,106 @@ fn an_argument_that_stands_alone_lowers() {
     let v = Alone::lowered("alone").verilog();
     for want in ["(for0 != 2'h2)", "(!(1'b0 || 1'b1))"] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
+    }
+}
+
+/// What a testbench keeps: a register for each place of `with!`, `when!`,
+/// `case!` and `select!` that an argument may stand in (issue 2191).
+#[derive(Default)]
+pub struct Bench {
+    pub r: Regs<U<8>, 20>,
+}
+
+/// The process that drives them, and what plain Rust makes of the same
+/// arguments in the same expressions. The process is written here whole,
+/// since the three macros find a local by its name where they stand.
+macro_rules! slots {
+    ($at:expr, $sum:expr, $or:expr, $ro:expr, $p:pat) => {
+        async fn bench(t: &Bench) {
+            loop {
+                DefaultClock::rising().await;
+                with!(t <= {
+                    // The value alone, and with more on each side of it.
+                    r[0]: $sum,
+                    r[1]: $sum * 2,
+                    r[2]: 2 * $sum,
+                    // The condition, and the value after one.
+                    $or && OFF ? r[3]: 1u8,
+                    !$ro ? r[4]: 1u8,
+                    $or ? r[5]: $sum,
+                    ON ? r[6]: $sum * 2,
+                    $or && OFF ? { r[7]: 1u8 } else { r[7]: $sum * 2 },
+                });
+                with!($at <= { r[8]: $sum });
+                when!($or && OFF => t { r[9]: 1u8 }
+                    else { r[9]: $sum * 2 });
+                when!(!$ro => t { r[10]: 1u8 } else { r[10]: 2u8 });
+                when!($or => $at { r[11]: $sum });
+                case!($sum => {
+                    $p => { t.r[12] <= $sum },
+                    _ => { t.r[12] <= 0u8 },
+                });
+                case!($sum * 2 => {
+                    6 => { t.r[13] <= $sum * 2 },
+                    _ => { t.r[13] <= 0u8 },
+                });
+                t.r[14].set(select!($sum => { $p => $sum, _ => 0u8 }));
+                t.r[15].set(select!($sum * 2 => {
+                    6 => $sum * 2,
+                    _ => 0u8,
+                }));
+                asked(t, None);
+                asked(t, Some(5));
+            }
+        }
+        const WANT: [u8; 16] = [
+            $sum,
+            $sum * 2,
+            2 * $sum,
+            ($or && OFF) as u8,
+            (!$ro) as u8,
+            if $or { $sum } else { 0 },
+            $sum * 2,
+            if $or && OFF { 1 } else { $sum * 2 },
+            $sum,
+            if $or && OFF { 1 } else { $sum * 2 },
+            if !$ro { 1 } else { 2 },
+            if $or { $sum } else { 0 },
+            if matches!($sum, $p) { $sum } else { 0 },
+            if $sum * 2 == 6 { $sum * 2 } else { 0 },
+            if matches!($sum, $p) { $sum } else { 0 },
+            if $sum * 2 == 6 { $sum * 2 } else { 0 },
+        ];
+    };
+}
+slots!(*t, 1u8 + 2, ON || OFF, OFF || ON, 0 | 3);
+
+/// An argument with a `?` of its own, which is not the one of an entry.
+macro_rules! asks {
+    ($of:expr) => {
+        fn asked(t: &Bench, of: Option<u8>) -> Option<()> {
+            with!(t <= {
+                r[16]: $of,
+                $of > 1 ? r[17]: $of,
+            });
+            when!($of > 9 => t { r[18]: 1u8 } else { r[18]: $of });
+            case!($of => {
+                5 => { t.r[19] <= $of },
+                _ => { t.r[19] <= 0u8 },
+            });
+            Some(())
+        }
+    };
+}
+asks!(of?);
+
+#[test]
+fn an_argument_is_one_operand_in_a_testbench() {
+    let t = &Bench::default();
+    let mut sim = Running::new(bench(t));
+    sim.cycle();
+    stop();
+    for (k, want) in WANT.into_iter().chain([5; 4]).enumerate() {
+        assert_eq!(t.r[k].get().raw(), u128::from(want), "place {k}");
     }
 }

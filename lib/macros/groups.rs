@@ -1,12 +1,20 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What a `macro_rules!` puts into an item that `#[lower]` reads.
+//! What a `macro_rules!` puts into what a macro of this crate reads.
 //!
 //! An argument of a macro, `$e:expr`, comes as a group with no delimiters
 //! to see, and is one operand: `$e * 2` for `1 + 2` is six. The compiler
 //! does not keep such a group in what an attribute gives back, and the
 //! lowering writes it as text, so both read `1 + 2 * 2` (issue 2189).
-//! [`grouped`] writes the item without them, once, before anything reads
-//! it.
+//! `when!`, `with!` and `case!` write their parts as text too, in a
+//! testbench as well (issue 2191). [`grouped`] writes the input without
+//! such groups, once, before anything reads it.
+//!
+//! The separators of those three are not Rust's: `r <= e`, `c => t { .. }`,
+//! and `c ? r: e` in an entry. An argument beside `<=` or before the `?` has
+//! brackets, as beside an operator; one after the `:` or before the `=>`
+//! stands alone, since all up to the next separator is one expression there;
+//! and one with a `?` of its own has brackets anywhere, so that it is not
+//! read as the entry's.
 //!
 //! An argument is put in brackets, unless it is one of three things that
 //! need none: one operand as it stands ([`is_operand`]), a type among the
@@ -16,7 +24,7 @@
 use super::is_ident;
 use proc_macro::{Delimiter, Group, Spacing, TokenStream, TokenTree};
 
-/// The item with no group left that has no delimiters. A group with none
+/// The tokens with no group left that has no delimiters. A group with none
 /// inside is given back as it came.
 pub(crate) fn grouped(item: TokenStream) -> TokenStream {
     if !has_argument(&item) {
@@ -39,13 +47,13 @@ pub(crate) fn grouped(item: TokenStream) -> TokenStream {
         }
         let held: Vec<TokenTree> = grouped(g.stream()).into_iter().collect();
         let (before, after) = (&ts[..k], &ts[k + 1..]);
-        // Nothing at all is a visibility that was left out.
-        if held.is_empty()
-            || is_operand(&held)
+        let bare = is_operand(&held)
             || (in_angles(before, after) && is_type(&held))
             || stands_alone(before, &held, after)
-            || is_block(before, &held, after)
-        {
+            || is_block(before, &held, after);
+        let asks = (0..held.len()).any(|k| is(&held, k, '?'));
+        // Nothing at all is a visibility that was left out.
+        if held.is_empty() || (bare && !asks) {
             out.extend(held);
         } else {
             out.push(group(
