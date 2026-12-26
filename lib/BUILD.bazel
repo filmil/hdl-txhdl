@@ -423,6 +423,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# A `match` that yields a value: where an arm ends, a comma of a turbofish
+# in it or a comparison's angle (issue 2166).
+rust_test(
+    name = "match_arm_test",
+    srcs = ["tests/match_arm.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # A choice on a configuration constant: folded when its selector is a
 # bare literal, legal VHDL when it is not (issue 2069).
 rust_test(
