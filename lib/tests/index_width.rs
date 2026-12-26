@@ -21,6 +21,7 @@ pub struct Pick {
     pub past: Reg<Bit>,
     pub exact: Reg<Bit>,
     pub beyond: Reg<Bit>,
+    pub edge: Reg<Bit>,
 }
 
 #[lower]
@@ -37,6 +38,7 @@ impl Unit for Pick {
                 past: v.bit(i.get().raw() as usize),
                 exact: y.get().bit(j.get().raw() as usize),
                 beyond: v.bit(12),
+                edge: v.bit(10),
             });
             q.set(self.past.get());
         }
@@ -45,7 +47,7 @@ impl Unit for Pick {
 
 /// The three registers after an edge with `x` and `i`, `y` and `j` at
 /// the inputs.
-fn after(x: u16, i: u8, y: u8, j: u8) -> [bool; 3] {
+fn after(x: u16, i: u8, y: u8, j: u8) -> [bool; 4] {
     let (x_out, x_in) = signal::<U<10>, DefaultClock>();
     let (i_out, i_in) = signal::<U<4>, DefaultClock>();
     let (y_out, y_in) = signal::<U<8>, DefaultClock>();
@@ -53,6 +55,7 @@ fn after(x: u16, i: u8, y: u8, j: u8) -> [bool; 3] {
     let (q_out, _q) = signal::<Bit, DefaultClock>();
     let mut unit = Pick::default();
     let (past, exact, beyond) = (unit.past, unit.exact, unit.beyond);
+    let edge = unit.edge;
     let mut sim = Running::new(unit.run((x_in, i_in, y_in, j_in), q_out));
     x_out.set(U::from(x));
     i_out.set(U::from(i));
@@ -64,18 +67,19 @@ fn after(x: u16, i: u8, y: u8, j: u8) -> [bool; 3] {
         past.get().to_bool(),
         exact.get().to_bool(),
         beyond.get().to_bool(),
+        edge.get().to_bool(),
     ]
 }
 
 #[test]
 fn the_rust_run_gives_nought_past_the_end() {
     // Every bit of `x` set: the last place is 9, then nought.
-    assert_eq!(after(0x3ff, 9, 0xff, 7), [true, true, false]);
-    assert_eq!(after(0x3ff, 10, 0xff, 7), [false, true, false]);
-    assert_eq!(after(0x3ff, 15, 0xff, 7), [false, true, false]);
+    assert_eq!(after(0x3ff, 9, 0xff, 7), [true, true, false, false]);
+    assert_eq!(after(0x3ff, 10, 0xff, 7), [false, true, false, false]);
+    assert_eq!(after(0x3ff, 15, 0xff, 7), [false, true, false, false]);
     // A place inside the value is that bit.
-    assert_eq!(after(0x200, 9, 0x80, 7), [true, true, false]);
-    assert_eq!(after(0x200, 8, 0x01, 0), [false, true, false]);
+    assert_eq!(after(0x200, 9, 0x80, 7), [true, true, false, false]);
+    assert_eq!(after(0x200, 8, 0x01, 0), [false, true, false, false]);
 }
 
 #[test]
@@ -89,6 +93,7 @@ fn the_verilog_chooses_from_a_value_extended_by_noughts() {
         "exact <= y[j];",
         // A place past the end is the nought.
         "beyond <= 1'b0;",
+        "edge <= 1'b0;",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
@@ -104,12 +109,14 @@ fn the_vhdl_chooses_from_a_value_extended_by_noughts() {
         "sl0 <= resize(x, 16);",
         "sl0(to_integer(i))",
         "y(to_integer(j))",
+        "beyond <= '0';",
+        "edge <= '0';",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
     assert!(!v.contains("sl1"), "a wire too many in\n{v}");
     assert!(
-        !v.contains("x(to_integer(i))"),
+        !v.contains("x(to_integer(i))") && !v.contains("x(12)"),
         "an index past the end in\n{v}"
     );
 }
@@ -256,7 +263,206 @@ fn an_index_too_wide_is_refused_by_name() {
         .expect("refused");
     assert!(
         why.contains("an index of 13 bits")
+            && why.contains("`wide`")
             && why.contains("Narrow the index to at most 12 bits"),
         "{why}"
     );
+}
+
+/// A value of one bit at a number, at one place that is computed, and a
+/// value of two bits at one bit of index: the bit at nought is the value,
+/// past it nought, and neither language indexes the value of one bit.
+#[derive(Trace, Default)]
+pub struct Ones {
+    pub zero: Reg<Bit>,
+    pub past: Reg<Bit>,
+    pub by_one: Reg<Bit>,
+    pub exact: Reg<Bit>,
+}
+
+#[lower]
+impl Unit for Ones {
+    async fn run(
+        &mut self,
+        (b, m, y, n): (In<U<1>>, In<U<1>>, In<U<2>>, In<U<1>>),
+        q: Out<Bit>,
+    ) {
+        loop {
+            DefaultClock::rising().await;
+            with!(self <= {
+                zero: b.get().bit(0),
+                past: b.get().bit(1),
+                by_one: b.get().bit(m.get().raw() as usize),
+                exact: y.get().bit(n.get().raw() as usize),
+            });
+            q.set(self.zero.get());
+        }
+    }
+}
+
+#[test]
+fn a_value_of_one_bit_is_itself_at_nought_and_nought_past_it() {
+    let net = Ones::lowered("ones");
+    let v = net.verilog();
+    for want in [
+        "zero <= b;",
+        "past <= 1'b0;",
+        // The one bit extended to the index's two places.
+        "[1:0] sl0 = {{1{1'b0}}, b};",
+        "by_one <= sl0[m];",
+        // Two bits by one: exact, no wire.
+        "exact <= y[n];",
+    ] {
+        assert!(v.contains(want), "no `{want}` in\n{v}");
+    }
+    assert!(!v.contains("sl1"), "a wire too many in\n{v}");
+    let h = net.vhdl();
+    for want in ["zero <= b;", "past <= '0';", "sl0 <= "] {
+        assert!(h.contains(want), "no `{want}` in\n{h}");
+    }
+    assert!(!h.contains("b(0)"), "an index of a scalar in\n{h}");
+}
+
+/// A value of one bit that a `let` names, a part of one bit.
+#[derive(Trace, Default)]
+pub struct Named {
+    pub chosen: Reg<Bit>,
+}
+
+#[lower]
+impl Unit for Named {
+    async fn run(&mut self, (d, s): (In<U<8>>, In<U<2>>), q: Out<Bit>) {
+        loop {
+            DefaultClock::rising().await;
+            let one = d.get().slice::<5, 1>();
+            with!(self <= {
+                chosen: one.bit(s.get().raw() as usize),
+            });
+            q.set(self.chosen.get());
+        }
+    }
+}
+
+#[test]
+fn a_part_of_one_bit_that_a_let_names_is_extended() {
+    let net = Named::lowered("named");
+    let v = net.verilog();
+    for want in ["{{3{1'b0}}, one}", "chosen <= sl0[s];"] {
+        assert!(v.contains(want), "no `{want}` in\n{v}");
+    }
+    let h = net.vhdl();
+    assert!(h.contains("sl0 <= "), "no wire in\n{h}");
+}
+
+/// One value chosen from at two widths of index, and twice at one.
+#[derive(Trace, Default)]
+pub struct Two {
+    pub a: Reg<Bit>,
+    pub b: Reg<Bit>,
+    pub c: Reg<Bit>,
+}
+
+#[lower]
+impl Unit for Two {
+    async fn run(
+        &mut self,
+        (x, i, j, k): (In<U<10>>, In<U<4>>, In<U<5>>, In<U<4>>),
+        q: Out<Bit>,
+    ) {
+        loop {
+            DefaultClock::rising().await;
+            with!(self <= {
+                a: x.get().bit(i.get().raw() as usize),
+                b: x.get().bit(j.get().raw() as usize),
+                c: x.get().bit(k.get().raw() as usize),
+            });
+            q.set(self.a.get());
+        }
+    }
+}
+
+#[test]
+fn one_value_at_two_widths_has_a_wire_for_each_and_one_at_one_width() {
+    let v = Two::lowered("two").verilog();
+    for want in [
+        "[15:0] sl0 = {{6{1'b0}}, x};",
+        "[31:0] sl1 = {{22{1'b0}}, x};",
+        "a <= sl0[i];",
+        "b <= sl1[j];",
+        "c <= sl0[k];",
+    ] {
+        assert!(v.contains(want), "no `{want}` in\n{v}");
+    }
+    assert!(!v.contains("sl2"), "a wire too many in\n{v}");
+}
+
+/// An index of twelve bits is the widest that may pass the end.
+#[derive(Trace, Default)]
+pub struct Twelve {
+    pub r: Reg<Bit>,
+}
+
+#[lower]
+impl Unit for Twelve {
+    async fn run(&mut self, (x, i): (In<U<8>>, In<U<12>>), q: Out<Bit>) {
+        loop {
+            DefaultClock::rising().await;
+            with!(self <= {
+                r: x.get().bit(i.get().raw() as usize),
+            });
+            q.set(self.r.get());
+        }
+    }
+}
+
+#[test]
+fn an_index_of_twelve_bits_is_extended_to_4096() {
+    let v = Twelve::lowered("twelve").verilog();
+    assert!(v.contains("[4095:0] sl0 = "), "no wire of 4096 in\n{v}");
+    assert!(v.contains("r <= sl0[i];"), "no select in\n{v}");
+}
+
+/// A sum of two literals as the place: Rust wraps it at the literals'
+/// width, three bits here, so `7 + 1` is place 0 and not 8, which on a
+/// value of eight bits is a bit and not the nought (issue 2162).
+#[derive(Trace, Default)]
+pub struct Wraps {
+    pub wrapped: Reg<Bit>,
+}
+
+#[lower]
+impl Unit for Wraps {
+    async fn run(&mut self, x: In<U<8>>, q: Out<Bit>) {
+        loop {
+            DefaultClock::rising().await;
+            with!(self <= {
+                wrapped: x.get().bit(
+                    (U::<3>::from(7u8) + U::<3>::from(1u8)).raw() as usize
+                ),
+            });
+            q.set(self.wrapped.get());
+        }
+    }
+}
+
+#[test]
+fn a_sum_of_literals_that_wraps_is_not_folded_as_a_number() {
+    for x in [0u8, 1, 2, 0x80, 0xff] {
+        let (x_out, x_in) = signal::<U<8>, DefaultClock>();
+        let (q_out, _q) = signal::<Bit, DefaultClock>();
+        let mut unit = Wraps::default();
+        let wrapped = unit.wrapped;
+        let mut sim = Running::new(unit.run(x_in, q_out));
+        x_out.set(U::from(x));
+        sim.cycle();
+        stop();
+        // Place 0 of the value, as the Rust run has it.
+        assert_eq!(wrapped.get().to_bool(), x & 1 == 1, "x = {x}");
+    }
+    let v = Wraps::lowered("wraps").verilog();
+    assert!(
+        !v.contains("wrapped <= 1'b0;"),
+        "the place was folded to 8, past the end, in\n{v}"
+    );
+    assert!(v.contains("wrapped <= "), "no drive in\n{v}");
 }
