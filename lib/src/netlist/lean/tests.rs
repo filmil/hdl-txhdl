@@ -3053,22 +3053,93 @@ fn x_at_i(w: usize, iw: usize) -> Lowered {
     )
 }
 // The golden `bits` has the index that just fits, three bits into eight
-// (#2134).
+// (#2134). One that can pass the top is chosen from the value extended by
+// noughts, a wire that the hoisting pass makes (#2162), which the gate
+// refuses as it does any value hoisted.
 refused!(
     a_bit_at_a_name_that_can_pass_the_top,
-    "a bit of the name `x` at the name `i`, or past the top",
+    "a value the netlist hoists into a temporary",
     x_at_i(8, 4)
 );
 refused!(
     a_bit_at_a_name_that_can_pass_the_top_by_one,
-    "a bit of the name `x` at the name `i`, or past the top",
+    "a value the netlist hoists into a temporary",
     x_at_i(7, 3)
 );
 refused!(
     a_bit_of_one_bit_at_a_name,
-    "a bit of the name `x` at the name `i`, or past the top",
+    "a value the netlist hoists into a temporary",
     x_at_i(1, 1)
 );
+/// The netlist the emitters read, `hoisted`, for a bit of `x`, of `w`
+/// bits, at `i`, of `iw`, evaluated at every value of both and held to
+/// the Rust run's `U::bit`: the bit inside, nought past the end (issue
+/// 2162). Whether it made a wire, the value extended by noughts.
+fn bit_past_the_end_is_nought(w: usize, iw: usize) -> bool {
+    fn eval(e: &Expr, x: u128, i: u128, t: &[(String, usize, Expr)]) -> u128 {
+        match e {
+            Expr::Name(n) if n == "x" => x,
+            Expr::Name(n) if n == "i" => i,
+            Expr::Name(n) => {
+                let (_, _, e) = t.iter().find(|(m, ..)| m == n).expect(n);
+                eval(e, x, i, t)
+            }
+            Expr::Bits(_, b) => u128::from_str_radix(b, 2).unwrap(),
+            Expr::Zext(a, _) => eval(a, x, i, t),
+            Expr::Index(a, k) => {
+                let (v, k) = (eval(a, x, i, t), eval(k, x, i, t));
+                if k >= 128 {
+                    0
+                } else {
+                    (v >> k) & 1
+                }
+            }
+            e => panic!("{e:?} is not read here"),
+        }
+    }
+    let u = x_at_i(w, iw);
+    let (procs, _wires, temps) = u.hoisted();
+    let q = procs[0]
+        .body
+        .iter()
+        .find_map(|s| match s {
+            Stmt::Drive(Target::Name(n), e) if n == "q" => Some(e.clone()),
+            _ => None,
+        })
+        .expect("q is driven");
+    for x in 0..1u128 << w {
+        for i in 0..1u128 << iw {
+            let want = if i < w as u128 { (x >> i) & 1 } else { 0 };
+            assert_eq!(
+                eval(&q, x, i, &temps),
+                want,
+                "x = {x:#b} of {w} bits at i = {i} of {iw}: {q:?}"
+            );
+        }
+    }
+    !temps.is_empty()
+}
+#[test]
+fn a_bit_past_the_end_is_nought_in_the_netlist_the_emitters_read() {
+    for (w, iw, wired) in [
+        (8, 4, true),
+        (7, 3, true),
+        (10, 4, true),
+        (1, 1, true),
+        (1, 2, true),
+        (3, 2, true),
+        (9, 3, false),
+        (8, 3, false),
+        (16, 4, false),
+        (4, 2, false),
+    ] {
+        assert_eq!(
+            bit_past_the_end_is_nought(w, iw),
+            wired,
+            "{w} bits at {iw}"
+        );
+    }
+}
 #[test]
 fn a_bit_at_a_name_well_inside_is_admitted() {
     let (.., rows) = admitted(&x_at_i(9, 3)).expect("three bits into nine");
@@ -3683,7 +3754,7 @@ refused!(
 );
 refused!(
     a_branch_that_is_a_bit_at_a_name_that_can_pass_the_top,
-    "a bit as a choice's branch",
+    "a value the netlist hoists into a temporary",
     chosen(1, n("f"), count_at(n("count")))
 );
 refused!(

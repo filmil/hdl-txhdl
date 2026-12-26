@@ -70,9 +70,10 @@ fn after(d: u8, i: u8, j: u8) -> [bool; 7] {
 
 /// What the netlist's text is held to: bit `i` of the slice, and of the
 /// one-bit slice nought past its place. A bit past a wider slice's end is
-/// nought too in the Rust run. The netlist indexes the slice's wire with
-/// it, as it does any other value: `x` in Verilog, and an index out of
-/// range in VHDL, which stops a simulation (issue 2162).
+/// nought too in the Rust run. The netlist chooses it from the slice
+/// extended by noughts to as many bits as the index has places, as it does
+/// for any other value, so that nothing is selected out of range (issue
+/// 2162).
 #[test]
 fn the_rust_run_reads_the_bit_of_the_slice() {
     for d in 0..=255u8 {
@@ -106,7 +107,10 @@ fn the_verilog_indexes_a_wire_of_the_slice() {
         "sum <= sl0[(i + 2'h1)];",
         "known <= d[5];",
         "one <= (d[5] & (i == 2'h0));",
-        "past <= sl0[j];",
+        // An index that reaches past the four bits: a wire of the eight
+        // places of three bits, noughts above the slice.
+        "wire [7:0] sl2 = {{4{1'b0}}, d[5:2]};",
+        "past <= sl2[j];",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
@@ -127,7 +131,8 @@ fn the_vhdl_indexes_a_signal_of_the_slice() {
         "sum <= sl0(to_integer((i + 1)));",
         "known <= d(5);",
         "one <= (d(5) and tobit((i = to_unsigned(0, 2))));",
-        "past <= sl0(to_integer(j));",
+        "sl2 <= resize(d(5 downto 2), 8);",
+        "past <= sl2(to_integer(j));",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
