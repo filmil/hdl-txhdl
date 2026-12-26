@@ -2429,7 +2429,8 @@ fn split_type_commas(g: &Group) -> Vec<Vec<TokenTree>> {
 }
 
 /// Which tokens lie inside a turbofish, `::<` to its `>`: neither
-/// operators nor separators, whatever they look like.
+/// operators nor separators, whatever they look like. The `>` of a `->`,
+/// in the type of a function, closes nothing (issue 2169).
 fn turbofish(ts: &[TokenTree]) -> Vec<bool> {
     let mut mask = vec![false; ts.len()];
     let mut depth = 0usize;
@@ -2445,7 +2446,7 @@ fn turbofish(ts: &[TokenTree]) -> Vec<bool> {
                 mask[i] = true;
                 continue;
             }
-            if p.as_char() == '>' && depth > 0 {
+            if p.as_char() == '>' && depth > 0 && !named::after_dash(ts, i) {
                 depth -= 1;
                 mask[i] = true;
                 continue;

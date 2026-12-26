@@ -1132,7 +1132,7 @@ fn in_path(ts: &[TokenTree], k: usize) -> bool {
 }
 
 /// Whether the `>` at `k` is the head of `->`, not a closing bracket.
-fn after_dash(ts: &[TokenTree], k: usize) -> bool {
+pub(crate) fn after_dash(ts: &[TokenTree], k: usize) -> bool {
     k > 0
         && matches!(&ts[k - 1], TokenTree::Punct(p)
             if p.as_char() == '-' && p.spacing() == Spacing::Joint)
