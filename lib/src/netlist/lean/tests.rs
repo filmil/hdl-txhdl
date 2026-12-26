@@ -3804,10 +3804,10 @@ fn a_bit_of_a_computed_value() {
         &["a bit of", "temporary"],
     );
 }
-/// A computed bit of a slice (issue 2153) is a bit of a wire that the
-/// hoisting pass makes, before the gate looks. A unit with such a wire is
-/// refused, as any with a value hoisted is, so the model never prints a
-/// bit of a slice.
+/// A computed bit of a slice of more than one bit (issue 2153) is a bit of
+/// a wire that the hoisting pass makes, before the gate looks. A unit with
+/// such a wire is refused, as any with a value hoisted is, so the model
+/// never prints a bit of a slice.
 #[test]
 fn a_computed_bit_of_a_slice() {
     refuses(
@@ -3818,6 +3818,22 @@ fn a_computed_bit_of_a_slice() {
         }),
         "temporary",
     );
+}
+/// Of a slice of one bit it is that bit, where the index is nought, with
+/// no wire: the gate admits it as `&` of a bit and a comparison.
+#[test]
+fn a_computed_bit_of_a_slice_of_one_bit_is_admitted() {
+    let u = with(|u| {
+        u.fields.push(("b", Some(Kind::Reg), 1, 0));
+        let part = Expr::slice(n("count"), 2, 1);
+        push(u, drive("b", Expr::index(part, n("step"))));
+    });
+    let (.., rows) = admitted(&u).expect("a bit of a one-bit slice");
+    assert!(rows.contains(&"bitwise_bit"), "through {rows:?}");
+    let model = lean(&u);
+    let want = "((BitVec.ofBool («count».getLsbD 2)) &&& \
+                (BitVec.ofBool («step» == 0#2)))";
+    assert!(model.contains(want), "no `{want}` in\n{model}");
 }
 /// Named by a `let` the slice is a wire of the unit's own, and its bit is
 /// a bit of a name, which the gate admits.
