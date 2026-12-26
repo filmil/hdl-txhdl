@@ -183,3 +183,13 @@ rust_library(
     edition = "2021",
     tags = ["manual"],
 )
+
+# Expected to fail (#2182): an AXI link whose `NIDS` is less than `1 << I`,
+# refused where the client's table is made. Needs the parts crate.
+rust_library(
+    name = "probe_fit_axi_link",
+    srcs = ["probe_fit_axi_link.rs"],
+    edition = "2021",
+    deps = DEPS + ["//lib/parts:txhdl_parts"],
+    tags = ["manual"],
+)

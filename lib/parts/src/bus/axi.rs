@@ -938,12 +938,13 @@ pub struct Link<
 /// * `D`, the data width in bits.
 /// * `S`, the write strobe width: one bit per byte lane, so `D / 8`.
 /// * `I`, the identifier width in bits.
-/// * `NIDS`, how many identifiers there are, so `1 << I`.
+/// * `NIDS`, how many identifiers there are, so `1 << I` at least, which
+///   is checked where the client's table of them is made (issue 2182).
 ///
 /// `S` and `NIDS` are stated rather than computed from `D` and `I`
 /// because an expression in a const parameter's position, `U<{D /
-/// 8}>`, needs nightly Rust. A link whose `S` and `NIDS` disagree
-/// with its `D` and `I` will not behave.
+/// 8}>`, needs nightly Rust. A link whose `S` disagrees with its `D`
+/// will not behave.
 ///
 /// [`chan`]: txhdl::comp::chan
 #[allow(clippy::type_complexity)]
@@ -1027,6 +1028,12 @@ pub fn host_end<
 >(
     (issue, wbeat, release, grant, done, rdata): HostClient<A, D, S, I>,
 ) -> Host<A, D, S, I, NIDS> {
+    const {
+        assert!(
+            I < usize::BITS as usize && NIDS >= 1 << I,
+            "host_end: NIDS must be at least 1 << I"
+        )
+    };
     Host {
         issue,
         wbeat,
