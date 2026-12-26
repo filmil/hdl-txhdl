@@ -5961,6 +5961,9 @@ fn lower_stmts(
     path: Option<String>,
 ) -> Result<Vec<String>, TokenStream> {
     let mut stmts: Vec<String> = Vec::new();
+    // The `let mut`s of this very block: an assignment to one, beside it,
+    // happens whenever the `let` does.
+    let mut own: Vec<String> = Vec::new();
     // The closures this block binds end with it (issue 1838).
     let _scope = LocalScope::open();
     for st in stmts_of(toks) {
@@ -6216,11 +6219,14 @@ fn lower_stmts(
             let kw = if is_mut { "let mut" } else { "let" };
             let e = dyn_wire(&name, &e);
             stmts.push(format!("{RAW}{kw} {var}: NlE = {e};"));
+            own.push(name.clone());
             cx.subst.push((name, format!("{var}.clone()")));
             continue;
         }
         // `x = e` of a `let mut`: the next value of the Rust variable,
         // which is how a loop carries a value from one turn to the next.
+        // In an arm of an `if` it is the next value where the arm's path
+        // holds, and the value as it was elsewhere (issue 2167).
         if let [TokenTree::Ident(name), TokenTree::Punct(eq), rest @ ..] =
             ts.as_slice()
         {
@@ -6238,6 +6244,12 @@ fn lower_stmts(
                 let e = match tr(rest, &cx.subst) {
                     Ok(e) => e,
                     Err(m) => return Err(err(ts[0].span(), &m)),
+                };
+                let e = match path.as_deref() {
+                    Some(here) if !own.contains(&name.to_string()) => {
+                        format!("NlE::cond({here}, {e}, {var}.clone())")
+                    }
+                    _ => e,
                 };
                 let e = dyn_wire(&name.to_string(), &e);
                 stmts.push(format!("{RAW}{var} = {e};"));
@@ -6576,6 +6588,20 @@ fn lower_stmts(
             let mut arms: Vec<String> = Vec::new();
             let mut els = String::from("vec![]");
             let mut nots: Vec<String> = Vec::new();
+            // An arm that assigns to a `let mut` changes what is read
+            // after it, and a condition is read in its arm, in the arms
+            // below it, and in the netlist's own `if`. So here each is a
+            // value taken before the first arm (issue 2167).
+            let assigns = assigns_rust_var(&ts, &cx.subst);
+            if let (true, Some(sp)) = (assigns, first_send(&ts)) {
+                return Err(err(
+                    sp,
+                    "a `send` under an `if` that assigns to a `let mut` would \
+                     send the variable's last value. Assign with `mux`, \
+                     `x = mux(c, e, x)`, and send under an `if` of its own \
+                     (issue 2170)",
+                ));
+            }
             let mut i = 0;
             loop {
                 let Some(b) = ts[i + 1..].iter().position(brace) else {
@@ -6585,6 +6611,12 @@ fn lower_stmts(
                     return Err(err(ts[i].span(), "`if` needs a condition"));
                 }
                 let c = match tr(&ts[i + 1..i + 1 + b], &cx.subst) {
+                    Ok(c) if assigns => {
+                        let v = format!("__l_{}", inline_name("if", "c"));
+                        let c = dyn_wire("cond", &c);
+                        stmts.push(format!("{RAW}let {v}: NlE = {c};"));
+                        format!("{v}.clone()")
+                    }
                     Ok(c) => c,
                     Err(m) => return Err(err(ts[i].span(), &m)),
                 };
@@ -9405,6 +9437,56 @@ fn reads_rust_var(ts: &[TokenTree], subst: &[(String, String)]) -> bool {
             reads_rust_var(&inner, subst)
         }
         _ => false,
+    })
+}
+
+/// Whether a statement in `ts`, at any depth, is `x = e` of a `let mut`
+/// from outside of `ts`: one that a block of `ts` binds is that block's.
+fn assigns_rust_var(ts: &[TokenTree], subst: &[(String, String)]) -> bool {
+    ts.iter().any(|t| {
+        let TokenTree::Group(g) = t else { return false };
+        let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+        if g.delimiter() != Delimiter::Brace {
+            return assigns_rust_var(&inner, subst);
+        }
+        let mut seen = subst.to_vec();
+        stmts_of(&inner).iter().any(|st| match st.as_slice() {
+            [x @ TokenTree::Ident(_), TokenTree::Punct(eq), ..]
+                if eq.as_char() == '='
+                    && eq.spacing() == Spacing::Alone
+                    && reads_rust_var(std::slice::from_ref(x), &seen) =>
+            {
+                true
+            }
+            [l, m, TokenTree::Ident(x), ..]
+                if is_ident(l, "let") && is_ident(m, "mut") =>
+            {
+                seen.retain(|(n, _)| *n != x.to_string());
+                false
+            }
+            st => assigns_rust_var(st, &seen),
+        })
+    })
+}
+
+/// Where the first `.send(..)` in `ts` is, at any depth; a field named
+/// `send` is none.
+fn first_send(ts: &[TokenTree]) -> Option<Span> {
+    ts.iter().enumerate().find_map(|(i, t)| match t {
+        TokenTree::Ident(id)
+            if id.to_string() == "send"
+                && i > 0
+                && matches!(&ts[i - 1], TokenTree::Punct(p)
+                    if p.as_char() == '.')
+                && matches!(ts.get(i + 1), Some(TokenTree::Group(g))
+                    if g.delimiter() == Delimiter::Parenthesis) =>
+        {
+            Some(id.span())
+        }
+        TokenTree::Group(g) => {
+            first_send(&g.stream().into_iter().collect::<Vec<_>>())
+        }
+        _ => None,
     })
 }
 
