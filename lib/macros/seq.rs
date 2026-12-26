@@ -790,7 +790,7 @@ fn lower_items(
         let mut out = Vec::new();
         for st in &group {
             out.extend(lower_stmts(cx, st, None)?);
-            out.append(&mut cx.hoisted);
+            out.append(&mut cx.take_hoisted(0));
         }
         let mut under: Vec<String> = Vec::new();
         for s in out.drain(..) {

@@ -5549,6 +5549,18 @@ struct Cx<'a> {
 }
 
 impl Cx<'_> {
+    /// The drives hoisted since there were `from` of them. By then each
+    /// variable that such a drive reads has its declaration, which the
+    /// outermost `if` writes.
+    fn take_hoisted(&mut self, from: usize) -> Vec<String> {
+        assert!(
+            self.taken.is_empty(),
+            "a hoisted drive reads a variable with no declaration: {:?}",
+            self.taken
+        );
+        self.hoisted.split_off(from)
+    }
+
     /// A wait on the channel `chan`, `rx.wait()` or `tx.put()`, is a
     /// wait for an edge of that channel's clock, as the run waits on
     /// it. It names no clock for the process, which takes the one its
@@ -6170,7 +6182,7 @@ fn lower_stmts(
             // A send under an `if` in the loop names the loop's index
             // and its `let`s, so it stays in the loop, one per turn,
             // rather than being hoisted past the loop's end (#500).
-            items.extend(cx.hoisted.drain(hmark..));
+            items.extend(cx.take_hoisted(hmark));
             cx.loops.pop();
             INDICES.with(|ix| ix.borrow_mut().pop());
             // A `let` inside the loop is gone after it, as in Rust.
@@ -6764,7 +6776,8 @@ fn lower_stmts(
                         // The drives are written after the body, where a
                         // `let mut` has its last value, and outside of
                         // this arm's block. So what they read of a Rust
-                        // variable is read here (issue 2170).
+                        // variable, each of which is named `__l_`, is
+                        // read here (issue 2170).
                         let (e, v) = if e.contains("__l_") || v.contains("__l_")
                         {
                             let at =
@@ -8779,7 +8792,7 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 Err(e) => return e,
             }
         };
-        stmts.append(&mut cx.hoisted);
+        stmts.append(&mut cx.take_hoisted(0));
         let held = match axi_hold(&mut stmts, lbody.span()) {
             Ok(h) => h,
             Err(e) => return e,

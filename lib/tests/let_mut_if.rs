@@ -651,3 +651,132 @@ fn a_send_under_no_if_sends_what_the_variable_held_there() {
         assert_eq!(next["last"], last.get().raw());
     }
 }
+
+/// More places for a `send` under an `if`: only its condition reads the
+/// `let mut`, which changes after the `if`; a plain `let` of its arm is
+/// sent, with and without the `let mut` in it; an inner arm assigns and
+/// sends another value; an arm of an `else if` chain sends after an earlier
+/// one that assigns; and the arm in a loop assigns after its `send`.
+#[derive(Trace, Default)]
+pub struct Places {
+    pub last: Reg<U<4>>,
+}
+
+#[allow(clippy::assign_op_pattern, clippy::needless_range_loop)]
+#[lower]
+impl Unit for Places {
+    async fn run(
+        &mut self,
+        (d, e, c, s): (In<U<4>>, In<U<4>>, In<Bit>, In<U<2>>),
+        (cond, with, without, inner, later, chain, turn): (
+            Tx<U<4>>,
+            Tx<U<4>>,
+            Tx<U<4>>,
+            Tx<U<4>>,
+            Tx<U<4>>,
+            Tx<U<4>>,
+            [Tx<U<4>>; 3],
+        ),
+    ) {
+        loop {
+            DefaultClock::rising().await;
+            let x = d.get();
+            let y = e.get();
+            let z = c.get();
+            let n = s.get();
+            let mut a = x;
+            if a == U::<4>::from(5u8) {
+                cond.send(y);
+            }
+            a = a + 1;
+            if z == Bit::One {
+                let b = a + 1;
+                with.send(b);
+                a = a + 2;
+            }
+            if n.bit(0) == Bit::One {
+                let b = y + 1;
+                without.send(b);
+            }
+            if z == Bit::One {
+                if a == U::<4>::from(9u8) {
+                    inner.send(y);
+                    a = U::<4>::from(0u8);
+                }
+                a = a + 1;
+            }
+            if n.bit(1) == Bit::One {
+                a = y;
+            } else if a == U::<4>::from(4u8) {
+                later.send(a);
+                a = a + 6;
+            } else if a == y {
+                chain.send(x);
+            }
+            for i in 0..3 {
+                if x.bit(i) == Bit::One {
+                    turn[i].send(a);
+                    a = a + 3;
+                }
+            }
+            self.last.set(a);
+        }
+    }
+}
+
+#[test]
+fn each_send_is_as_the_rust_run_has_it_in_more_places() {
+    const PORTS: [&str; 9] = [
+        "cond", "with", "without", "inner", "later", "chain", "turn_0",
+        "turn_1", "turn_2",
+    ];
+    let mut net = Net {
+        l: Places::lowered("places"),
+        now: HashMap::new(),
+    };
+    let mut sends = [0; 9];
+    for i in 0..1u32 << 11 {
+        let at = |lo: u32, w: u32| ((i >> lo) & ((1 << w) - 1)) as u8;
+        let (d, e, c, s) = (at(0, 4), at(4, 4), at(8, 1), at(9, 2));
+        let (d_out, d_in) = signal::<U<4>, DefaultClock>();
+        let (e_out, e_in) = signal::<U<4>, DefaultClock>();
+        let (c_out, c_in) = signal::<Bit, DefaultClock>();
+        let (s_out, s_in) = signal::<U<2>, DefaultClock>();
+        let ends = PORTS.map(|_| chan::<U<4>, DefaultClock>());
+        let [q, w, o, n, l, h, t0, t1, t2] = ends;
+        let rx = [q.1, w.1, o.1, n.1, l.1, h.1, t0.1, t1.1, t2.1];
+        let tx = (q.0, w.0, o.0, n.0, l.0, h.0, [t0.0, t1.0, t2.0]);
+        let mut unit = Places::default();
+        let last = unit.last;
+        let mut sim = Running::new(unit.run((d_in, e_in, c_in, s_in), tx));
+        d_out.set(U::from(d));
+        e_out.set(U::from(e));
+        c_out.set(Bit::from(c == 1));
+        s_out.set(U::from(s));
+        sim.cycle();
+        let got = rx.map(|r| r.recv().map(|v| v.raw()));
+        stop();
+        net.now.insert("last".into(), (0, 4));
+        for (n, v, w) in [("d", d, 4), ("e", e, 4), ("c", c, 1), ("s", s, 2)] {
+            net.now.insert(n.into(), (u128::from(v), w));
+        }
+        let mut next = HashMap::new();
+        for p in &net.l.procs {
+            net.run(&p.body, &mut next);
+        }
+        for (k, (p, got)) in PORTS.iter().zip(got).enumerate() {
+            let valid = next[&format!("{p}_valid")] != 0;
+            let sent = valid.then(|| next[&format!("{p}_data")]);
+            assert_eq!(
+                sent, got,
+                "`{p}` at d = {d}, e = {e}, c = {c}, s = {s}"
+            );
+            sends[k] += u32::from(valid);
+        }
+        assert_eq!(next["last"], last.get().raw());
+    }
+    // Each channel is seen with a `send` and without one.
+    for (p, n) in PORTS.iter().zip(sends) {
+        assert!(n > 0 && n < 1 << 11, "`{p}` sends {n} times");
+    }
+}
