@@ -228,6 +228,8 @@ Those expected to fail are tagged `manual`.
 | `probe_let_self_wait` | May `let a = a + 1` after a wait read the `a` from before it? | **Refused:** `` `a` is bound before an earlier wait, and a `let` is a wire that does not hold: a value that crosses a wait is kept in a register`` |
 | `probe_mut_wait_if` | May an `if` with a wait inside assign to a `let mut` from before it? | **Not yet:** ``a `let mut` from before an `if` with a wait inside, and is assigned or bound again`` (issue 2174). Choose the value before the `if` |
 | `probe_for_output` | May an unrolled `for` drive outputs in a body of several waits? | **Not yet:** ``an output or a `send` in an unrolled `for` of a body with several waits`` (issue 2175) |
+| `probe_for_send` | And may it `send` there? | **Not yet:** the same message (issue 2175) |
+| `probe_let_mut_self_wait` | May `let mut a = a + 1` after a wait read the `a` from before it? | **Refused**, as `probe_let_self_wait` is |
 | `probe_cond_old_let` | May the condition of an `if` that waits read a `let` from before an earlier wait? | **Refused:** `` `a` is bound before an earlier wait, and a `let` is a wire that does not hold: a value that crosses a wait is kept in a register`` |
 | `probe_until_old_let` | And may the condition of a wait, `until(.., \|\| a == 3)`? | **Refused:** the same message |
 | `probe_wide` | Is a `U<200>`, wider than the `u128` it is kept in, refused? | **Yes**: `error[E0080]: evaluation panicked: a U<N> is at most 128 bits wide`, where such a value is made, or a struct holding one is laid out |

@@ -5,7 +5,7 @@
 //! and each register's next value is what the Rust run gives it. So is
 //! what a `send` under an `if` sends, which was the variable's last value
 //! and not the one it had there (issue 2170).
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use txhdl::comp::trace::stop;
 use txhdl::comp::{
     chan, signal, until, Clock, DefaultClock, In, Out, Reg, Running, Tx, Unit,
@@ -991,6 +991,13 @@ fn a_let_mut_in_each_place_of_a_body_that_waits() {
     }
     let mut x = 1u32;
     let mut sent = [0; 2];
+    // What is in the channel, which has room for two, and how often a state
+    // that sends found none.
+    let mut inside = VecDeque::new();
+    let mut full = [0; 2];
+    // A take below is made after the edge, so the next edge finds its place
+    // still taken.
+    let mut ready = true;
     for edge in 0..8192 {
         x ^= x << 13;
         x ^= x >> 17;
@@ -1002,7 +1009,7 @@ fn a_let_mut_in_each_place_of_a_body_that_waits() {
         net.now.insert("d".into(), (u128::from(d), 4));
         net.now.insert("e".into(), (u128::from(e), 4));
         net.now.insert("c".into(), (u128::from(c), 1));
-        net.now.insert("tx_ready".into(), (1, 1));
+        net.now.insert("tx_ready".into(), (u128::from(ready), 1));
         let state = net.now["at_wait"].0;
         sim.cycle();
         let mut next = HashMap::new();
@@ -1015,11 +1022,20 @@ fn a_let_mut_in_each_place_of_a_body_that_waits() {
             assert_eq!(got, reg.get().raw(), "`{r}` at {at}");
         }
         assert_eq!(next["q"], q.get().raw(), "`q` at {at}");
-        let got = rx.recv().map(|v| v.raw());
         let valid = next["tx_valid"] != 0;
-        assert_eq!(valid.then(|| next["tx_data"]), got, "`tx` at {at}");
+        assert!(ready || !valid, "`tx` offers with no room at {at}");
         if valid {
+            inside.push_back(next["tx_data"]);
             sent[usize::from(state != 0)] += 1;
+        }
+        if !ready {
+            full[usize::from(state != 0)] += 1;
+        }
+        ready = inside.len() < 2;
+        // The other end takes at one edge in eight.
+        if (x >> 20) & 7 == 0 {
+            let got = rx.recv().map(|v| v.raw());
+            assert_eq!(inside.pop_front(), got, "`tx` at {at}");
         }
         for (n, v) in next {
             if let Some(old) = net.now.get_mut(&n) {
@@ -1029,6 +1045,7 @@ fn a_let_mut_in_each_place_of_a_body_that_waits() {
     }
     stop();
     assert!(sent.iter().all(|n| *n > 100), "sends by state: {sent:?}");
+    assert!(full.iter().all(|n| *n > 100), "no room by state: {full:?}");
 }
 
 /// What the condition of an `if` that waits reads (issue 2196): a `let mut`
