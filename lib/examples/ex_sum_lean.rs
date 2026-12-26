@@ -4,12 +4,13 @@
 //! alone, with its step and its enable driven by the bench and not tied;
 //! `Stepped`, which holds an `Acc` and ties both, replayed with it; and
 //! `ex_arith`'s `Arith`, which negates. Each example is included unchanged
-//! as a module; pass `--acc`, `--stepped` or `--arith`.
+//! as a module. And `Narrow`, below, has the same forms at one bit, which
+//! no example has. Pass `--acc`, `--stepped`, `--arith` or `--narrow`.
 //!
 //! The runs assert that they have edges where a sum passes 255 and is
-//! cut, edges without `Acc`'s enable, where the total stays, edges where
-//! the tied step moves the total, and edges where `Arith`'s difference is
-//! below nought.
+//! cut, the inner one of `Acc` too, edges without `Acc`'s enable, where
+//! the total stays, edges where the tied step moves the total, and edges
+//! where `Arith`'s difference is below nought.
 #[path = "ex_arith.rs"]
 #[allow(dead_code)]
 mod arith_ex;
@@ -18,9 +19,10 @@ mod arith_ex;
 mod tie_ex;
 
 use txhdl::comp::trace::stop;
-use txhdl::comp::{signal, DefaultClock, Running, Unit};
+use txhdl::comp::{signal, Clock, DefaultClock, In, Out, Reg, Running, Unit};
 use txhdl::netlist::lean::{lean, lean_replay, Cycle};
 use txhdl::types::{Bit, U};
+use txhdl::{lower, with, Trace};
 
 fn replay_acc() {
     let (x_out, x) = signal::<U<8>, DefaultClock>();
@@ -32,7 +34,7 @@ fn replay_acc() {
     let init = vec![("total", total.get().raw())];
     let mut sim = Running::new(acc.run(tie_ex::AccIn { x, step, en }, y_out));
     let mut cycles = Vec::new();
-    let (mut cut, mut held) = (false, false);
+    let (mut inner, mut cut, mut held) = (false, false, false);
     // The input, the step and the enable, an edge each.
     for (v, s, e) in [
         (10u8, 3u8, true),
@@ -40,7 +42,7 @@ fn replay_acc() {
         (50, 50, false),
         (120, 40, true),
         (1, 254, true),
-        (200, 100, true),
+        (240, 100, true),
         (9, 1, false),
         (0, 1, true),
     ] {
@@ -48,6 +50,7 @@ fn replay_acc() {
         step_out.set(U::from(s));
         en_out.set(e);
         let was = total.get().raw();
+        inner |= e && was + u128::from(v) > 255;
         cut |= e && was + u128::from(v) + u128::from(s) > 255;
         held |= !e && v != 0;
         sim.cycle();
@@ -64,6 +67,7 @@ fn replay_acc() {
         });
     }
     stop();
+    assert!(inner, "an edge where the inner sum passes 255");
     assert!(cut, "an edge where the sum passes 255");
     assert!(held, "an edge without the enable");
     let net = tie_ex::Acc::lowered("stepped_acc");
@@ -167,6 +171,68 @@ fn replay_arith() {
     print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
 }
 
+/// Sums of one bit: a negated value, alone and as a branch of a choice,
+/// and a sum whose inner one is cut to nought where `a` is set.
+/// It is here for its replay and is no example, so the gate's table of the
+/// examples' units does not count it.
+#[derive(Trace, Default)]
+pub struct Narrow {
+    pub neg: Reg<U<1>>,
+    pub three: Reg<U<1>>,
+    pub pick: Reg<U<1>>,
+}
+
+#[lower]
+impl Unit for Narrow {
+    async fn run(&mut self, (a, b): (In<U<1>>, In<U<1>>), y: Out<U<1>>) {
+        loop {
+            DefaultClock::rising().await;
+            let f = a.get();
+            let g = b.get();
+            with!(self <= {
+                neg: !f + 1,
+                three: f + f + g,
+                pick: if f == g { g } else { !f + 1 },
+            });
+            y.set(self.neg.get());
+        }
+    }
+}
+
+/// `Narrow` at each pair of its inputs, one after the other.
+fn replay_narrow() {
+    let (a_out, a) = signal::<U<1>, DefaultClock>();
+    let (b_out, b) = signal::<U<1>, DefaultClock>();
+    let (y_out, y) = signal::<U<1>, DefaultClock>();
+    let mut unit = Narrow::default();
+    let (neg, three, pick) = (unit.neg, unit.three, unit.pick);
+    let state = || {
+        vec![
+            ("neg", neg.get().raw()),
+            ("three", three.get().raw()),
+            ("pick", pick.get().raw()),
+        ]
+    };
+    let init = state();
+    let mut sim = Running::new(unit.run((a, b), y_out));
+    let mut cycles = Vec::new();
+    for (f, g) in [(1u8, 1u8), (0, 1), (1, 0), (0, 0)] {
+        a_out.set(U::from(f));
+        b_out.set(U::from(g));
+        sim.cycle();
+        cycles.push(Cycle {
+            inputs: vec![("a", u128::from(f)), ("b", u128::from(g))],
+            reset: false,
+            state: state(),
+            words: vec![],
+            outputs: vec![("y", y.get().raw())],
+        });
+    }
+    stop();
+    let net = Narrow::lowered("narrow");
+    print!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles));
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--acc") {
@@ -175,7 +241,9 @@ fn main() {
         replay_stepped();
     } else if args.iter().any(|a| a == "--arith") {
         replay_arith();
+    } else if args.iter().any(|a| a == "--narrow") {
+        replay_narrow();
     } else {
-        panic!("expected --acc, --stepped or --arith");
+        panic!("expected --acc, --stepped, --arith or --narrow");
     }
 }
