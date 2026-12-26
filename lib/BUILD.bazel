@@ -393,6 +393,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# A wire and a register have one driver: two processes on one, and a channel
+# used twice in a turn, are refused (issues 2183 and 2186).
+rust_test(
+    name = "two_drivers_test",
+    srcs = ["tests/two_drivers.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # An extension states its width, and the netlist cuts what it extends
 # as the Rust run does (issue 2148).
 rust_test(
