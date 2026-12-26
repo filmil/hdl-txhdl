@@ -91,9 +91,11 @@ end, is a bit of the value extended by noughts to as many bits as the
 index has places, a wire, so that the place is always inside it and
 past the end the bit is nought, as in the Rust run: \code{sl0[i]} for
 \code{x.bit(i.raw() as usize)} of ten bits by four. An index that cannot
-pass the end keeps its plain text, and one of one bit, which neither
-language indexes, is extended too. A place that is known and past the end
-of a name is the nought. An index of more than twelve bits that can pass
-the end is refused by name, and is to be narrowed (issue~2162).
+pass the end keeps its plain text. A value of one bit, which neither
+language indexes, is extended too when the place is computed. A place that
+is a number and is past the end of any value is the nought, whatever the
+value is. An index of more than twelve bits that can pass the end is
+refused by name, and is to be narrowed, and so is one that has no width
+and is no number (issue~2162).
 
 \lstinputlisting[caption={\code{lib/src/netlist/raw.rs}.},label={lst:r-raw}]{lib/src/netlist/raw.rs}
