@@ -3249,8 +3249,8 @@ waveform(
     signals = [
         "//clocks/clk=>clk",
         "//i=>i",
-        "//index_past/short=>short",
-        "//index_past/whole=>whole",
+        "//qs=>short",
+        "//qw=>whole",
     ],
 )
 
