@@ -204,13 +204,13 @@ wires join the others. In an arm of an \code{if}, \code{x = e} is the
 choice between \code{e} and the value \code{x} had, by the condition of
 the arm's path, and the conditions of such an \code{if} are values taken
 before its first arm, since an arm may change what they read (issue~2167).
-A \code{send} in such an \code{if} is refused (issue~2170).
 A \code{for} under an \code{if} is refused.
 So is a \code{let} after a loop that reads what the loop computed,
 since a plain wire is defined outside the process and those variables
 are not. A \code{send} under an \code{if} inside a \code{for} stays in
 the loop, one drive a turn, where elsewhere it is hoisted to the end
-of the process. An array may be one port among others in a tuple,
+of the process. What such a \code{send} reads of a \code{let mut} is read
+where it stands, into a variable of its own (issue~2170). An array may be one port among others in a tuple,
 and a unit of units passes an array port its ends as
 \code{[a, b, c]}, joined in order to \code{x\_0} to \code{x\_2}. An
 index is a number where \code{lowered} runs, so a constant may use
