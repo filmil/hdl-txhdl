@@ -21,7 +21,7 @@ pub struct Pick {
     pub past: Reg<Bit>,
     pub exact: Reg<Bit>,
     pub beyond: Reg<Bit>,
-    pub edge: Reg<Bit>,
+    pub boundary: Reg<Bit>,
 }
 
 #[lower]
@@ -38,7 +38,7 @@ impl Unit for Pick {
                 past: v.bit(i.get().raw() as usize),
                 exact: y.get().bit(j.get().raw() as usize),
                 beyond: v.bit(12),
-                edge: v.bit(10),
+                boundary: v.bit(10),
             });
             q.set(self.past.get());
         }
@@ -55,7 +55,7 @@ fn after(x: u16, i: u8, y: u8, j: u8) -> [bool; 4] {
     let (q_out, _q) = signal::<Bit, DefaultClock>();
     let mut unit = Pick::default();
     let (past, exact, beyond) = (unit.past, unit.exact, unit.beyond);
-    let edge = unit.edge;
+    let boundary = unit.boundary;
     let mut sim = Running::new(unit.run((x_in, i_in, y_in, j_in), q_out));
     x_out.set(U::from(x));
     i_out.set(U::from(i));
@@ -67,7 +67,7 @@ fn after(x: u16, i: u8, y: u8, j: u8) -> [bool; 4] {
         past.get().to_bool(),
         exact.get().to_bool(),
         beyond.get().to_bool(),
-        edge.get().to_bool(),
+        boundary.get().to_bool(),
     ]
 }
 
@@ -93,7 +93,7 @@ fn the_verilog_chooses_from_a_value_extended_by_noughts() {
         "exact <= y[j];",
         // A place past the end is the nought.
         "beyond <= 1'b0;",
-        "edge <= 1'b0;",
+        "boundary <= 1'b0;",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
@@ -110,7 +110,7 @@ fn the_vhdl_chooses_from_a_value_extended_by_noughts() {
         "sl0(to_integer(i))",
         "y(to_integer(j))",
         "beyond <= '0';",
-        "edge <= '0';",
+        "boundary <= '0';",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
