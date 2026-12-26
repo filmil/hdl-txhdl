@@ -1947,16 +1947,11 @@ lean_check(
 # passes to the node as literals. Every node sends a request to the next
 # and a response three on, but for nodes 0 and 1, whose responses go to
 # nodes 4 and 3, so that two responses cross a column, and all twelve
-# exits offer, as the replay requires. Two planted copies, one for a tie of two bits and one for a
-# tie of one bit. The first gives node 1 the column 2, the literal
-# `0b01#2` of its call changed to `0b10#2` there only. The packet that
-# crosses the tied column is node 0's request for node 1, a packet for
-# column 1: node 1's request switch reads the tie, sees the packet's
-# column equal to its own and sends it out by its exit, where the run saw
-# `qx_out_1_valid` high with that packet's data. With the column 2 the
-# packet's column is below it, so the switch sends it west, back to node
-# 0, and the exit's valid and data the model computes differ from the
-# run's: the statement is false and Lean rejects it.
+# exits offer, as the replay requires. Five planted copies, each changed
+# in the call of one node and each rejected for the replay's own
+# statement; the comment of each says where its planted run first
+# differs from the run: two give a node another tie (node 1 the column
+# 2, node 3 the row 0), and three swap two data joins inside node 0.
 genrule(
     name = "ex_mesh_top_replay",
     outs = ["ex_mesh_top_replay.lean"],

@@ -33,7 +33,7 @@ ex_map	decode	an expression form outside the table	& where a name is required, i
 ex_mem	scratch	admitted	replayed; four planted copies
 ex_mems	ways	a synchroniser or an array of registers	a synchroniser's registers or an array of registers
 ex_mesh	mesh	admitted	replayed whole, its nodes' channels not compared; a node's column or a node's row changed in the call of its node, or two data joins of node 0's request switch or of its response switch swapped (two ways)
-ex_mesh	mesh_nodes_0	admitted	model elaborated; replayed inside the whole mesh, where a swap of two data joins of its request switch, or of its response switch (south and local, east and south), is rejected; its switches are replayed alone; the east join of its response switch carries traffic in the run
+ex_mesh	mesh_nodes_0	admitted	model elaborated; replayed inside the whole mesh, where a swap of two input data joins of its request switch, or of its response switch (south and local, east and south), is rejected; its switches are replayed alone; the east join of its response switch carries traffic in the run, its input joins planted and its east output join not, and its west join carries none
 ex_mesh	mesh_nodes_0_req	admitted	replayed as one switch alone; a route read one bit off, or the room of another port
 ex_mesh	mesh_nodes_0_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mesh	mesh_nodes_1	admitted	same model as mesh_nodes_0, checked; replayed inside the whole mesh, its joins not planted; its switches are replayed alone; the west join of its response switch carries traffic in the run, not planted, and its east join carries none

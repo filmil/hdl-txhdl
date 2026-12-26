@@ -352,7 +352,7 @@ and the response of node 1 goes west to node 3, so that the east join of
 the response switch of node 0, in and out, and the west join of the
 response switch of node 1, in and out, carry traffic in the replay of the
 lattice.
-The other four responses go from node $k$ to node $k+3$ and so only north
+The other four responses go from node $k$ to node $(k+3) \bmod 6$ and so only north
 or south, so no other east or west join of a response switch carries
 traffic: those joins are held by Lean accepting the model and by the
 comparison of the six nodes, and by no run.
