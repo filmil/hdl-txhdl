@@ -423,8 +423,8 @@ rust_test(
     deps = [":txhdl"],
 )
 
-# A `match` that yields a value: where an arm ends, a comma of a turbofish
-# in it or a comparison's angle (issue 2166).
+# A `match` that yields a value: where an arm ends, with the comma of a
+# turbofish in it, and after an angle that compares or shifts (issue 2166).
 rust_test(
     name = "match_arm_test",
     srcs = ["tests/match_arm.rs"],
