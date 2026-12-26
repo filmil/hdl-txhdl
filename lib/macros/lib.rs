@@ -5540,12 +5540,27 @@ struct Cx<'a> {
     clock: String,
     falling: bool,
     hoisted: Vec<String>,
+    /// The variables that hold what a hoisted `send` read where it stood,
+    /// to be declared before the outermost `if` it is under (issue 2170).
+    taken: Vec<String>,
     /// The variables of the `for` loops the statements are inside,
     /// innermost last (issue 500).
     loops: Vec<String>,
 }
 
 impl Cx<'_> {
+    /// The drives hoisted since there were `from` of them. By then each
+    /// variable that such a drive reads has its declaration, which the
+    /// outermost `if` writes.
+    fn take_hoisted(&mut self, from: usize) -> Vec<String> {
+        assert!(
+            self.taken.is_empty(),
+            "a hoisted drive reads a variable with no declaration: {:?}",
+            self.taken
+        );
+        self.hoisted.split_off(from)
+    }
+
     /// A wait on the channel `chan`, `rx.wait()` or `tx.put()`, is a
     /// wait for an edge of that channel's clock, as the run waits on
     /// it. It names no clock for the process, which takes the one its
@@ -6167,7 +6182,7 @@ fn lower_stmts(
             // A send under an `if` in the loop names the loop's index
             // and its `let`s, so it stays in the loop, one per turn,
             // rather than being hoisted past the loop's end (#500).
-            items.extend(cx.hoisted.drain(hmark..));
+            items.extend(cx.take_hoisted(hmark));
             cx.loops.pop();
             INDICES.with(|ix| ix.borrow_mut().pop());
             // A `let` inside the loop is gone after it, as in Rust.
@@ -6593,15 +6608,6 @@ fn lower_stmts(
             // below it, and in the netlist's own `if`. So here each is a
             // value taken before the first arm (issue 2167).
             let assigns = assigns_rust_var(&ts, &cx.subst);
-            if let (true, Some(sp)) = (assigns, first_send(&ts)) {
-                return Err(err(
-                    sp,
-                    "a `send` under an `if` that assigns to a `let mut` would \
-                     send the variable's last value. Assign with `mux`, \
-                     `x = mux(c, e, x)`, and send under an `if` of its own \
-                     (issue 2170)",
-                ));
-            }
             let mut i = 0;
             loop {
                 let Some(b) = ts[i + 1..].iter().position(brace) else {
@@ -6657,6 +6663,13 @@ fn lower_stmts(
                             "expected `else`, `else if` or the end",
                         ))
                     }
+                }
+            }
+            // What a `send` in an arm reads there is assigned as the arms'
+            // blocks run, which they all do, and read after the body.
+            if path.is_none() {
+                for at in cx.taken.drain(..) {
+                    stmts.push(format!("{RAW}let {at}: (NlE, NlE);"));
                 }
             }
             stmts.push(format!("NlS::If(vec![{}], {els})", arms.join(", ")));
@@ -6759,6 +6772,25 @@ fn lower_stmts(
                         let v = match &cx.guard {
                             Some(gd) => ebin("&&", gd, here),
                             None => here.to_string(),
+                        };
+                        // The drives are written after the body, where a
+                        // `let mut` has its last value, and outside of
+                        // this arm's block. So what they read of a Rust
+                        // variable, each of which is named `__l_`, is
+                        // read here (issue 2170).
+                        let (e, v) = if e.contains("__l_") || v.contains("__l_")
+                        {
+                            let at =
+                                format!("__l_{}", inline_name("send", "v"));
+                            stmts.push(format!("{RAW}{at} = ({e}, {v});"));
+                            let read = (
+                                format!("{at}.0.clone()"),
+                                format!("{at}.1.clone()"),
+                            );
+                            cx.taken.push(at);
+                            read
+                        } else {
+                            (e, v)
                         };
                         cx.hoisted.push(format!(
                             "NlS::Drive(NlT::Name({data}.to_string()), {e})"
@@ -8711,6 +8743,7 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
             clock: String::new(),
             falling: false,
             hoisted: Vec::new(),
+            taken: Vec::new(),
             loops: Vec::new(),
         };
         // A loop of one wait is one clocked block; a loop of several
@@ -8759,7 +8792,7 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
                 Err(e) => return e,
             }
         };
-        stmts.append(&mut cx.hoisted);
+        stmts.append(&mut cx.take_hoisted(0));
         let held = match axi_hold(&mut stmts, lbody.span()) {
             Ok(h) => h,
             Err(e) => return e,
@@ -9466,27 +9499,6 @@ fn assigns_rust_var(ts: &[TokenTree], subst: &[(String, String)]) -> bool {
             }
             st => assigns_rust_var(st, &seen),
         })
-    })
-}
-
-/// Where the first `.send(..)` in `ts` is, at any depth; a field named
-/// `send` is none.
-fn first_send(ts: &[TokenTree]) -> Option<Span> {
-    ts.iter().enumerate().find_map(|(i, t)| match t {
-        TokenTree::Ident(id)
-            if id.to_string() == "send"
-                && i > 0
-                && matches!(&ts[i - 1], TokenTree::Punct(p)
-                    if p.as_char() == '.')
-                && matches!(ts.get(i + 1), Some(TokenTree::Group(g))
-                    if g.delimiter() == Delimiter::Parenthesis) =>
-        {
-            Some(id.span())
-        }
-        TokenTree::Group(g) => {
-            first_send(&g.stream().into_iter().collect::<Vec<_>>())
-        }
-        _ => None,
     })
 }
 
