@@ -3804,6 +3804,41 @@ fn a_bit_of_a_computed_value() {
         &["a bit of", "temporary"],
     );
 }
+/// A computed bit of a slice (issue 2153) is a bit of a wire that the
+/// hoisting pass makes, before the gate looks. A unit with such a wire is
+/// refused, as any with a value hoisted is, so the model never prints a
+/// bit of a slice.
+#[test]
+fn a_computed_bit_of_a_slice() {
+    refuses(
+        with(|u| {
+            u.fields.push(("b", Some(Kind::Reg), 1, 0));
+            let part = Expr::slice(n("count"), 1, 3);
+            push(u, drive("b", Expr::index(part, n("step"))));
+        }),
+        "temporary",
+    );
+}
+/// Named by a `let` the slice is a wire of the unit's own, and its bit is
+/// a bit of a name, which the gate admits.
+#[test]
+fn a_computed_bit_of_a_named_slice_is_admitted() {
+    let u = unit(
+        "u",
+        &[("r", 2)],
+        &[("x", 8), ("i", 2)],
+        &[("q", 1)],
+        vec![("mid", Expr::slice(n("x"), 2, 4))],
+        vec![
+            drive("r", n("i")),
+            drive("q", Expr::index(n("mid"), n("i"))),
+        ],
+    );
+    let (.., rows) = admitted(&u).expect("a bit of a named slice");
+    assert!(rows.contains(&"index_var"), "through {rows:?}");
+    let model = lean(&u);
+    assert!(model.contains("(«mid».getLsbD «i».toNat)"), "in\n{model}");
+}
 refused!(
     a_slice_past_the_top,
     "a slice of",
