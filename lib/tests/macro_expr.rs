@@ -8,7 +8,7 @@ use txhdl::comp::{
     signal, Clock, DefaultClock, In, Out, Reg, Regs, Running, Unit,
 };
 use txhdl::types::{Bit, U};
-use txhdl::{lower, Trace};
+use txhdl::{case, lower, when, with, Trace};
 
 /// Two conditions of the build that differ.
 const ON: bool = true;
@@ -64,6 +64,9 @@ macro_rules! levels {
         #[derive(Trace, Default)]
         pub struct Levels {
             pub regs: Regs<U<8>, 6>,
+            pub by_when: Reg<U<8>>,
+            pub by_with: Reg<U<8>>,
+            pub by_case: Reg<U<8>>,
         }
 
         const LEVELS: [u8; 6] =
@@ -71,7 +74,7 @@ macro_rules! levels {
 
         #[lower]
         impl Unit for Levels {
-            async fn run(&mut self, _go: In<Bit>, q: Out<U<8>>) {
+            async fn run(&mut self, go: In<Bit>, q: Out<U<8>>) {
                 loop {
                     DefaultClock::rising().await;
                     self.regs[0].set(U::<8>::from($sum * 2u8));
@@ -80,6 +83,16 @@ macro_rules! levels {
                     self.regs[3].set(U::<8>::from(10u8 - $sum));
                     self.regs[4].set(U::<8>::from(8u8 / $quot));
                     self.regs[5].set(U::<8>::from($or ^ 1u8));
+                    // In the macros for a drive, which read their parts
+                    // as they are written.
+                    when!(Bit::One => self {
+                        by_when: U::<8>::from($sum * 2u8)
+                    });
+                    with!(self <= { by_with: U::<8>::from($sum * 2u8) });
+                    case!(go.get() => {
+                        Bit::One => { self.by_case <= U::<8>::from(0u8) },
+                        _ => { self.by_case <= U::<8>::from($sum * 2u8) },
+                    });
                     q.set(self.regs[0].get());
                 }
             }
@@ -94,13 +107,19 @@ fn an_argument_is_one_operand_at_each_level() {
     let (q_out, _q) = signal::<U<8>, DefaultClock>();
     let mut unit = Levels::default();
     let regs: [Reg<U<8>>; 6] = std::array::from_fn(|k| unit.regs[k]);
+    let drives = [unit.by_when, unit.by_with, unit.by_case];
     let mut sim = Running::new(unit.run(go, q_out));
     sim.cycle();
     stop();
+    assert_eq!(drives.map(|r| r.get().raw()), [u128::from(LEVELS[0]); 3]);
     let v = Levels::lowered("levels").verilog();
     for (k, want) in LEVELS.into_iter().enumerate() {
         assert_eq!(regs[k].get().raw(), u128::from(want), "{k} in the run");
         let text = format!("regs_{k} <= 8'b{want:08b};");
+        assert!(v.contains(&text), "no `{text}` in\n{v}");
+    }
+    for name in ["by_when", "by_with", "by_case"] {
+        let text = format!("{name} <= 8'b{:08b};", LEVELS[0]);
         assert!(v.contains(&text), "no `{text}` in\n{v}");
     }
 }
