@@ -465,7 +465,8 @@ impl Settler<'_> {
         panic!(
             "`{}` in `{}`: Rust shifts the number in the width of an \
              integer, and the netlist has no width for it here. Give the \
-             number one, `U::<8>::from(1u8) << i.raw()` (issue 2151)",
+             number one, `U::<8>::from(1u8) << (i.raw() as usize)`, and \
+             compute with that, `(..) - 1` (issue 2151)",
             vexpr(e, self.l),
             self.l.name
         );

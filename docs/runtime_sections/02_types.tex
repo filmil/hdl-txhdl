@@ -72,7 +72,9 @@ comes first, at the width it needs, and \code{.raw()} last:
 A number shifted by a value, \code{1 << i.raw()}, has no width either. It
 takes one from what it is driven into, or from the integer it masks,
 \code{x.raw() \& (1 << i.raw())}. Anywhere else it is refused, and so is a
-number shifted right: \code{U::<8>::from(1u8) << i.raw()} says the width.
+number shifted right, and a mask, \code{(1 << i.raw()) - 1}. A typed number
+says the width, and the mask is then computed at it:
+\code{(U::<8>::from(1u8) << (i.raw() as usize)) - 1}.
 
 \lstinputlisting[caption={\code{lib/src/netlist.rs}.},label={lst:r-netlist}]{lib/src/netlist.rs}
 

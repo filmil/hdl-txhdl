@@ -508,6 +508,7 @@ pub struct Shifts {
     pub one: Reg<U<8>>,
     pub pick: Reg<U<8>>,
     pub typed: Reg<U<8>>,
+    pub ones: Reg<U<8>>,
 }
 
 #[lower]
@@ -523,6 +524,8 @@ impl Unit for Shifts {
                 one: 1u128 << n.raw(),
                 pick: if x == n.zext::<4>() { x.raw() } else { 1 << n.raw() },
                 typed: U::<8>::from(1u8) << (n.raw() as usize),
+                // What the refusal of `(1 << n.raw()) - 1` says to write.
+                ones: (U::<8>::from(1u8) << (n.raw() as usize)) - 1,
             });
             q.set(self.mask.get());
         }
@@ -538,14 +541,14 @@ fn a_shifted_number_is_as_wide_as_what_it_masks() {
     let (q_out, _q) = signal::<U<4>, DefaultClock>();
     let mut unit = Shifts::default();
     let (mask, clear) = (unit.mask, unit.clear);
-    let wide = [unit.one, unit.pick, unit.typed];
+    let wide = [unit.one, unit.pick, unit.typed, unit.ones];
     let mut sim = Running::new(unit.run((a_in, i_in), q_out));
     a_out.set(U::from(15u8));
     i_out.set(U::from(3u8));
     sim.cycle();
     stop();
     assert_eq!((mask.get().raw(), clear.get().raw()), (8, 7));
-    assert_eq!(wide.map(|r| r.get().raw()), [8, 8, 8]);
+    assert_eq!(wide.map(|r| r.get().raw()), [8, 8, 8, 7]);
     let net = Shifts::lowered("shifts");
     let (v, h) = (net.verilog(), net.vhdl());
     for want in [
@@ -554,6 +557,7 @@ fn a_shifted_number_is_as_wide_as_what_it_masks() {
         // All of a drive: the register sizes it.
         "one <= (2'h1 << i);",
         "typed <= (8'b00000001 << i);",
+        "ones <= ((8'b00000001 << i) - 8'h1);",
         // And in a choice, beside an integer of another width.
         "{{4{1'b0}}, a} : (8'b00000001 << i));",
     ] {
@@ -739,7 +743,7 @@ refused!(
 );
 refused!(
     a_shifted_number_less_one,
-    "`(4'h1 << a)` in `probe`: Rust shifts the number",
+    "`U::<8>::from(1u8) << (i.raw() as usize)`, and compute with that",
     |x, y, d| (1u128 << x.raw()) - 1
 );
 refused!(
