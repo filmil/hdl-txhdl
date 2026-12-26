@@ -450,3 +450,59 @@ refused!(
     |x, y, d| d.slice::<2, 4>().bit(y.raw() as usize).zext::<8>()
         + x.zext::<8>()
 );
+
+/// A shifted number, which has no width of its own: the emitters write
+/// it at its amount's, two bits here, unless it is given another.
+#[derive(Trace, Default)]
+pub struct Shifts {
+    pub mask: Reg<U<4>>,
+    pub clear: Reg<U<4>>,
+}
+
+#[lower]
+impl Unit for Shifts {
+    async fn run(&mut self, (a, i): (In<U<4>>, In<U<2>>), q: Out<U<4>>) {
+        loop {
+            DefaultClock::rising().await;
+            let x = a.get();
+            let n = i.get();
+            with!(self <= {
+                mask: x.raw() & (1 << n.raw()),
+                clear: x.raw() & !(1 << n.raw()),
+            });
+            q.set(self.mask.get());
+        }
+    }
+}
+
+/// Bit three of a value, by a two-bit amount: the shifted one is as wide
+/// as the integer it masks.
+#[test]
+fn a_shifted_number_is_as_wide_as_what_it_masks() {
+    let (a_out, a_in) = signal::<U<4>, DefaultClock>();
+    let (i_out, i_in) = signal::<U<2>, DefaultClock>();
+    let (q_out, _q) = signal::<U<4>, DefaultClock>();
+    let mut unit = Shifts::default();
+    let (mask, clear) = (unit.mask, unit.clear);
+    let mut sim = Running::new(unit.run((a_in, i_in), q_out));
+    a_out.set(U::from(15u8));
+    i_out.set(U::from(3u8));
+    sim.cycle();
+    stop();
+    assert_eq!((mask.get().raw(), clear.get().raw()), (8, 7));
+    let net = Shifts::lowered("shifts");
+    let (v, h) = (net.verilog(), net.vhdl());
+    for want in [
+        "mask <= (a & (4'b0001 << i));",
+        "clear <= (a & (~(4'b0001 << i)));",
+    ] {
+        assert!(v.contains(want), "no `{want}` in\n{v}");
+    }
+    let one = "shift_left(unsigned'(\"0001\"), to_integer(i))";
+    for want in [
+        format!("mask <= (a and {one});"),
+        format!("clear <= (a and (not {one}));"),
+    ] {
+        assert!(h.contains(&want), "no `{want}` in\n{h}");
+    }
+}

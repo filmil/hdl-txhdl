@@ -22,7 +22,7 @@
 //! what to write: arithmetic on an integer, which Rust does in 128 bits or
 //! the integer's own, and a number too wide for the value beside it. An
 //! integer compared with such a number is the one answer it can have.
-use super::{vexpr, Expr, Lowered, Stmt, Target};
+use super::{numbits, vexpr, Expr, Lowered, Stmt, Target};
 
 /// What Rust holds a value as.
 #[derive(Clone, Copy, PartialEq)]
@@ -219,7 +219,8 @@ impl Settler<'_> {
             }
             Expr::Bin(op, a, b) => {
                 let op = *op;
-                let held = self.settle(a, false).with(self.settle(b, false));
+                let (ha, hb) = (self.settle(a, false), self.settle(b, false));
+                let held = ha.with(hb);
                 if matches!(op, "&&" | "||") {
                     return Held::Own;
                 }
@@ -227,6 +228,14 @@ impl Settler<'_> {
                     match op {
                         "+" | "-" | "*" => self.refuse_arithmetic(e),
                         "&" => {
+                            // `1 << i` takes the width of the integer
+                            // beside it, by its number.
+                            if self.shifted(a, ha) {
+                                Self::size(a, self.l.ewidth(b));
+                            }
+                            if self.shifted(b, hb) {
+                                Self::size(b, self.l.ewidth(a));
+                            }
                             self.level(a, b);
                             self.fit(a, b);
                         }
@@ -272,6 +281,28 @@ impl Settler<'_> {
                 }
                 held
             }
+        }
+    }
+
+    /// Whether `e`, held as `held`, is made of numbers and has a shift by
+    /// a value in it, `1 << i`. The numbers have no width of their own,
+    /// and `ewidth` gives that of the shift's amount: extended as a value
+    /// of that many bits, it would lose what is shifted above them.
+    fn shifted(&self, e: &Expr, held: Held) -> bool {
+        held == Held::Num && self.l.ewidth(e) > 0
+    }
+
+    /// The numbers that `e` computes with as `w` bits; a shift's amount
+    /// is no part of its value.
+    fn size(e: &mut Expr, w: usize) {
+        match e {
+            Expr::Num(k) if w > 0 => *e = Expr::Bits(w, numbits(*k, w)),
+            Expr::Bin("<<", a, _) | Expr::Not(a) => Self::size(a, w),
+            Expr::Bin(_, a, b) | Expr::Cond(_, a, b) => {
+                Self::size(a, w);
+                Self::size(b, w);
+            }
+            _ => {}
         }
     }
 
