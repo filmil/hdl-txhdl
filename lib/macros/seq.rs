@@ -196,16 +196,16 @@ fn names_a_field(rest: &[TokenTree]) -> bool {
     }
 }
 
-/// The names a `let` statement binds: one, or the members of a tuple.
-fn bound_by(ts: &[TokenTree]) -> Vec<String> {
-    if ts.len() < 2
-        || !matches!(&ts[0], TokenTree::Ident(i) if i.to_string() == "let")
-    {
-        return Vec::new();
+/// The names a `let` statement binds, one, `mut` or not, or the members of
+/// a tuple; and how many of its tokens come before what it binds them to.
+fn bound_by(ts: &[TokenTree]) -> (Vec<String>, usize) {
+    if ts.len() < 2 || !is_ident(&ts[0], "let") {
+        return (Vec::new(), 0);
     }
-    match &ts[1] {
-        TokenTree::Ident(i) => vec![i.to_string()],
-        TokenTree::Group(g) => g
+    let at = if is_ident(&ts[1], "mut") { 2 } else { 1 };
+    let names = match ts.get(at) {
+        Some(TokenTree::Ident(i)) => vec![i.to_string()],
+        Some(TokenTree::Group(g)) => g
             .stream()
             .into_iter()
             .filter_map(|t| match t {
@@ -214,7 +214,8 @@ fn bound_by(ts: &[TokenTree]) -> Vec<String> {
             })
             .collect(),
         _ => Vec::new(),
-    }
+    };
+    (names, at + 1)
 }
 
 /// A path: the conditions of the `if` arms a statement sits under,
@@ -364,14 +365,7 @@ struct Local {
 
 /// What a `let` binds, `mut` or not, one name or a tuple's.
 fn locals_of(st: &[TokenTree]) -> Vec<Local> {
-    let names = match st {
-        [l, m, x @ TokenTree::Ident(_), ..]
-            if is_ident(l, "let") && is_ident(m, "mut") =>
-        {
-            vec![x.to_string()]
-        }
-        _ => bound_by(st),
-    };
+    let (names, _) = bound_by(st);
     names
         .into_iter()
         .map(|name| Local {
@@ -839,9 +833,9 @@ fn lower_items(
             items[i..j].iter().map(|(_, st)| st.clone()).collect();
         i = j;
         for st in &group {
-            let fresh = bound_by(st);
-            g.earlier.retain(|e| !fresh.contains(e));
-            let from = if fresh.is_empty() { 0 } else { 2 };
+            // What a `let` binds its name to is read before the name is
+            // its own, so `let a = a + 1` reads the `a` of before.
+            let (fresh, from) = bound_by(st);
             if let Some((name, sp)) = first_use(&st[from..], &g.earlier) {
                 return Err(err(
                     sp,
@@ -852,6 +846,7 @@ fn lower_items(
                     ),
                 ));
             }
+            g.earlier.retain(|e| !fresh.contains(e));
         }
         // Under a path, the statements are lowered as they are, with
         // the path's condition joined to the guard, so that a send or
