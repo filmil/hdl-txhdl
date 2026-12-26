@@ -1010,10 +1010,16 @@ impl Expr {
         }
         Expr::Bin(op, Box::new(a), Box::new(b))
     }
-    /// A bit of a value. A bit of a part of a value is a bit of the
-    /// value at an offset: Verilog has no bit-select of a part-select,
-    /// and the VHDL written for one did not simulate as the run did,
-    /// which is issue 129.
+    /// A bit of a value. A bit of a part of a value, at a known place, is
+    /// a bit of the value at an offset: Verilog has no bit-select of a
+    /// part-select, and the VHDL written for one did not simulate as the
+    /// run did, which is issue 129.
+    ///
+    /// At a computed place it stays a bit of the part, which `hoisted`
+    /// makes a wire. An offset added to the index would wrap at the index's
+    /// own width, and past the part it would read the bits beside it
+    /// (issue 2153). A part of one bit cannot be indexed in either
+    /// language: it is that bit at place nought, and nought elsewhere.
     ///
     /// A bit of a literal at a known place is that bit, as a literal.
     /// A lowered function applied to a literal reads bits of it, and
@@ -1033,9 +1039,10 @@ impl Expr {
             (Expr::Slice(inner, lo, _), Expr::Num(k)) => {
                 Expr::Index(inner, Box::new(Expr::Num(lo as u128 + k)))
             }
-            (Expr::Slice(inner, lo, _), i) => Expr::Index(
-                inner,
-                Box::new(Expr::bin("+", i, Expr::Num(lo as u128))),
+            (Expr::Slice(inner, lo, 1), i) => Expr::bin(
+                "&",
+                Expr::Index(inner, Box::new(Expr::Num(lo as u128))),
+                Expr::bin("==", i, Expr::Num(0)),
             ),
             (a, i) => Expr::Index(Box::new(a), Box::new(i)),
         }

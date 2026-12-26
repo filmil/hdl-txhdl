@@ -78,4 +78,9 @@ says the width, and the mask is then computed at it:
 
 \lstinputlisting[caption={\code{lib/src/netlist.rs}.},label={lst:r-netlist}]{lib/src/netlist.rs}
 
+A bit of a slice at a place that is computed, \code{d.slice::<2,
+4>().bit(i.raw() as usize)}, is a bit of a wire that holds the slice, as
+\code{sl0[i]}. The offset of the slice is not added to the index, where it
+would wrap at the index's own width (issue~2153).
+
 \lstinputlisting[caption={\code{lib/src/netlist/raw.rs}.},label={lst:r-raw}]{lib/src/netlist/raw.rs}
