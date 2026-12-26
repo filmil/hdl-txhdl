@@ -667,7 +667,7 @@ impl Unit for Bounds {
             DefaultClock::rising().await;
             self.n.set(len.get());
             DefaultClock::rising().await;
-            for _ in 0..(self.n.get().raw() as u32) as usize {
+            for _ in 0..self.n.get().raw() as u32 {
                 DefaultClock::rising().await;
                 self.cast.set(self.cast.get() + 1);
             }

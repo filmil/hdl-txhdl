@@ -113,6 +113,12 @@ fn text(ts: &[TokenTree]) -> String {
         .join("")
 }
 
+/// The source of an expression, for what reads it as Rust again: with
+/// spaces, so that `n as u32` is not one word (issue 2158).
+fn source(ts: &[TokenTree]) -> String {
+    ts.iter().cloned().collect::<TokenStream>().to_string()
+}
+
 /// Whether a statement is a wait: it ends in `.await`.
 pub(crate) fn is_wait(ts: &[TokenTree]) -> bool {
     text(ts).ends_with(".await")
@@ -327,6 +333,8 @@ struct Plan {
     order: Vec<Piece>,
     counters: Vec<(String, String)>,
     first: usize,
+    /// The names the body's `let`s bind, so far.
+    lets: Vec<String>,
 }
 
 /// A statement into every open state: the one state's items when the
@@ -423,9 +431,9 @@ fn walk_for(
     // `.raw()`, where it is the bound's own arithmetic; it is read only
     // once the range is known to hold a value, so it does not wrap.
     let last_text = match (closed, before_raw(&hi)) {
-        (true, _) => format!("({})", text(&hi)),
-        (false, Some(n)) => format!("(({}) - 1).raw()", text(&hi[..n])),
-        (false, None) => format!("(({}) - 1)", text(&hi)),
+        (true, _) => format!("({})", source(&hi)),
+        (false, Some(n)) => format!("(({}) - 1).raw()", source(&hi[..n])),
+        (false, None) => format!("(({}) - 1)", source(&hi)),
     };
     // The same for the lowering: the last value of a bound that is still
     // an integer, `self.n.get().raw() as u32`, is marked as an integer's
@@ -454,6 +462,20 @@ fn walk_for(
     };
     let width = match register_read(&hi) {
         Some(name) => of_register(&name),
+        // Evaluated beside the body and not in it, where a `let` of the
+        // body is not known (issue 2158).
+        None if first_use(&hi, &plan.lets).is_some() => {
+            let (name, sp) = first_use(&hi, &plan.lets).unwrap();
+            return Err(err(
+                sp,
+                &format!(
+                    "the upper bound of a `for` that waits reads the `let` \
+                     `{name}`, and gives the counter its width where no \
+                     `let` is known: read the register in the bound, \
+                     `self.n.get().raw() as usize`"
+                ),
+            ));
+        }
         None => format!(
             "{{ let l = ({last_text}) as usize; \
              std::cmp::max(1, (usize::BITS - l.leading_zeros()) as usize) }}"
@@ -510,9 +532,9 @@ fn walk_for(
     };
     let nonempty: Vec<TokenTree> = format!(
         "({}) {} ({})",
-        text(&lo_int),
+        source(&lo_int),
         if closed { "<=" } else { "<" },
-        text(&hi_int)
+        source(&hi_int)
     )
     .parse::<TokenStream>()
     .unwrap()
@@ -598,6 +620,13 @@ fn walk(
 ) -> Result<Vec<(usize, Path)>, TokenStream> {
     let mut open = open;
     for st in sts {
+        // `let mut n` binds `n`.
+        let named = match st.get(1) {
+            Some(m) if is_ident(m, "mut") => &st[2..3.min(st.len())],
+            _ => &[],
+        };
+        plan.lets.extend(named.iter().map(|t| t.to_string()));
+        plan.lets.extend(bound_by(st));
         if is_wait(st) {
             let n = plan.states.len();
             plan.states.push(State {
@@ -833,6 +862,7 @@ pub(crate) fn lower(
         order: Vec::new(),
         counters: Vec::new(),
         first: counters,
+        lets: Vec::new(),
     };
     let open = walk(&mut plan, &sts, Vec::new())?;
     for (s, p) in open {
