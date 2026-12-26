@@ -602,6 +602,36 @@ port_end!(Pad, Pad, Copy + 'static);
 port_end!(Tx, Tx, crate::types::Transaction + 'static);
 port_end!(Rx, Rx, crate::types::Transaction + 'static);
 
+/// The widest index a bit may be chosen by where it can pass the end of
+/// its value: the value is extended to as many bits as the index has
+/// places, so this bounds a wire of 4096 bits (issue 2162).
+const MAX_INDEX_BITS: usize = 12;
+
+/// Whether the bit `a[i]` is at a place known to be past the end of the
+/// value: a number as wide as the value or wider. A memory's word is not
+/// a bit (issue 2162).
+fn past_end(a: &Expr, i: &Expr, l: &Lowered) -> bool {
+    let w = l.ewidth(a);
+    match i {
+        Expr::Num(k) => {
+            w > 0
+                && *k >= w as u128
+                && !matches!(a, Expr::Name(m) if l.is_mem(m))
+        }
+        _ => false,
+    }
+}
+
+/// A bit chosen by an index of more than `MAX_INDEX_BITS` bits where the
+/// index can pass the end of the value is refused, by name (issue 2162).
+fn refuse_wide_index(unit: &str, w: usize, k: usize) -> ! {
+    panic!(
+        "a bit of a value of {w} bits is chosen by an index of {k} bits in \
+         `{unit}`, which can pass the end of the value. Narrow the index to \
+         at most {MAX_INDEX_BITS} bits (issue 2162)"
+    )
+}
+
 thread_local! {
     /// The wires the last hoisting pass made, `slN`, with their widths:
     /// a name the lowered unit does not hold, read while that pass and
@@ -2838,8 +2868,32 @@ impl Lowered {
                 // memory's word and a one-bit value, which the
                 // emitters index as they are, stay as they are.
                 Expr::Index(a, i) => {
+                    let word = matches!(&**a, Expr::Name(m) if l.is_mem(m));
                     let a = go(a, l, t);
                     let i = b(i, t);
+                    // A bit past the end of its value is nought, as in
+                    // the Rust run, and neither emitter may write a
+                    // select out of range, which is `x` in Verilog and
+                    // an error in a VHDL simulation, even in a branch
+                    // not taken (issue 2162). A place that can be past
+                    // the end is chosen from the value extended by
+                    // noughts to as many bits as the index has places,
+                    // a wire, so that the select is always inside it.
+                    // An index that cannot pass the end keeps its text.
+                    // A place known to be past the end is the nought,
+                    // which the emitters write.
+                    if !word && !matches!(&*i, Expr::Num(_)) {
+                        let (w, k) = (l.ewidth(&a), l.ewidth(&i));
+                        if w > 0 && k > 0 && (k >= 64 || (1u64 << k) > w as u64)
+                        {
+                            if k > MAX_INDEX_BITS {
+                                refuse_wide_index(&l.name, w, k);
+                            }
+                            let ext =
+                                wire(Expr::Zext(Box::new(a), 1 << k), l, t);
+                            return Expr::Index(Box::new(ext), i);
+                        }
+                    }
                     let plain = matches!(&a, Expr::Name(_))
                         || matches!(&a, Expr::Index(m, _)
                             if matches!(&**m, Expr::Name(n) if l.is_mem(n)))
@@ -4742,6 +4796,9 @@ fn vexpr(e: &Expr, l: &Lowered) -> String {
                 "1'b0".into()
             }
         }
+        // A place known to be past the end of a value is nought, as in the
+        // Rust run (issue 2162).
+        Expr::Index(a, i) if past_end(a, i, l) => "1'b0".into(),
         Expr::Index(a, i) => format!("{}[{}]", vexpr(a, l), vexpr(i, l)),
         Expr::Slice(a, lo, len) => {
             format!("{}[{}:{}]", vexpr(a, l), lo + len - 1, lo)
@@ -5030,6 +5087,9 @@ fn hval(e: &Expr, w: usize, l: &Lowered) -> String {
         // `hoisted` resolves every cast and every mark of a `.raw()`
         // before an emitter sees it.
         Expr::Cast(a, _) | Expr::Raw(a) => hval(a, w, l),
+        // A place known to be past the end of a value is nought, as in the
+        // Rust run (issue 2162).
+        Expr::Index(a, i) if past_end(a, i, l) => "'0'".into(),
         // A word of a memory, or a bit of a value.
         Expr::Index(a, i) => match &**a {
             Expr::Name(m) if l.is_mem(m) => {
