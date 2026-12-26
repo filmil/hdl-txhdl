@@ -5294,7 +5294,8 @@ fn tr_if(
 /// `match v { pat => e, pat => { e } .. }` as a chain of conditions,
 /// as `select!` is (issue 496). An arm whose value is a block may end
 /// without a comma, as rustfmt writes it, so arms are split here and
-/// not on commas.
+/// not on commas. The comma of a turbofish, `slice::<2, 4>()`, ends no arm
+/// (issue 2166).
 fn tr_match(
     ts: &[TokenTree],
     subst: &[(String, String)],
@@ -5304,6 +5305,7 @@ fn tr_match(
     };
     let v = tr(&ts[1..ts.len() - 1], subst)?;
     let at: Vec<TokenTree> = arms.stream().into_iter().collect();
+    let mask = turbofish(&at);
     let mut split: Vec<(Vec<TokenTree>, Vec<TokenTree>)> = Vec::new();
     let mut i = 0;
     while i < at.len() {
@@ -5324,7 +5326,8 @@ fn tr_match(
         }
         let mut j = k;
         while j < at.len()
-            && !matches!(&at[j], TokenTree::Punct(p) if p.as_char() == ',')
+            && (mask[j]
+                || !matches!(&at[j], TokenTree::Punct(p) if p.as_char() == ','))
         {
             j += 1;
         }
