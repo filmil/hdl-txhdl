@@ -408,8 +408,10 @@ fn walk_for(
     if closed {
         after += 1;
     }
-    let lo = unwrapped(lo);
-    let hi = unwrapped(range[after..].to_vec());
+    // As the integers they are, where Rust compares them, and with a
+    // register's `.raw()` off, where the netlist counts with them.
+    let (lo_int, hi_int) = (uncast(lo), uncast(range[after..].to_vec()));
+    let (lo, hi) = (unwrapped(lo_int.clone()), unwrapped(hi_int.clone()));
     if lo.is_empty() || hi.is_empty() {
         return Err(err(
             span,
@@ -424,6 +426,14 @@ fn walk_for(
         (true, _) => format!("({})", text(&hi)),
         (false, Some(n)) => format!("(({}) - 1).raw()", text(&hi[..n])),
         (false, None) => format!("(({}) - 1)", text(&hi)),
+    };
+    // The same for the lowering: the last value of a bound that is still
+    // an integer, `self.n.get().raw() as u32`, is marked as an integer's
+    // own, which tells it from arithmetic the source does on one.
+    let last_net = if !closed && before_raw(&hi).is_none() && reads_raw(&hi) {
+        format!("{last_text}.raw()")
+    } else {
+        last_text.clone()
     };
     last_text
         .parse::<TokenStream>()
@@ -500,9 +510,9 @@ fn walk_for(
     };
     let nonempty: Vec<TokenTree> = format!(
         "({}) {} ({})",
-        text(&lo),
+        text(&lo_int),
         if closed { "<=" } else { "<" },
-        text(&hi)
+        text(&hi_int)
     )
     .parse::<TokenStream>()
     .unwrap()
@@ -529,7 +539,7 @@ fn walk_for(
     };
     // Entering: the counter to the low bound, and the set-up with the
     // variable as the low bound.
-    push_item(plan, &open, set_stmt(&reg, &lo, span));
+    push_item(plan, &open, set_stmt(&reg, &lo_int, span));
     for st in &sts[..first] {
         push_item(plan, &open, substituted(st, var, &lo));
     }
@@ -543,7 +553,7 @@ fn walk_for(
     // Going round: while the counter is short of the last value, the
     // counter plus one, the set-up with the variable as that, and back
     // to the body's first state; otherwise on.
-    let more: Vec<TokenTree> = format!("{reg} != {last_text}")
+    let more: Vec<TokenTree> = format!("{reg} != {last_net}")
         .parse::<TokenStream>()
         .unwrap()
         .into_iter()
@@ -1264,33 +1274,53 @@ fn register_read(ts: &[TokenTree]) -> Option<String> {
     }
 }
 
-/// A bound with its integer clothing off. A register's value is a
-/// `U`, and Rust's range wants an integer, so a bound on a register
-/// is written `self.name.get().raw() as usize`; the netlist compares
-/// the register itself, so the cast and the `raw` come off. The `raw`
-/// of a computed bound, `(self.n.get() - 4).raw() as usize`, stays: it
-/// cuts the bound to its own width, which a comparison with a wider
-/// counter or number would not (issue 2151).
-fn unwrapped(mut ts: Vec<TokenTree>) -> Vec<TokenTree> {
+/// A bound without the cast that Rust's range wants, `as usize`.
+fn uncast(mut ts: Vec<TokenTree>) -> Vec<TokenTree> {
     let n = ts.len();
     if n >= 2 && is_ident(&ts[n - 2], "as") && is_ident(&ts[n - 1], "usize") {
         ts.truncate(n - 2);
-        if let Some(n) = ends_in_raw(&ts) {
-            // A register read as it stands: a path, an index of it, and
-            // a call with nothing in it.
-            let read = |t: &TokenTree| match t {
-                TokenTree::Punct(p) => p.as_char() == '.',
-                TokenTree::Group(g) => {
-                    g.delimiter() == Delimiter::Bracket || g.stream().is_empty()
-                }
-                TokenTree::Ident(_) | TokenTree::Literal(_) => true,
-            };
-            if ts[..n].iter().all(read) {
-                ts.truncate(n);
-            }
-        }
     }
     ts
+}
+
+/// A bound, its cast off, with its integer clothing off. A register's
+/// value is a `U`, and Rust's range wants an integer, so a bound on a
+/// register is written `self.name.get().raw() as usize`; the netlist
+/// counts to the register itself, so the `raw` comes off. The `raw` of a
+/// computed bound, `(self.n.get() - 4).raw() as usize`, stays, and so
+/// does that of a call, `self.bound().raw()`: it cuts the bound to its own
+/// width, which a comparison with a wider counter or number would not
+/// (issue 2151).
+fn unwrapped(mut ts: Vec<TokenTree>) -> Vec<TokenTree> {
+    let Some(n) = ends_in_raw(&ts) else {
+        return ts;
+    };
+    // A register read as it stands: a path, an index of it, and `.get()`.
+    let path = |t: &TokenTree| match t {
+        TokenTree::Punct(p) => p.as_char() == '.',
+        TokenTree::Group(g) => g.delimiter() == Delimiter::Bracket,
+        TokenTree::Ident(_) | TokenTree::Literal(_) => true,
+    };
+    let get = n >= 2
+        && is_ident(&ts[n - 2], "get")
+        && matches!(&ts[n - 1], TokenTree::Group(g)
+                if g.delimiter() == Delimiter::Parenthesis
+                    && g.stream().is_empty());
+    if get && ts[..n - 2].iter().all(path) {
+        ts.truncate(n);
+    }
+    ts
+}
+
+/// Whether a bound has a `.raw()` anywhere in it.
+fn reads_raw(ts: &[TokenTree]) -> bool {
+    ts.iter().any(|t| match t {
+        TokenTree::Ident(_) => is_ident(t, "raw"),
+        TokenTree::Group(g) => {
+            reads_raw(&g.stream().into_iter().collect::<Vec<_>>())
+        }
+        _ => false,
+    })
 }
 
 /// Where the `.raw()` that ends a bound begins, if one ends it.

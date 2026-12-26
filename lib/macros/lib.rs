@@ -3181,9 +3181,26 @@ fn is_cheap(e: &str) -> bool {
 /// tells a name or a number from a computed value looks here, since the
 /// mark costs nothing in the netlist (issue 2151).
 fn under_raw(e: &str) -> &str {
-    e.strip_prefix("NlE::raw(")
-        .and_then(|x| x.strip_suffix(')'))
-        .unwrap_or(e)
+    let Some(inner) = e.strip_prefix("NlE::raw(") else {
+        return e;
+    };
+    // The parenthesis that closes the mark, outside every string, is to
+    // be the last character: the mark is on the whole expression then.
+    let (mut depth, mut quoted, mut escaped) = (0u32, false, false);
+    for (i, c) in inner.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            ')' if i + 1 == inner.len() => return &inner[..i],
+            ')' => return e,
+            _ => {}
+        }
+    }
+    e
 }
 
 /// How many times `name` is read as an identifier in `texts`.
@@ -3443,6 +3460,30 @@ mod side_tests {
         assert!(!side_bounded("F", "F : Fn () -> x :: Side"));
         assert!(side_bounded("S", "S : Trait < A > + Side"));
         assert!(!side_bounded("A", "const A : usize"));
+    }
+}
+
+#[cfg(test)]
+mod raw_tests {
+    use super::{is_cheap, under_raw};
+
+    /// The mark comes off when it is on the whole expression, one at a
+    /// time, and a parenthesis in a string closes nothing (issue 2151).
+    #[test]
+    fn a_mark_comes_off_the_whole_of_an_expression() {
+        let name = "NlE::Name(\"a\".to_string())";
+        let raw = format!("NlE::raw({name})");
+        assert_eq!(under_raw(name), name);
+        assert_eq!(under_raw(&raw), name);
+        assert_eq!(under_raw(&format!("NlE::raw({raw})")), raw);
+        let trailing = format!("{raw}.typed(true)");
+        assert_eq!(under_raw(&trailing), trailing);
+        let two = format!("{raw} + f({name})");
+        assert_eq!(under_raw(&two), two);
+        assert_eq!(under_raw("NlE::raw(f(\")\\\"\"))"), "f(\")\\\"\")");
+        assert!(is_cheap(&raw));
+        let sum = format!("NlE::bin(\"+\", {name}, {name})");
+        assert!(!is_cheap(&format!("NlE::raw({sum})")));
     }
 }
 
