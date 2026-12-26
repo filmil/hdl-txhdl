@@ -992,6 +992,7 @@ pub(crate) fn lower(
         }
     }
     let one = "NlE::Bits(1, \"1\".to_string())";
+    let ats: Vec<String> = (0..n).map(&at).collect();
     for net in nets {
         let mine: Vec<&(String, usize, String, String)> =
             comb.iter().filter(|(x, _, _, _)| *x == net).collect();
@@ -1022,11 +1023,8 @@ pub(crate) fn lower(
             // last set to, which its register holds. That is the run's
             // wire seen a cycle ahead, as the netlist's wires are: the
             // run sets it at the edge from what stood before the edge.
-            let mut sorted: Vec<&&(String, usize, String, String)> =
-                mine.iter().collect();
-            sorted.sort_by_key(|(_, k, _, _)| *k);
             let mut acc = ename(&format!("{net}_held"));
-            for (_, _, cond, e) in sorted.iter().rev() {
+            for (cond, e) in last_outside(&mine, &ats).iter().rev() {
                 acc = format!(
                     "NlE::Cond(Box::new({cond}), Box::new({e}), \
                      Box::new({acc}))"
@@ -1358,12 +1356,66 @@ fn before_raw(ts: &[TokenTree]) -> Option<usize> {
     }
     whole.then_some(n)
 }
-/// The terms of `e` taken apart at its top-level `&&`s: the Rust
-/// source of a netlist expression, `NlE::bin("&&", a, b)`, is `a` and
-/// `b`, each taken apart in turn; anything else is one term.
+/// The values an output is set to, each with its condition, in the order
+/// for a chain of choices, the outermost first. `sets` has them in the
+/// order the body makes them. The last value set in a turn is the
+/// output's, as in the run, so a set goes outside of each earlier one
+/// that may hold in the same turn, and one with the same condition takes
+/// the earlier one's place. The others, which exclude each other as two
+/// states do, stay in the order of the body (issue 2180).
+fn last_outside<'a>(
+    sets: &[&'a (String, usize, String, String)],
+    ats: &[String],
+) -> Vec<(&'a str, &'a str)> {
+    let mut chain: Vec<(&str, &str)> = Vec::new();
+    for (_, _, cond, e) in sets.iter().copied() {
+        let place = chain
+            .iter()
+            .position(|(c, _)| *c == cond.as_str() || !exclude(c, cond, ats))
+            .unwrap_or(chain.len());
+        chain.retain(|(c, _)| *c != cond.as_str());
+        chain.insert(place, (cond, e));
+    }
+    chain
+}
+
+/// Whether two conditions cannot hold at once, by their text: in each
+/// pair of their alternatives one has a term whose failure the other has,
+/// or the two are of different states, whose conditions `ats` has. What
+/// is not seen to exclude is taken to hold together.
+fn exclude(a: &str, b: &str, ats: &[String]) -> bool {
+    let fails = |a: &str, b: &str| {
+        conjuncts(a).iter().any(|t| {
+            t.strip_prefix("NlE::Not(Box::new(")
+                .and_then(|t| t.strip_suffix("))"))
+                .is_some_and(|t| implied(b, t))
+        })
+    };
+    let state = |e: &str| {
+        conjuncts(e)
+            .iter()
+            .find_map(|t| ats.iter().position(|at| at == t))
+    };
+    terms(a, "||").iter().all(|a| {
+        terms(b, "||").iter().all(|b| {
+            matches!((state(a), state(b)), (Some(j), Some(k)) if j != k)
+                || fails(a, b)
+                || fails(b, a)
+        })
+    })
+}
+
+/// The terms of `e` taken apart at its top-level `&&`s.
 fn conjuncts(e: &str) -> Vec<&str> {
+    terms(e, "&&")
+}
+
+/// The terms of `e` taken apart at its top-level `op`s: the Rust
+/// source of a netlist expression, `NlE::bin("&&", a, b)`, is `a` and
+/// `b` for `&&`, each taken apart in turn; anything else is one term.
+fn terms<'a>(e: &'a str, op: &str) -> Vec<&'a str> {
     let Some(inner) = e
-        .strip_prefix("NlE::bin(\"&&\", ")
+        .strip_prefix(&format!("NlE::bin(\"{op}\", "))
         .and_then(|s| s.strip_suffix(')'))
     else {
         return vec![e];
@@ -1387,8 +1439,8 @@ fn conjuncts(e: &str) -> Vec<&str> {
             ')' | ']' | '}' => depth -= 1,
             ',' if depth == 0 => {
                 let (a, b) = (&inner[..i], inner[i + 1..].trim_start());
-                let mut v = conjuncts(a);
-                v.extend(conjuncts(b));
+                let mut v = terms(a, op);
+                v.extend(terms(b, op));
                 return v;
             }
             _ => {}
@@ -1406,7 +1458,10 @@ fn implied(cond: &str, e: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{bits, conjuncts, drive_of, driven, implied, reg_name};
+    use super::{
+        bits, conjuncts, drive_of, driven, exclude, implied, last_outside,
+        reg_name,
+    };
 
     #[test]
     fn the_register_is_numbered_from_the_second_process() {
@@ -1445,5 +1500,48 @@ mod tests {
         let either = format!("NlE::bin(\"||\", {at}, {r})");
         assert!(!implied(&either, r));
         assert!(!implied(r, &both));
+    }
+
+    #[test]
+    fn a_later_set_goes_outside_of_one_it_may_hold_with() {
+        let and = |a: &str, b: &str| format!("NlE::bin(\"&&\", {a}, {b})");
+        let or = |a: &str, b: &str| format!("NlE::bin(\"||\", {a}, {b})");
+        let not = |a: &str| format!("NlE::Not(Box::new({a}))");
+        let ats = ["s0".to_string(), "s1".to_string()];
+        assert!(exclude("s0", "s1", &ats));
+        assert!(!exclude("s0", "s0", &ats));
+        assert!(!exclude("s0", &and("s0", "c"), &ats));
+        assert!(exclude(&and("s0", "c"), &and("s0", &not("c")), &ats));
+        assert!(exclude(&and("c", "d"), &not(&and("c", "d")), &ats));
+        assert!(!exclude("c", &not(&and("c", "d")), &ats));
+        // A tail of the first state and the second holds with either.
+        let tail = or("s1", &and("s0", &not("c")));
+        assert!(!exclude("s0", &tail, &ats));
+        assert!(!exclude("s1", &tail, &ats));
+        assert!(!exclude(&tail, "s1", &ats));
+        assert!(exclude(&and("s0", "c"), &tail, &ats));
+
+        let chain = |sets: &[(&str, &str)]| {
+            let sets: Vec<(String, usize, String, String)> = sets
+                .iter()
+                .map(|(c, e)| ("q".into(), 0, c.to_string(), e.to_string()))
+                .collect();
+            let sets: Vec<_> = sets.iter().collect();
+            last_outside(&sets, &ats)
+                .iter()
+                .map(|(_, e)| e.to_string())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        // States stay as the body has them.
+        assert_eq!(chain(&[("s0", "a"), ("s1", "b")]), "a b");
+        // The same condition: the later one alone.
+        assert_eq!(chain(&[("s0", "a"), ("s0", "b")]), "b");
+        // One under a path, and one for a tail.
+        let c = and("s0", "c");
+        assert_eq!(chain(&[("s0", "a"), (&c, "b")]), "b a");
+        assert_eq!(chain(&[("s0", "a"), (&tail, "b")]), "b a");
+        // The same condition again, after one it holds with.
+        assert_eq!(chain(&[("s0", "a"), (&c, "b"), ("s0", "d")]), "d b");
     }
 }
