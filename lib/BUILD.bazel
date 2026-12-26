@@ -129,6 +129,31 @@ _DIGIT_PLANTED = [
           "cat $(location lean/proofs/digit.lean) >> $@",
 ) for name, patch, _, _ in _DIGIT_PLANTED]
 
+# The model of the slice operands (issue 2112) with a run replayed in it,
+# whose expected outputs the test computes in Rust integers. Each planted
+# copy is a legal change that the replay's statement must refuse: the two
+# halves of the join swapped, and the slice of the middle one bit off.
+_SLICE_REPLAY_PLANTED = {
+    "order": "s/(«p».extractLsb' 0 8) ++ («p».extractLsb' 8 8)/(«p».extractLsb' 8 8) ++ («p».extractLsb' 0 8)/",
+    "bound": "s/«px».extractLsb' 4 8/«px».extractLsb' 5 8/",
+}
+
+[genrule(
+    name = "slice_operands_replay_wrong_" + which,
+    srcs = ["lean/slice_operands_replay.lean"],
+    outs = ["slice_operands_replay_wrong_%s.lean" % which],
+    cmd = "sed \"%s\" $< > $@ && ! cmp -s $< $@" % patch,
+) for which, patch in _SLICE_REPLAY_PLANTED.items()]
+
+lean_check(
+    name = "slice_operands_replay_test",
+    srcs = ["lean/slice_operands_replay.lean"],
+    rejects = {
+        ":slice_operands_replay_wrong_" + which: "proved that the proposition && runStates init replayInputs = replayExpected"
+        for which in _SLICE_REPLAY_PLANTED
+    },
+)
+
 lean_check(
     name = "lean_digit_proofs_test",
     srcs = [":lean_digit_proved"],

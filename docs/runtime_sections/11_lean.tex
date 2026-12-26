@@ -67,7 +67,9 @@ the whole of a drive; a choice on a name or a comparison between
 names, numbers and arithmetic; a bit of a name at a number below its
 width or at a name, and bit nought of a bitwise operator of two one-bit
 names; a slice of a name inside its width; a concatenation of two
-names; and an extension of a name to a wider width. Every name of the
+names or slices of names, and a slice of a name on either side of a
+comparison (issue 2112, \code{slice\_operands}); and an extension of a
+name to a wider width. Every name of the
 unit is written between Lean's guillemets, and the model's own names
 end in a prime.
 

@@ -2067,6 +2067,42 @@ impl<'a> Gate<'a> {
         }
     }
 
+    /// A name, or a slice of a name inside its width, as an operand of a
+    /// comparison or of a concatenation (issue 2112, `slice_operands`).
+    /// The slice is read as `value` reads one, by the same rule and the
+    /// same row: `len` is at least one and `lo + len` is at most the
+    /// width of the name, and the name is one the unit has. Anything else
+    /// is a name where one is required.
+    fn name_or_slice(&mut self, e: &Expr) -> Result<(), String> {
+        match e {
+            Expr::Slice(a, lo, len) => match &**a {
+                Expr::Name(n) => {
+                    self.name(n)?;
+                    if *len >= 1
+                        && lo
+                            .checked_add(*len)
+                            .is_some_and(|top| top <= self.width(n))
+                    {
+                        self.row("slice")
+                    } else {
+                        Err(format!(
+                            "a slice of {}, or past the top, as an operand",
+                            kind(a)
+                        ))
+                    }
+                }
+                // The netlist hoists a computed value into a wire before
+                // the gate looks, so what is sliced here is a name; this
+                // arm refuses whatever else comes.
+                a => Err(format!(
+                    "a slice of {}, or past the top, as an operand",
+                    kind(a)
+                )),
+            },
+            e => self.named(e),
+        }
+    }
+
     fn compare_op(op: &str) -> bool {
         matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=")
     }
@@ -2079,7 +2115,7 @@ impl<'a> Gate<'a> {
                 self.widened(x, *m)?;
                 self.row("compare_zext")?;
             }
-            a => self.named(a)?,
+            a => self.name_or_slice(a)?,
         }
         match b {
             Expr::Num(k) => self.num(*k)?,
@@ -2087,7 +2123,7 @@ impl<'a> Gate<'a> {
                 self.value(b, 0, false)?;
                 self.row("compare_bits")?;
             }
-            b => self.named(b)?,
+            b => self.name_or_slice(b)?,
         }
         self.row("compare")
     }
@@ -2571,8 +2607,8 @@ impl<'a> Gate<'a> {
                 a => Err(format!("a slice of {}, or past the top", kind(a))),
             },
             Expr::Cat(a, b) => {
-                self.named(a)?;
-                self.named(b)?;
+                self.name_or_slice(a)?;
+                self.name_or_slice(b)?;
                 self.row("cat")
             }
             // A comparison, one bit, extended by noughts to more (issue
