@@ -1123,6 +1123,10 @@ impl Expr {
     pub fn cast(a: Expr, n: usize) -> Expr {
         let a = match a {
             Expr::Bits(1, b) => Expr::Num(u128::from(b == "1")),
+            Expr::Raw(r) => match *r {
+                Expr::Bits(1, b) => Expr::Num(u128::from(b == "1")),
+                r => Expr::Raw(Box::new(r)),
+            },
             a => a,
         };
         match a {
@@ -1131,11 +1135,12 @@ impl Expr {
             a => Expr::Cast(Box::new(a), n),
         }
     }
-    /// `a.raw()`: a number or a literal as it is, and anything else
-    /// marked, since Rust cuts it to its own width there (issue 2151).
+    /// `a.raw()`: a number as it is, and anything else marked, since Rust
+    /// cuts it to its own width there and holds an integer from then on
+    /// (issue 2151).
     pub fn raw(a: Expr) -> Expr {
         match a {
-            Expr::Num(_) | Expr::Bits(..) | Expr::Raw(_) => a,
+            Expr::Num(_) | Expr::Raw(_) => a,
             a => Expr::Raw(Box::new(a)),
         }
     }
@@ -1152,6 +1157,7 @@ impl Expr {
         match self {
             Expr::Num(k) => Some(*k != 0),
             Expr::Bits(_, b) => Some(b.contains('1')),
+            Expr::Raw(a) => a.constant(),
             _ => None,
         }
     }

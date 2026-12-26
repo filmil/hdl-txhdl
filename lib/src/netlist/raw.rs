@@ -103,7 +103,10 @@ impl Lowered {
             // A named wire is declared at its value's own width, so it is
             // the cut. The lowering refuses a type on a `let`, so none is
             // wider than its value.
-            s.settle(e, true);
+            let held = s.settle(e, true);
+            if s.shifted(e, held) {
+                s.refuse_shifted(e);
+            }
         }
         for p in &mut procs {
             s.settle_body(&mut p.body);
@@ -155,7 +158,9 @@ impl Settler<'_> {
                 self.l.width(m)
             }
         };
-        if self.settle(e, false) == Held::Raw {
+        // A target of the value's own width is the cut by itself.
+        let alone = to > 0 && self.l.ewidth(e) == to;
+        if self.settle(e, alone) == Held::Raw {
             self.extend(e, to);
         }
     }
@@ -184,31 +189,54 @@ impl Settler<'_> {
     }
 
     /// Settles the marks in `e`, and says what Rust holds it as. `alone`
-    /// says that both languages size `e` by itself, whatever is around
-    /// it: a shift's amount and an index, by Verilog's rules and as
-    /// VHDL's `to_integer` of a value, and all of a named wire's value.
+    /// says that nothing wider than `e` is around it: a shift's amount and
+    /// an index, which both languages size by themselves, all of a named
+    /// wire's value, and all of what is driven into its own width.
     fn settle(&self, e: &mut Expr, alone: bool) -> Held {
         match e {
             Expr::Name(n) if self.raw.contains(n) => Held::Raw,
             Expr::Name(_) | Expr::Bits(..) => Held::Own,
             Expr::Num(_) => Held::Num,
             Expr::Raw(a) => {
-                self.settle(a, false);
+                match &mut **a {
+                    // The last value of a loop, `n - 1` of a bound that is
+                    // an integer. The loop writes it so, and reads it only
+                    // once its range holds a value, so nothing is borrowed.
+                    // No Rust source is this: an integer has no `.raw()`.
+                    Expr::Bin("-", n, one) if matches!(**one, Expr::Num(1)) => {
+                        self.settle(n, false);
+                    }
+                    a => {
+                        self.settle(a, false);
+                    }
+                }
                 if alone || !self.grows(a) {
                     *e = std::mem::replace(&mut **a, Expr::Num(0));
                 }
                 Held::Raw
             }
             // A cast is the value itself or a slice of it.
-            Expr::Cast(a, _) => {
-                self.settle(a, alone);
-                Held::Raw
+            Expr::Cast(a, n) => {
+                let held = self.settle(a, alone);
+                if !self.shifted(a, held) {
+                    return Held::Raw;
+                }
+                // A shifted number is one still, `(1 << i) as usize`, but
+                // for a cast that would cut it.
+                if *n < 32 {
+                    self.refuse_shifted(a);
+                }
+                held
             }
             Expr::Bin("<<" | ">>" | ">>>", a, b) => {
                 self.settle(b, true);
                 let held = self.settle(a, false);
-                if held == Held::Raw && matches!(e, Expr::Bin("<<", ..)) {
+                let left = matches!(e, Expr::Bin("<<", ..));
+                if held == Held::Raw && left {
                     self.refuse_arithmetic(e);
+                }
+                if self.shifted(e, held) && !left {
+                    self.refuse_shifted(e);
                 }
                 held
             }
@@ -224,22 +252,32 @@ impl Settler<'_> {
                 if matches!(op, "&&" | "||") {
                     return Held::Own;
                 }
+                let (sa, sb) = (self.shifted(a, ha), self.shifted(b, hb));
+                // Under `&` it takes the width of an integer beside it,
+                // and beside a typed value Rust has made it one of those.
+                let typed = ha == Held::Own || hb == Held::Own;
+                let masks = op == "&" && held == Held::Raw;
+                if (sa || sb) && !typed && !masks {
+                    self.refuse_shifted(if sa { a } else { b });
+                }
                 if held == Held::Raw {
                     match op {
                         "+" | "-" | "*" => self.refuse_arithmetic(e),
                         "&" => {
                             // `1 << i` takes the width of the integer
                             // beside it, by its number.
-                            if self.shifted(a, ha) {
+                            if sa {
                                 Self::size(a, self.l.ewidth(b));
                             }
-                            if self.shifted(b, hb) {
+                            if sb {
                                 Self::size(b, self.l.ewidth(a));
                             }
                             self.level(a, b);
                             self.fit(a, b);
                         }
-                        "|" | "^" => self.level(a, b),
+                        // VHDL gives a quotient the width of what is
+                        // divided, whatever the divisor's is.
+                        "|" | "^" | "/" | "%" => self.level(a, b),
                         _ => {}
                     }
                 }
@@ -274,7 +312,10 @@ impl Settler<'_> {
             }
             Expr::Cond(c, a, b) => {
                 self.settle(c, false);
-                let held = self.settle(a, false).with(self.settle(b, false));
+                let w = self.l.ewidth(a).max(self.l.ewidth(b));
+                let of = |x: &Expr| alone && self.l.ewidth(x) == w;
+                let (la, lb) = (of(a), of(b));
+                let held = self.settle(a, la).with(self.settle(b, lb));
                 if held == Held::Raw {
                     self.level(a, b);
                     self.number(e, held);
@@ -378,6 +419,21 @@ impl Settler<'_> {
             vexpr(e, self.l),
             self.l.name,
             w + 1
+        );
+    }
+
+    /// Refuses `e`, which has a number shifted by a value, `1 << i`, where
+    /// its width decides what comes out.
+    fn refuse_shifted(&self, e: &Expr) {
+        if !self.known {
+            return;
+        }
+        panic!(
+            "`{}` in `{}`: Rust shifts the number in the width of an \
+             integer, and the netlist has no width for it here. Give the \
+             number one, `U::<8>::from(1u8) << i.raw()` (issue 2151)",
+            vexpr(e, self.l),
+            self.l.name
         );
     }
 
