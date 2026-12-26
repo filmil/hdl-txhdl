@@ -175,13 +175,23 @@ const A: i64 = 5;
 const B: i64 = 9;
 const PAIR: &[i64; 2] = &[4, 6];
 
+/// A type that is another, so that a cast to it has angles.
+type Same<T> = T;
+
+#[derive(PartialEq)]
+struct Made {
+    on: bool,
+}
+
 /// The same function twice, as Rust has it and under `#[lower]`, which gives
 /// it back for the simulation: what the two return differs where an argument
 /// comes apart. Comparisons and shifts, whose angles are no type's; a place
 /// and a call after an argument; a reference to a sum; a sign; and types.
 macro_rules! forms {
     ($($(#[$m:meta])? $name:ident),*; $cmp:expr, $shift:expr, $deref:expr,
-     $sum:expr, $f:expr, $neg:expr, $ty:ty, $wide:ty) => {
+     $sum:expr, $f:expr, $neg:expr, $big:expr, $root:expr, $far:expr,
+     $alt:expr, $or:expr, $made:expr, $step:expr, $ty:ty, $wide:ty, $fun:ty, $any:ty,
+     $ptr:ty, $by:ty) => {
         $(
             // A closure is called where it is written, which is the form.
             #[allow(clippy::all)]
@@ -199,7 +209,16 @@ macro_rules! forms {
                 out.push(10 - $neg);
                 out.push(-$neg);
                 out.push($neg.abs());
-                out.push($sum as $wide as i64);
+                // 255 + 2 in eight bits is one, and 255 with 2 in them more.
+                out.push(i64::from($big as $wide));
+                // A path from the root after a `>`, which is no type's.
+                out.push(i64::from($root && false));
+                out.push($far + 1);
+                // A `>` that closes angles, before a `>=`.
+                out.push(i64::from(false as Same<bool> >= $alt));
+                // A comparison between commas, whose angle opens nothing.
+                let (lt, gt) = ((true < $alt, 0), (0, $or > true));
+                out.push(i64::from(lt.0) * 2 + i64::from(gt.1));
                 // Alone in its place: a value, an argument, a condition, an
                 // assignment, and the ends of a range.
                 let mut v = $sum;
@@ -211,10 +230,30 @@ macro_rules! forms {
                 for i in $neg..$sum {
                     out.push(i);
                 }
+                for i in $neg..=$sum {
+                    out.push(i);
+                }
+                v <<= $far;
+                v >>= $sum;
+                out.push(v);
+                // A literal of a struct, before a block, and a statement
+                // that ends itself.
+                if $made {
+                    out.push(2);
+                }
+                $step
+                out.push(3);
                 // A type, where types stand.
                 let t: Vec<Vec<$ty>> = vec![vec![Some(1)]];
                 let u = Vec::<$ty>::new();
+                let f: Option<$fun> = Some(|x| x + 1);
+                let b: Box<$any> = Box::new(1u8);
+                let by: $by = &9;
+                out.push(i64::from(*by));
+                out.push(i64::from((by as $ptr).is_null()));
                 out.push((t.len() + u.len()) as i64);
+                out.push(i64::from(f.map_or(0, |f| f(6))));
+                out.push(std::mem::size_of_val(&*b) as i64);
                 out
             }
         )*
@@ -223,7 +262,11 @@ macro_rules! forms {
 forms!(
     as_rust, #[lower] as_lowered;
     A < B && B > A, A << 1 >> 1, *PAIR, A + 2, |x: i64| x + 1, -3i64,
-    Option<u8>, u8
+    255i64 + 2, A < B || B > ::core::primitive::i64::MAX,
+    A << 1 >> ::core::primitive::u8::MIN, false || true, true || false,
+    Made { on: true } == Made { on: ON }, if A > B { unreachable!() },
+    Option<u8>, u8, fn(u8) -> u8, dyn Send + Sync,
+    *const u8, &u8
 );
 
 /// One macro gives its argument on to another, as an operand of its own.
@@ -243,16 +286,30 @@ macro_rules! inner {
 }
 outer!(1 + 2);
 
+/// A visibility that is left out, which comes as a group with nothing in it.
+macro_rules! seen {
+    ($v:vis $name:ident) => {
+        #[lower]
+        $v fn $name() -> i64 {
+            7
+        }
+    };
+}
+seen!(unseen);
+seen!(pub seen_by_all);
+
 #[test]
 fn a_function_is_given_back_with_its_operands() {
     assert_eq!(as_lowered(), as_rust());
     assert_eq!((nested(), NESTED), (4, 4));
+    assert_eq!((unseen(), seen_by_all()), (7, 7));
 }
 
 const TURNS: u8 = 3;
 
-/// Arguments that stand alone: the condition of a wait, a bound with a cast,
-/// and a value; and a comparison under a `!`.
+/// Forms that lowered before and still do: a condition after the bars of a
+/// wait, which has brackets, a bound with a cast, which stands alone, and a
+/// value; and an or under a `!`.
 macro_rules! alone {
     ($c:expr, $n:expr, $v:expr, $cmp:expr) => {
         #[derive(Trace, Default)]
@@ -261,6 +318,9 @@ macro_rules! alone {
             pub value: Reg<U<8>>,
             pub fails: Reg<U<8>>,
         }
+
+        /// The turns, the value and the count, as Rust has them.
+        const ALONE: [u128; 3] = [$n as u128, 7, if !$cmp { 1 } else { 0 }];
 
         #[lower]
         impl Unit for Alone {
@@ -295,7 +355,7 @@ fn an_argument_that_stands_alone_lowers() {
         sim.cycle();
     }
     stop();
-    assert_eq!(regs.map(|r| r.get().raw()), [3, 7, 0]);
+    assert_eq!(regs.map(|r| r.get().raw()), ALONE);
     let v = Alone::lowered("alone").verilog();
     for want in ["(for0 != 2'h2)", "(!(1'b0 || 1'b1))"] {
         assert!(v.contains(want), "no `{want}` in\n{v}");

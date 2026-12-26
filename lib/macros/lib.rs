@@ -1239,8 +1239,9 @@ use reserved::{escaped, reserved_by};
 // A process of several waits
 
 mod seq;
-// `#[named_type_params]`: type parameters given by name (#1899).
+// The arguments of a `macro_rules!` that a macro here reads (issue 2189).
 mod groups;
+// `#[named_type_params]`: type parameters given by name (#1899).
 mod named;
 
 /// `#[named_type_params]` on a struct: each type parameter `P` given by
