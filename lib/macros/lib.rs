@@ -2446,12 +2446,7 @@ fn turbofish(ts: &[TokenTree]) -> Vec<bool> {
                 mask[i] = true;
                 continue;
             }
-            let arrow = i > 0
-                && matches!(
-                    &ts[i - 1],
-                    TokenTree::Punct(q) if q.as_char() == '-'
-                );
-            if p.as_char() == '>' && depth > 0 && !arrow {
+            if p.as_char() == '>' && depth > 0 && !named::after_dash(ts, i) {
                 depth -= 1;
                 mask[i] = true;
                 continue;

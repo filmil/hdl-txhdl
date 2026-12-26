@@ -201,14 +201,19 @@ fn an_arm_ends_after_an_angle_that_compares_or_shifts() {
 struct By<T, const N: usize>(std::marker::PhantomData<T>);
 impl<T, const N: usize> By<T, N> {
     const NUM: usize = N;
+    const ODD: bool = N % 2 == 1;
 }
 
 /// The type of a function in the angles, whose `->` closes none of them
-/// (issue 2169): in an argument of a call, and in an arm.
+/// (issue 2169): in an argument of a call, in an arm, inside angles of its
+/// own that close together with the outer ones, and in the pattern of an
+/// arm, before its `=>`.
 #[derive(Trace, Default)]
 pub struct Arrow {
     pub arg: Reg<U<8>>,
     pub arm: Reg<U<8>>,
+    pub deep: Reg<U<8>>,
+    pub pat: Reg<U<8>>,
 }
 
 #[lower]
@@ -223,6 +228,14 @@ impl Unit for Arrow {
                 Bit::One => x + By::<fn(u8) -> Option<u8>, 5>::NUM,
                 Bit::Zero => x,
             });
+            self.deep.set(match c.get() {
+                Bit::One => x + By::<Option<fn(u8) -> Option<u8>>, 3>::NUM,
+                Bit::Zero => x,
+            });
+            self.pat.set(match c.get().to_bool() {
+                By::<fn(u8) -> u8, 7>::ODD => x + 1,
+                _ => x + 2,
+            });
             q.set(self.arg.get());
         }
     }
@@ -236,24 +249,23 @@ fn the_arrow_of_a_type_closes_no_angle() {
             let (c_out, c_in) = signal::<Bit, DefaultClock>();
             let (q_out, _q) = signal::<U<8>, DefaultClock>();
             let mut unit = Arrow::default();
-            let regs = [unit.arg, unit.arm];
+            let regs = [unit.arg, unit.arm, unit.deep, unit.pat];
             let mut sim = Running::new(unit.run((d_in, c_in), q_out));
             d_out.set(U::from(d));
             c_out.set(Bit::from(c));
             sim.cycle();
             stop();
-            let want = if c {
-                [d.wrapping_add(9), d.wrapping_add(5)]
-            } else {
-                [d, d]
-            };
-            assert_eq!(regs.map(|r| r.get().raw()), want.map(u128::from));
+            let add = if c { [9, 5, 3, 1] } else { [0, 0, 0, 2] };
+            let want = add.map(|n| u128::from(d.wrapping_add(n)));
+            assert_eq!(regs.map(|r| r.get().raw()), want);
         }
     }
     let v = Arrow::lowered("arrow").verilog();
     for want in [
         "arg <= (c ? (d + 8'h9) : d);",
         "arm <= ((c == 1'b1) ? (d + 8'h5) : d);",
+        "deep <= ((c == 1'b1) ? (d + 8'h3) : d);",
+        "? (d + 8'h1) : (d + 8'h2));",
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
