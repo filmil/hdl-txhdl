@@ -423,7 +423,7 @@ impl<
 /// whose turn it is has not been answered, which is what bounds how
 /// many bursts a peripheral has in flight.
 #[named_type_params(path = crate::bus::noc::bridge)]
-#[derive(Trace, Default)]
+#[derive(Trace)]
 pub struct PerBridge<
     const COL: usize,
     const ROW: usize,
@@ -446,6 +446,34 @@ pub struct PerBridge<
     pub turn: Reg<U<ID>>,
     /// Which local identifiers are out and not yet answered.
     pub busy: Reg<U<IDS>>,
+}
+
+/// What `#[derive(Default)]` wrote, with the rule `IDS >= 1 << ID` checked
+/// where the type is made: `busy` and the three memories are chosen by a
+/// local identifier of `ID` bits (issue 2165).
+impl<
+        const COL: usize,
+        const ROW: usize,
+        const X_BITS: usize,
+        const Y_BITS: usize,
+        const ADDR: usize,
+        const DATA: usize,
+        const STRB: usize,
+        const ID: usize,
+        const IDS: usize,
+    > Default
+    for PerBridge<COL, ROW, X_BITS, Y_BITS, ADDR, DATA, STRB, ID, IDS>
+{
+    fn default() -> Self {
+        const { assert!(IDS >= 1 << ID, "PerBridge: IDS must be at least 1 << ID") };
+        PerBridge {
+            sx: Default::default(),
+            sy: Default::default(),
+            oid: Default::default(),
+            turn: Default::default(),
+            busy: Default::default(),
+        }
+    }
 }
 // end{per}
 

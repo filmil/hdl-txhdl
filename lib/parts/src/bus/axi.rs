@@ -335,14 +335,15 @@ pub struct Answer<const I: usize> {
 ///
 /// `ADDR`, `DATA`, `STRB` and `ID` are the link's widths, which [`axi`]
 /// states. `IDS` is this unit's own: how many identifiers it hands out,
-/// so `1 << ID`, and therefore how many bursts may be in flight at
+/// so `1 << ID` at least, which is checked where the unit is made
+/// (issue 2165), and therefore how many bursts may be in flight at
 /// once. It is a parameter rather than a computation because
 /// `U<{1 << ID}>`
 /// needs nightly Rust, and it is the width of the register of
 /// outstanding identifiers, a bit each.
 // begin{hostunit}
 #[named_type_params(path = crate::bus::axi)]
-#[derive(Trace, Default)]
+#[derive(Trace)]
 pub struct AxiHost<
     const ADDR: usize,
     const DATA: usize,
@@ -356,6 +357,27 @@ pub struct AxiHost<
     pub next: Reg<U<ID>>,
     /// Which identifiers are outstanding, a bit each.
     pub busy: Reg<U<IDS>>,
+}
+
+/// What `#[derive(Default)]` wrote, with the rule `IDS >= 1 << ID` checked
+/// where the type is made: `busy` is chosen by an identifier of `ID` bits,
+/// so with fewer places than that the bit chosen could be past its end
+/// (issue 2165).
+impl<
+        const ADDR: usize,
+        const DATA: usize,
+        const STRB: usize,
+        const ID: usize,
+        const IDS: usize,
+    > Default for AxiHost<ADDR, DATA, STRB, ID, IDS>
+{
+    fn default() -> Self {
+        const { assert!(IDS >= 1 << ID, "AxiHost: IDS must be at least 1 << ID") };
+        AxiHost {
+            next: Default::default(),
+            busy: Default::default(),
+        }
+    }
 }
 
 #[lower]
