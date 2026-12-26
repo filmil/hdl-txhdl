@@ -1945,8 +1945,9 @@ lean_check(
 # The whole mesh of ex_mesh replayed in Lean (issue 2112), for the ties:
 # each node's column and row are constants of the mesh's, which the model
 # passes to the node as literals. Every node sends a request to the next
-# and a response three on, so that all twelve exits offer, as the replay
-# requires. Two planted copies, one for a tie of two bits and one for a
+# and a response three on, but for nodes 0 and 1, whose responses go to
+# nodes 4 and 3, so that two responses cross a column, and all twelve
+# exits offer, as the replay requires. Two planted copies, one for a tie of two bits and one for a
 # tie of one bit. The first gives node 1 the column 2, the literal
 # `0b01#2` of its call changed to `0b10#2` there only. The packet that
 # crosses the tied column is node 0's request for node 1, a packet for
@@ -1966,9 +1967,9 @@ genrule(
 _MESH_TOP_WRONG = {
     # Node 1's column, 1, becomes 2.
     "tie": "/let «r_nodes_1» := /s/«col» := 0b01#2/«col» := 0b10#2/",
-    # Node 3's row, 1, becomes 0: the response of node 0 for node 3, a
-    # packet for column 0 and row 1, goes south from node 0 and reaches
-    # node 3, whose switch compares the packet's row with its own, the
+    # Node 3's row, 1, becomes 0: the response of node 1 for node 3, a
+    # packet for column 0 and row 1, goes west into node 0, south from
+    # node 0 and reaches node 3, whose switch compares the packet's row with its own, the
     # tie. With the row 0 the packet's row is above it, so the switch
     # sends it on by a link and not by the exit, and `px_out_3` does not
     # offer it where the run saw it offered.
@@ -1988,24 +1989,17 @@ _MESH_TOP_WRONG = {
     # the planted model does not, and the data at `qx_out_0` differs.
     "join_req": "/let «r_req» := «MeshNodes0Req»/s/«s_in_data» := i'.«qsi_data»\\(.*\\)«e_in_data» := i'.«qei_data»/«s_in_data» := i'.«qei_data»\\1«e_in_data» := i'.«qsi_data»/",
     # The response switch's south and local data joins swapped. The
-    # response of node 0 for node 3 enters node 0 by its local input and
-    # the response of node 3 for node 0 enters by its south input, one
-    # hop. As for the request switch, each valid stays with its input and
-    # the data is the other input's. The first difference is on edge 1,
-    # where the planted model offers a packet at `px_out_0` that the run
-    # does not offer until edge 2; on edge 2 the run offers the response
-    # of node 0 at `px_out_3` and the planted model does not, and the data
-    # at `px_out_0` differs. The east and west joins of the response
-    # switches carry no traffic in this run, since every response goes
-    # from node k to node k+3, and no plant touches them.
+    # response of node 0 for node 4 enters node 0 by its local input and
+    # leaves east, and the response of node 3 for node 0 enters by its
+    # south input, one hop. As for the request switch, each valid stays
+    # with its input and the data is the other input's.
     "join_rsp": "/let «r_rsp» := «MeshNodes0Rsp»/s/«s_in_data» := i'.«psi_data»\\(.*\\)«x_in_data» := i'.«pxi_data»/«s_in_data» := i'.«pxi_data»\\1«x_in_data» := i'.«psi_data»/",
     # The response switch's east and south data joins swapped, on node 0
     # (issue 2156). The response of node 1 for node 3 goes west out of
     # node 1 and enters node 0 by its east input, and is sent south; the
     # response of node 3 for node 0 enters by its south input and leaves
     # by the exit. Each valid stays with its input and the data is the
-    # other input's, so the planted model first differs from the run on an
-    # edge the BUILD comment of this plant states once the run is measured.
+    # other input's.
     "join_rsp_ew": "/let «r_rsp» := «MeshNodes0Rsp»/s/«s_in_data» := i'.«psi_data»\\(.*\\)«e_in_data» := i'.«pei_data»/«s_in_data» := i'.«pei_data»\\1«e_in_data» := i'.«psi_data»/",
 }
 
