@@ -453,6 +453,85 @@ fn g_bitwise_bit() -> Lowered {
     )
 }
 
+/// A sum inside a sum (issue 2112, `arith_nested`), of four-bit names: on
+/// the left, on the right, driven into less, and with a number wider than
+/// the name beside it; one of two-bit names beside a wider name, driven
+/// into its own two bits; and one of one-bit names. None drives more bits
+/// than an inner sum has.
+fn g_arith_nested() -> Lowered {
+    let ab = || bin("+", n("a"), n("b"));
+    unit(
+        "arith_nested",
+        &[("r", 4)],
+        &[("a", 4), ("b", 4), ("c", 4), ("d", 2), ("f", 1)],
+        &[
+            ("cut", 4),
+            ("right", 4),
+            ("less", 2),
+            ("number", 4),
+            ("inner", 2),
+            ("one", 1),
+        ],
+        Vec::new(),
+        vec![
+            drive("r", n("a")),
+            drive("cut", bin("+", ab(), n("c"))),
+            drive("right", bin("+", n("c"), ab())),
+            drive("less", bin("+", ab(), n("c"))),
+            drive("number", bin("+", bin("+", n("a"), num(20)), n("b"))),
+            // The carry of `d + d` is evaluated, at four bits, and is past
+            // the two that are driven.
+            drive("inner", bin("+", n("c"), bin("+", n("d"), n("d")))),
+            drive("one", bin("+", bin("+", n("f"), n("f")), n("f"))),
+        ],
+    )
+}
+
+/// The Verilog of a nested sum casts nothing, so by its own rule a wider
+/// target would keep the carry of the inner one, which the Rust run cuts.
+/// That is why the gate refuses it there.
+#[test]
+fn a_nested_sum_is_written_without_a_width() {
+    let e = bin("+", bin("+", n("a"), n("b")), n("c"));
+    let v = super::super::vexpr(&e, &g_arith_nested());
+    assert_eq!(v, "((a + b) + c)");
+}
+
+/// `~` of a name as an operand of a sum (issue 2112, `arith_not`), which
+/// is how a value is negated: at the width of the name, and driven into
+/// less; and of a one-bit name, alone and as a branch of a one-bit choice.
+fn g_arith_not() -> Lowered {
+    let neg = |x: &str| bin("+", Expr::Not(Box::new(n(x))), num(1));
+    unit(
+        "arith_not",
+        &[("r", 4)],
+        &[("a", 4), ("b", 4), ("f", 1)],
+        &[
+            ("minus", 4),
+            ("less", 4),
+            ("low", 2),
+            ("one", 1),
+            ("pick", 1),
+        ],
+        Vec::new(),
+        vec![
+            drive("r", n("a")),
+            drive("minus", neg("a")),
+            drive("less", bin("+", n("a"), neg("b"))),
+            drive("low", neg("a")),
+            drive("one", neg("f")),
+            drive(
+                "pick",
+                Expr::Cond(
+                    Box::new(n("f")),
+                    Box::new(n("f")),
+                    Box::new(neg("f")),
+                ),
+            ),
+        ],
+    )
+}
+
 fn g_checks() -> Lowered {
     unit(
         "checks",
@@ -1217,6 +1296,16 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         include_str!("../../../lean/bitwise_bit.lean"),
     ),
     (
+        "arith_nested",
+        g_arith_nested,
+        include_str!("../../../lean/arith_nested.lean"),
+    ),
+    (
+        "arith_not",
+        g_arith_not,
+        include_str!("../../../lean/arith_not.lean"),
+    ),
+    (
         "checks",
         g_checks,
         include_str!("../../../lean/checks.lean"),
@@ -1396,6 +1485,8 @@ fn every_row_of_the_gate_has_a_golden() {
         "cond_operator",
         "cond_bit",
         "bitwise_bit",
+        "arith_nested",
+        "arith_not",
         "check",
         "name",
         "bits",
@@ -3272,10 +3363,140 @@ refused!(
     "where a name is required",
     drives_count(bin("<", num(1), num(2)))
 );
+/// `(count - step) + count` and its like, for each operator that is not
+/// admitted inside a sum.
+#[test]
+fn no_operator_but_a_sum_is_inside_a_sum() {
+    for op in ["-", "*", "/", "%", "&", "|", "^", "<<", ">>"] {
+        refuses(
+            drives_count(bin("+", bin(op, n("count"), n("step")), n("count"))),
+            &format!("`{op}` as an operand of arithmetic"),
+        );
+    }
+}
+/// `count * (count + step)` and its like, for each operator that takes no
+/// sum.
+#[test]
+fn a_sum_is_inside_no_operator_but_a_sum() {
+    let sum = || bin("+", n("count"), n("step"));
+    for op in ["-", "*", "/", "%"] {
+        refuses(
+            drives_count(bin(op, n("count"), sum())),
+            "`+` as an operand of arithmetic",
+        );
+    }
+    // At one bit, where a bitwise operator takes nested operands: the sum
+    // is what is refused, and not a width.
+    let one = || bin("+", n("f"), num(1));
+    let driven = |e: Expr| {
+        with(|u| {
+            u.ports.push(("f".to_string(), Kind::In, 1, "clk"));
+            u.ports.push(("q".to_string(), Kind::Out, 1, "clk"));
+            push(u, drive("q", e));
+        })
+    };
+    for op in ["&", "|", "^"] {
+        for e in [bin(op, n("f"), one()), bin(op, one(), n("f"))] {
+            refuses(
+                driven(e),
+                "`+` as an operand of a nested bitwise operator",
+            );
+        }
+    }
+    for op in ["<<", ">>"] {
+        for e in [bin(op, sum(), n("step")), bin(op, n("count"), sum())] {
+            refuses(drives_count(e), "`+` where a name is required");
+        }
+    }
+}
+refused!(
+    a_sum_of_a_choice,
+    "a choice as an operand of arithmetic",
+    drives_count(bin(
+        "+",
+        Expr::Cond(
+            Box::new(n("step")),
+            Box::new(n("count")),
+            Box::new(n("step"))
+        ),
+        n("count")
+    ))
+);
+refused!(
+    an_inner_sum_of_two_numbers,
+    "`+` as an operand of arithmetic",
+    drives_count(bin("+", bin("+", num(1), num(2)), n("count")))
+);
 refused!(
     an_operand_of_arithmetic,
     "as an operand of arithmetic",
-    drives_count(bin("+", Expr::Not(Box::new(n("count"))), n("count")))
+    drives_count(bin("-", Expr::Not(Box::new(n("count"))), n("count")))
+);
+/// `~step + b`, where `step` has two bits.
+fn not_step_and(b: Expr) -> Expr {
+    bin("+", Expr::Not(Box::new(n("step"))), b)
+}
+/// `(count + step) + count`, whose sums are four bits wide.
+fn nested_count() -> Expr {
+    bin("+", bin("+", n("count"), n("step")), n("count"))
+}
+refused!(
+    a_nested_sum_driven_wider,
+    "a sum inside a sum that drives more bits",
+    output_of(5, nested_count())
+);
+refused!(
+    a_narrow_sum_on_the_right_of_a_wider_name,
+    "a sum inside a sum that drives more bits",
+    drives_count(bin("+", n("count"), bin("+", n("step"), n("step"))))
+);
+refused!(
+    a_narrow_sum_two_deep,
+    "a sum inside a sum that drives more bits",
+    drives_count(bin(
+        "+",
+        bin("+", bin("+", n("step"), n("step")), n("count")),
+        n("count")
+    ))
+);
+refused!(
+    a_nested_sum_as_a_branch_driven_wider,
+    "a sum inside a sum that drives more bits",
+    chosen(5, n("count"), nested_count())
+);
+refused!(
+    a_not_in_a_sum_driven_wider,
+    "`~` of a name narrower than the sum it is in",
+    drives_count(not_step_and(num(1)))
+);
+refused!(
+    a_not_in_a_sum_beside_a_wider_name,
+    "`~` of a name narrower than the sum it is in",
+    output_of(2, not_step_and(n("count")))
+);
+refused!(
+    a_not_in_a_sum_beside_a_wider_number,
+    "`~` of a name narrower than the sum it is in",
+    output_of(2, not_step_and(num(5)))
+);
+refused!(
+    a_not_in_an_inner_sum_of_a_wider_one,
+    "`~` of a name narrower than the sum it is in",
+    output_of(2, bin("+", n("count"), not_step_and(num(1))))
+);
+refused!(
+    a_not_in_a_sum_as_a_branch,
+    "`~` under an operator as a branch",
+    chosen(2, n("step"), not_step_and(num(1)))
+);
+refused!(
+    a_not_of_a_sum_in_a_sum,
+    "`!` or `~` as an operand of arithmetic",
+    drives_count(bin(
+        "+",
+        Expr::Not(Box::new(bin("+", n("count"), num(1)))),
+        n("count")
+    ))
 );
 refused!(
     a_wide_bitwise_condition,
@@ -3329,38 +3550,45 @@ fn chosen(w: usize, a: Expr, b: Expr) -> Lowered {
         push(u, drive("q", Expr::Cond(c, Box::new(a), Box::new(b))));
     })
 }
+/// The counter with an output `q` of `w` bits that is `e`.
+fn output_of(w: usize, e: Expr) -> Lowered {
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, w, "clk"));
+        push(u, drive("q", e));
+    })
+}
 /// `f & ~f`, of one bit.
 fn f_and_not_f() -> Expr {
     bin("&", n("f"), Expr::Not(Box::new(n("f"))))
 }
 refused!(
     a_branch_with_a_not_driven_wider,
-    "`~` in a bitwise operator as a branch",
+    "`~` under an operator as a branch",
     chosen(4, n("f"), f_and_not_f())
 );
 refused!(
     a_branch_with_a_not_nested_deeper,
-    "`~` in a bitwise operator as a branch",
+    "`~` under an operator as a branch",
     chosen(4, n("f"), bin("|", n("f"), f_and_not_f()))
 );
 refused!(
     a_branch_with_a_not_under_an_exclusive_or,
-    "`~` in a bitwise operator as a branch",
+    "`~` under an operator as a branch",
     chosen(4, n("f"), bin("^", n("f"), Expr::Not(Box::new(n("f")))))
 );
 refused!(
     a_branch_with_a_not_beside_a_wider_one,
-    "`~` in a bitwise operator as a branch",
+    "`~` under an operator as a branch",
     chosen(1, f_and_not_f(), n("count"))
 );
 refused!(
     a_branch_with_a_not_beside_a_wider_number,
-    "`~` in a bitwise operator as a branch",
+    "`~` under an operator as a branch",
     chosen(1, f_and_not_f(), num(5))
 );
 refused!(
     an_inner_branch_with_a_not_in_a_wider_choice,
-    "`~` in a bitwise operator as a branch",
+    "`~` under an operator as a branch",
     chosen(
         1,
         n("count"),
@@ -3384,8 +3612,12 @@ refused!(
     )
 );
 // Verilog sizes a `~` under a sum or a shift by the choice's context too.
-// `inverts` does not look under those: the rules for operands refuse them
-// first. The sum is the first operand, so that the reason is the sum's.
+// Inside a bitwise operator the rule for its operands refuses both before
+// `inverts` looks. The sum is the first operand, so that the reason is the
+// sum's. A sum that is the branch itself is refused in any choice wider than
+// one bit, as `a_not_in_a_sum_as_a_branch` has it at the width of the name.
+// Where the choice is wider than the name, the sum's own rule refuses it
+// first, with the reason here.
 /// `count + ~count`.
 fn count_plus_not_count() -> Expr {
     bin("+", n("count"), Expr::Not(Box::new(n("count"))))
@@ -3410,7 +3642,7 @@ refused!(
 );
 refused!(
     a_branch_that_is_a_sum_with_a_not,
-    "`!` or `~` as an operand of arithmetic",
+    "`~` of a name narrower than the sum it is in",
     chosen(8, count_plus_not_count(), n("count"))
 );
 refused!(
