@@ -69,6 +69,11 @@ answer then, and under \code{\&}, where the number is cut. So arithmetic
 comes first, at the width it needs, and \code{.raw()} last:
 \code{(x.zext::<5>() + 1).raw()} and not \code{x.raw() + 1}.
 
+A number shifted by a value, \code{1 << i.raw()}, has no width either. It
+takes one from what it is driven into, or from the integer it masks,
+\code{x.raw() \& (1 << i.raw())}. Anywhere else it is refused, and so is a
+number shifted right: \code{U::<8>::from(1u8) << i.raw()} says the width.
+
 \lstinputlisting[caption={\code{lib/src/netlist.rs}.},label={lst:r-netlist}]{lib/src/netlist.rs}
 
 \lstinputlisting[caption={\code{lib/src/netlist/raw.rs}.},label={lst:r-raw}]{lib/src/netlist/raw.rs}

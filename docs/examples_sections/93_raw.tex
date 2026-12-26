@@ -15,7 +15,7 @@ extends that wire where it goes into the register. VHDL needs the same
 two, since it does not assign four bits to eight.
 
 The adder below takes two values, the sum expected of them and a length.
-It sends the sum, or 255 when it is not the one expected, four times fewer
+It sends the sum, or 255 when it is not the one expected, four fewer times
 than the length says. The bound of that loop, \code{(self.len.get() -
 4).raw() as usize}, is computed, so it has wires as well, \code{sl1} for
 the test on entering the loop and \code{sl2} for its last value. A length

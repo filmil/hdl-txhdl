@@ -9,7 +9,7 @@
 //!
 //! The adder takes two values, the sum that is expected, eight bits
 //! wide, and a length. It sends the sum, or 255 when it is not the one
-//! expected, four times fewer than the length says: a loop whose bound
+//! expected, four fewer times than the length says: a loop whose bound
 //! is computed, and holds no turn for a length of four. The run is
 //! checked against the netlist under nvc and Verilator.
 use txhdl::comp::trace::{stop, Wave};
