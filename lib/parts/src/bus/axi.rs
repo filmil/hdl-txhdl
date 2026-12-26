@@ -334,13 +334,13 @@ pub struct Answer<const I: usize> {
 /// Written in the lowered subset, so it is a netlist too.
 ///
 /// `ADDR`, `DATA`, `STRB` and `ID` are the link's widths, which [`axi`]
-/// states. `IDS` is this unit's own: how many identifiers it hands out,
-/// so `1 << ID` at least, which is checked where the unit is made
-/// (issue 2165), and therefore how many bursts may be in flight at
-/// once. It is a parameter rather than a computation because
-/// `U<{1 << ID}>`
-/// needs nightly Rust, and it is the width of the register of
-/// outstanding identifiers, a bit each.
+/// states. `IDS` is this unit's own: the width of the register of
+/// outstanding identifiers, a bit each. It is `1 << ID` at least, which
+/// is checked where the unit is made (issue 2165), and that many
+/// identifiers are handed out, so that many bursts may be in flight at
+/// once; with more places than that, the places above are never chosen.
+/// It is a parameter rather than a computation because `U<{1 << ID}>`
+/// needs nightly Rust.
 // begin{hostunit}
 #[named_type_params(path = crate::bus::axi)]
 #[derive(Trace)]
@@ -357,27 +357,6 @@ pub struct AxiHost<
     pub next: Reg<U<ID>>,
     /// Which identifiers are outstanding, a bit each.
     pub busy: Reg<U<IDS>>,
-}
-
-/// What `#[derive(Default)]` wrote, with the rule `IDS >= 1 << ID` checked
-/// where the type is made: `busy` is chosen by an identifier of `ID` bits,
-/// so with fewer places than that the bit chosen could be past its end
-/// (issue 2165).
-impl<
-        const ADDR: usize,
-        const DATA: usize,
-        const STRB: usize,
-        const ID: usize,
-        const IDS: usize,
-    > Default for AxiHost<ADDR, DATA, STRB, ID, IDS>
-{
-    fn default() -> Self {
-        const { assert!(IDS >= 1 << ID, "AxiHost: IDS must be at least 1 << ID") };
-        AxiHost {
-            next: Default::default(),
-            busy: Default::default(),
-        }
-    }
 }
 
 #[lower]
@@ -507,6 +486,32 @@ impl<
 }
 
 // end{hostunit}
+
+/// What `#[derive(Default)]` wrote, with the rule `IDS >= 1 << ID` checked
+/// where the type is made: `busy` is chosen by an identifier of `ID` bits,
+/// so with fewer places than that the bit chosen could be past its end
+/// (issue 2165). It is outside the excerpt above, which is the unit.
+impl<
+        const ADDR: usize,
+        const DATA: usize,
+        const STRB: usize,
+        const ID: usize,
+        const IDS: usize,
+    > Default for AxiHost<ADDR, DATA, STRB, ID, IDS>
+{
+    fn default() -> Self {
+        const {
+            assert!(
+                ID < usize::BITS as usize && IDS >= 1 << ID,
+                "AxiHost: IDS must be at least 1 << ID"
+            )
+        };
+        AxiHost {
+            next: Default::default(),
+            busy: Default::default(),
+        }
+    }
+}
 
 /// The peripheral side of a link, as a unit: the piece that merges
 /// the two address channels into one stream of requests, hands the

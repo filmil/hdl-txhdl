@@ -2079,8 +2079,9 @@ fn station_text(name: &str, n: usize) -> String {
          /// its take: its cell is free, and taking it either completes\n\
          /// nothing or completes the line sent this cycle, so an input never\n\
          /// waits on another's cell, only on its own or on the output's\n\
-         /// room. The tag has two bits at least. Written in the lowered\n\
-         /// subset, so it is a netlist too.\n\
+         /// room. The tag is stated to have two bits at least, and only\n\
+         /// `L == 1 << TB` is checked. Written in the lowered subset, so it\n\
+         /// is a netlist too.\n\
          // begin{{state}}\n\
          #[derive(Trace)]\n\
          pub struct {name}<\n    const TB: usize,\n    const L: usize,\n{tparams}\n> {{\n\
@@ -2100,7 +2101,7 @@ fn station_text(name: &str, n: usize) -> String {
          \x20   fn default() -> Self {{\n\
          \x20       const {{\n\
          \x20           assert!(\n\
-         \x20               L == 1 << TB,\n\
+         \x20               TB < usize::BITS as usize && L == 1 << TB,\n\
          \x20               \"{name}: L must be 1 << TB\"\n\
          \x20           )\n\
          \x20       }};\n\
