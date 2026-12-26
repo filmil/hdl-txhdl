@@ -1734,6 +1734,34 @@ pub fn instance(unit: Lowered, name: &str, args: &[(&str, &str)]) -> Instance {
 }
 
 impl Lowered {
+    /// This unit with one drive of each output in a process, the last. An
+    /// output set twice in a turn has the last value, as in the run and as
+    /// a register, whose drives come in their order; two drives would be
+    /// two drivers. Done here and not by `#[lower]`, since a `for` is
+    /// unrolled by then (issue 2180). Only for the outputs: a channel's
+    /// nets are a handshake, of which no drive may go unseen.
+    pub fn last_set(mut self) -> Self {
+        let mut procs = std::mem::take(&mut self.procs);
+        for p in &mut procs {
+            let mut later: Vec<String> = Vec::new();
+            let mut body = Vec::new();
+            for s in std::mem::take(&mut p.body).into_iter().rev() {
+                if let Stmt::Drive(Target::Name(t), _) = &s {
+                    if self.is_out(t) {
+                        if later.contains(t) {
+                            continue;
+                        }
+                        later.push(t.clone());
+                    }
+                }
+                body.push(s);
+            }
+            body.reverse();
+            p.body = body;
+        }
+        self.procs = procs;
+        self
+    }
     /// This unit with every reference to a renamed field written as
     /// the netlist names it. The declarations already are: they come
     /// from [`Fields::fields`], which the derive writes with the
@@ -3107,6 +3135,11 @@ impl Lowered {
         self.fields
             .iter()
             .any(|(n, k, _, _)| *n == t && *k == Some(Kind::Reg))
+    }
+    fn is_out(&self, t: &str) -> bool {
+        self.ports
+            .iter()
+            .any(|(n, k, _, _)| n == t && *k == Kind::Out)
     }
     fn is_mem(&self, t: &str) -> bool {
         self.fields

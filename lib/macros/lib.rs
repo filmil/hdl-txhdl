@@ -9024,6 +9024,8 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
          // name Rust knows, since `#[lower]` reads the `impl` and\n\
          // never sees the struct; this writes the netlist's name in.\n\
          .renamed(<Self as ::txhdl::netlist::Fields>::RENAMES)\n\
+         // Of two sets of an output in a turn, the last (issue 2180).\n\
+         .last_set()\n\
          // And nothing may take a clock's name, which is a port of the\n\
          // module the netlist adds by itself (issue 367).\n\
          .checked()\n\

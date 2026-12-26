@@ -463,6 +463,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# An output set more than once in a turn has the last value: the netlist is
+# evaluated beside the Rust run (issue 2180).
+rust_test(
+    name = "last_set_test",
+    srcs = ["tests/last_set.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # A `let mut` assigned under an `if`: the netlist is evaluated for every
 # input and held to the Rust run (issue 2167).
 rust_test(
