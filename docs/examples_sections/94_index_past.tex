@@ -1,0 +1,40 @@
+% SPDX-License-Identifier: Apache-2.0
+\section{A Bit Past the End}
+\label{sec:x-index-past}
+
+A bit chosen by a value, \code{x.get().bit(i.get().raw() as usize)}, can
+pass the end of \code{x}: here \code{x} has six bits and \code{i} three,
+so \code{i} runs from nought to seven, and places six and seven are past
+the end of \code{x}. The Rust run gives nought for a place past the end.
+A Verilog simulator with four states gives \code{x} for such a select,
+and VHDL checks the index, so nvc stops the simulation; Verilator has two
+states and reads the select as nought. It is nvc's check that fails
+without the fix. The lowering chooses the bit from \code{x} extended by
+noughts to the eight places \code{i} can name, a wire, and the select is
+always inside it (issue 2162). Where \code{i} names the value exactly, as
+it does the eight bits of \code{y}, there is no wire and the text is as
+it was.
+
+Both bits are on output ports, \code{short} the bit of \code{x} and
+\code{whole} the bit of \code{y}, so that the build traces and replays
+both. The run takes every place of \code{i} in turn, twice. The first
+time every bit of \code{x} is set, so that a bit past its end is the only
+nought in \code{short}. The second time \code{x} has bits of both kinds,
+and so does \code{y}, and neither is the same read from either end, so
+that a bit chosen from the wrong place, or an \code{x} that is ignored,
+shows. The build checks the netlist against the run under nvc and
+Verilator (issue 2172).
+
+\begin{figure}[htbp]
+\centering
+\input{index_past_timing.tex}
+\caption{The place \code{i} going from nought to seven, twice, and the
+two bits chosen by it: \code{short} is the bit of \code{x} and is nought
+at six and seven, \code{whole} is the bit of \code{y} and follows its
+pattern.}
+\label{fig:x-index-past}
+\end{figure}
+
+\lstinputlisting[caption={\code{ex\_index\_past.rs}. Run with \code{bazel run //lib/examples:ex\_index\_past}.},label={lst:x-index-past}]{lib/examples/ex_index_past.rs}
+
+\lstinputlisting[style=ascii,caption={What \code{ex\_index\_past} printed when the build ran it: each place and the bits chosen by it, for both values of \code{x}, then the Verilog, with the wire that the place past the end of \code{x} is chosen from.},label={lst:x-index-past-out}]{out_index_past.txt}
