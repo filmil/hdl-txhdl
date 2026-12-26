@@ -59,6 +59,7 @@ ex_ports	ports	admitted	model elaborated; replayed over a run of its own, where 
 ex_ports	ports_diff	admitted	replayed alone; a sender's data changed where it offers
 ex_queue	queue4	admitted	replayed; its full flag no longer held, or never set
 ex_range	classify	admitted	replayed; the end of the digits one off
+ex_raw	adder	a value hoisted into a temporary	a value the netlist hoists into a temporary
 ex_regs	tallies	a synchroniser or an array of registers	a synchroniser's registers or an array of registers
 ex_rename	queue	admitted	replayed; push increment changed from 1 to 2
 ex_repeat	repeater	an expression form outside the table	the number 0 where a name is required

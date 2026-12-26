@@ -51,4 +51,31 @@ children instantiates, the runtime's buffer of two; the ports sidecar
 a testbench generator reads; and, first in the file, the structural
 skeleton from the trace walk, which sees fields only.
 
+\code{.raw()} has a pass of its own, in \code{netlist/raw.rs}, run once
+every width is known (issue~2151). In Rust \code{(x + y).raw()} is an
+integer made of a sum that has lost its carry, so a wider register, or a
+wider value beside it, does not bring the carry back. A computed value
+that could have more bits in a wider place becomes a wire of its own
+width, \code{sl0}, and the rest stay as they are: a name, a slice, an
+\code{\&} of two names, and a shift's amount or an index, which both
+languages size by themselves. An integer that goes into another width is
+extended or cut there.
+
+The pass refuses what the netlist cannot follow, and says what to write:
+\code{+}, \code{-}, \code{*}, \code{<<} and \code{!} on an integer, which
+Rust computes in the integer's width; and a number with more bits than the
+value beside it, except in a comparison with an integer, which has one
+answer then, and under \code{\&}, where the number is cut. So arithmetic
+comes first, at the width it needs, and \code{.raw()} last:
+\code{(x.zext::<5>() + 1).raw()} and not \code{x.raw() + 1}.
+
+A number shifted by a value, \code{1 << i.raw()}, has no width either. It
+takes one from what it is driven into, or from the integer it masks,
+\code{x.raw() \& (1 << i.raw())}. Anywhere else it is refused, and so is a
+number shifted right, and a mask, \code{(1 << i.raw()) - 1}. A typed number
+says the width, and the mask is then computed at it:
+\code{(U::<8>::from(1u8) << (i.raw() as usize)) - 1}.
+
 \lstinputlisting[caption={\code{lib/src/netlist.rs}.},label={lst:r-netlist}]{lib/src/netlist.rs}
+
+\lstinputlisting[caption={\code{lib/src/netlist/raw.rs}.},label={lst:r-raw}]{lib/src/netlist/raw.rs}

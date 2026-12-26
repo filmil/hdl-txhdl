@@ -1186,6 +1186,8 @@ latex_document(
         ":hold_timing",
         ":helpers_run",
         ":helpers_timing",
+        ":raw_run",
+        ":raw_timing",
         ":repeat_run",
         ":repeat_timing",
         ":map_run",
@@ -3214,6 +3216,23 @@ waveform(
         "//jobs/rx_valid=>job_valid",
         "//jobs/rx_data=>job",
         "//repeater/times=>times",
+        "//out/tx_valid=>out_valid",
+        "//out/tx_data=>out",
+    ],
+)
+
+# A sum cut by `.raw()`, driven wider, compared with a wider value, and
+# as a loop's bound (issue 2151).
+waveform(
+    name = "raw",
+    example = "//lib/examples:ex_raw",
+    lowered = ("adder", "adder"),
+    signals = [
+        "//clocks/clk=>clk",
+        "//jobs/rx_valid=>job_valid",
+        "//adder/sum=>sum",
+        "//adder/same=>same",
+        "//adder/len=>len",
         "//out/tx_valid=>out_valid",
         "//out/tx_data=>out",
     ],

@@ -149,6 +149,7 @@ rust_library(
         "src/netlist.rs",
         "src/netlist/lean.rs",
         "src/netlist/lean/tests.rs",
+        "src/netlist/raw.rs",
         "src/reserved.rs",
         "src/pipeline.rs",
         "src/regmap.rs",
@@ -180,6 +181,7 @@ filegroup(
         "src/types.rs",
         "src/netlist.rs",
         "src/netlist/lean.rs",
+        "src/netlist/raw.rs",
         "src/reserved.rs",
     ],
 )
@@ -406,6 +408,16 @@ rust_test(
 rust_test(
     name = "shift_width_test",
     srcs = ["tests/shift_width.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
+# `.raw()` cuts a computed value to its own width, in Verilog and in
+# VHDL, as in the Rust run (issue 2151).
+rust_test(
+    name = "raw_width_test",
+    srcs = ["tests/raw_width.rs"],
     edition = "2021",
     proc_macro_deps = [":txhdl_macros"],
     deps = [":txhdl"],

@@ -146,7 +146,8 @@ fn widest_in(l: &Lowered, e: &Expr) -> usize {
         | Expr::Slice(a, ..)
         | Expr::Sext(a, _)
         | Expr::Zext(a, _)
-        | Expr::Cast(a, _) => vec![a],
+        | Expr::Cast(a, _)
+        | Expr::Raw(a) => vec![a],
         Expr::Bin(_, a, b) | Expr::Index(a, b) | Expr::Cat(a, b) => {
             vec![a, b]
         }
@@ -2561,6 +2562,7 @@ fn kind(e: &Expr) -> String {
         Expr::Sext(..) => "a sign extension".to_string(),
         Expr::Zext(..) => "a zero extension".to_string(),
         Expr::Cast(..) => "a cast".to_string(),
+        Expr::Raw(..) => "a `.raw()` that cuts its value".to_string(),
     }
 }
 
@@ -2786,6 +2788,7 @@ impl Model<'_> {
                 _ => *m,
             },
             Expr::Cast(..) => self.refuse("a cast the netlist did not resolve"),
+            Expr::Raw(..) => self.refuse("a `.raw()` that cuts its value"),
         }
     }
 
@@ -2966,6 +2969,7 @@ impl Model<'_> {
                 }
             },
             Expr::Cast(..) => self.refuse("a cast the netlist did not resolve"),
+            Expr::Raw(..) => self.refuse("a `.raw()` that cuts its value"),
         }
     }
 

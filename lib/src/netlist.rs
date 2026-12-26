@@ -20,6 +20,7 @@ use std::fmt::Write;
 use std::marker::PhantomData;
 
 pub mod lean;
+mod raw;
 
 /// The Verilog skeleton of `top`.
 pub fn verilog(name: &str, top: &impl Traceable) -> String {
@@ -720,7 +721,12 @@ pub fn inlined_end() -> Vec<(String, Expr)> {
 /// (issues 126 and 504).
 #[doc(hidden)]
 pub fn inline_bind(hint: &str, e: Expr, reads: usize) -> Expr {
-    let cheap = matches!(e, Expr::Name(_) | Expr::Num(_) | Expr::Bits(..));
+    // The mark of a `.raw()` costs nothing to read again (issue 2151).
+    let bare = match &e {
+        Expr::Raw(a) => &**a,
+        e => e,
+    };
+    let cheap = matches!(bare, Expr::Name(_) | Expr::Num(_) | Expr::Bits(..));
     if reads < 2 || cheap {
         return e;
     }
@@ -968,6 +974,10 @@ pub enum Expr {
     /// value itself when it is no wider, its low bits when it is
     /// (issue 496). Built by [`Expr::cast`].
     Cast(Box<Expr>, usize),
+    /// `x.raw()`: the value cut to its own width, whatever is around it
+    /// (issue 2151). Built by [`Expr::raw`]; `Lowered::checked` drops the
+    /// ones that cut nothing, and the rest become wires.
+    Raw(Box<Expr>),
 }
 
 impl Expr {
@@ -1012,6 +1022,7 @@ impl Expr {
     /// Verilator took (issue 555). Folded here, neither emitter sees
     /// one.
     pub fn index(a: Expr, i: Expr) -> Expr {
+        let a = a.unmarked();
         if let (Expr::Bits(w, b), Expr::Num(k)) = (&a, &i) {
             if (*k as usize) < *w {
                 let at = *w - 1 - *k as usize;
@@ -1034,6 +1045,7 @@ impl Expr {
     /// A part of a literal is those bits, as a literal, for the reason
     /// a bit of one is (issue 555).
     pub fn slice(a: Expr, lo: usize, len: usize) -> Expr {
+        let a = a.unmarked();
         if let Expr::Bits(w, b) = &a {
             if len > 0 && lo + len <= *w {
                 let hi = *w - lo;
@@ -1069,6 +1081,10 @@ impl Expr {
             _ => None,
         };
         let sized = |e: &Expr| {
+            let e = match e {
+                Expr::Raw(a) => &**a,
+                e => e,
+            };
             matches!(
                 e,
                 Expr::Name(_)
@@ -1107,6 +1123,10 @@ impl Expr {
     pub fn cast(a: Expr, n: usize) -> Expr {
         let a = match a {
             Expr::Bits(1, b) => Expr::Num(u128::from(b == "1")),
+            Expr::Raw(r) => match *r {
+                Expr::Bits(1, b) => Expr::Num(u128::from(b == "1")),
+                r => Expr::Raw(Box::new(r)),
+            },
             a => a,
         };
         match a {
@@ -1115,11 +1135,29 @@ impl Expr {
             a => Expr::Cast(Box::new(a), n),
         }
     }
+    /// `a.raw()`: a number as it is, and anything else marked, since Rust
+    /// cuts it to its own width there and holds an integer from then on
+    /// (issue 2151).
+    pub fn raw(a: Expr) -> Expr {
+        match a {
+            Expr::Num(_) | Expr::Raw(_) => a,
+            a => Expr::Raw(Box::new(a)),
+        }
+    }
+    /// The value without the mark of a `.raw()` on the whole of it, for
+    /// a bit or a part, which is read of the value at its own width.
+    fn unmarked(self) -> Expr {
+        match self {
+            Expr::Raw(a) => *a,
+            e => e,
+        }
+    }
     /// A condition that is a constant: `true` or `false`, or none.
     fn constant(&self) -> Option<bool> {
         match self {
             Expr::Num(k) => Some(*k != 0),
             Expr::Bits(_, b) => Some(b.contains('1')),
+            Expr::Raw(a) => a.constant(),
             _ => None,
         }
     }
@@ -1132,7 +1170,7 @@ impl Expr {
                     "&&" | "||" | "==" | "!=" | "<" | ">" | "<=" | ">=" | "<s"
                 )
             }
-            Expr::Not(a) => a.is_bool(),
+            Expr::Not(a) | Expr::Raw(a) => a.is_bool(),
             _ => false,
         }
     }
@@ -1654,7 +1692,8 @@ impl Lowered {
                 Expr::Not(a)
                 | Expr::Sext(a, _)
                 | Expr::Zext(a, _)
-                | Expr::Cast(a, _) => walk_expr(a, of),
+                | Expr::Cast(a, _)
+                | Expr::Raw(a) => walk_expr(a, of),
                 Expr::Slice(a, _, _) => walk_expr(a, of),
                 Expr::Cat(a, b) | Expr::Index(a, b) => {
                     walk_expr(a, of);
@@ -2034,7 +2073,9 @@ impl Lowered {
                 );
             }
         }
-        self
+        // Last, since it needs every width: where a `.raw()` cuts (issue
+        // 2151).
+        self.settle_raw()
     }
 
     /// Whether the unit's own `run` takes the reset as a port.
@@ -2688,6 +2729,7 @@ impl Lowered {
                     | Expr::Sext(a, _)
                     | Expr::Zext(a, _)
                     | Expr::Cast(a, _)
+                    | Expr::Raw(a)
                     | Expr::Slice(a, _, _) => names(a, out),
                     Expr::Cond(c, a, b) => {
                         names(c, out);
@@ -2824,6 +2866,12 @@ impl Lowered {
                     _ => go(&Expr::Slice(a.clone(), 0, *n), l, t),
                 },
                 Expr::Zext(a, m) => Expr::Zext(b(a, t), *m),
+                // What `settle_raw` left marked is cut by the width its
+                // wire is declared with (issue 2151).
+                Expr::Raw(a) => match go(a, l, t) {
+                    a @ Expr::Name(_) => a,
+                    a => wire(a, l, t),
+                },
                 e => e.clone(),
             }
         }
@@ -2984,7 +3032,7 @@ impl Lowered {
             Expr::Bin(_, a, b) | Expr::Cond(_, a, b) => {
                 self.ewidth(a).max(self.ewidth(b))
             }
-            Expr::Not(a) => self.ewidth(a),
+            Expr::Not(a) | Expr::Raw(a) => self.ewidth(a),
             Expr::Index(a, _) => match &**a {
                 Expr::Name(m) if self.is_mem(m) => self.width(m),
                 _ => 1,
@@ -4691,8 +4739,9 @@ fn vexpr(e: &Expr, l: &Lowered) -> String {
             n if n >= *m || n == 0 => vexpr(a, l),
             n => format!("{{{{{}{{1'b0}}}}, {}}}", m - n, vexpr(a, l)),
         },
-        // `hoisted` resolves every cast before an emitter sees it.
-        Expr::Cast(a, _) => vexpr(a, l),
+        // `hoisted` resolves every cast and every mark of a `.raw()`
+        // before an emitter sees it.
+        Expr::Cast(a, _) | Expr::Raw(a) => vexpr(a, l),
     }
 }
 
@@ -4787,7 +4836,8 @@ fn names_nothing(e: &Expr) -> bool {
         | Expr::Slice(a, ..)
         | Expr::Sext(a, _)
         | Expr::Zext(a, _)
-        | Expr::Cast(a, _) => names_nothing(a),
+        | Expr::Cast(a, _)
+        | Expr::Raw(a) => names_nothing(a),
         Expr::Bin(_, a, b) | Expr::Cat(a, b) | Expr::Index(a, b) => {
             names_nothing(a) && names_nothing(b)
         }
@@ -4959,8 +5009,9 @@ fn hval(e: &Expr, w: usize, l: &Lowered) -> String {
             format!("unsigned'(to_unsigned(0, {}) & {})", m - 1, hval(a, 1, l))
         }
         Expr::Zext(a, m) => format!("resize({}, {m})", hval(a, 0, l)),
-        // `hoisted` resolves every cast before an emitter sees it.
-        Expr::Cast(a, _) => hval(a, w, l),
+        // `hoisted` resolves every cast and every mark of a `.raw()`
+        // before an emitter sees it.
+        Expr::Cast(a, _) | Expr::Raw(a) => hval(a, w, l),
         // A word of a memory, or a bit of a value.
         Expr::Index(a, i) => match &**a {
             Expr::Name(m) if l.is_mem(m) => {
@@ -5020,7 +5071,8 @@ impl Expr {
             | Expr::Slice(a, _, _)
             | Expr::Sext(a, _)
             | Expr::Zext(a, _)
-            | Expr::Cast(a, _) => a.names_into(out),
+            | Expr::Cast(a, _)
+            | Expr::Raw(a) => a.names_into(out),
             Expr::Cond(c, a, b) => {
                 c.names_into(out);
                 a.names_into(out);
@@ -5356,7 +5408,8 @@ fn expr_names(e: &Expr, out: &mut Vec<String>) {
         | Expr::Slice(a, _, _)
         | Expr::Sext(a, _)
         | Expr::Zext(a, _)
-        | Expr::Cast(a, _) => expr_names(a, out),
+        | Expr::Cast(a, _)
+        | Expr::Raw(a) => expr_names(a, out),
         Expr::Cond(c, a, b) => {
             expr_names(c, out);
             expr_names(a, out);
@@ -5429,7 +5482,8 @@ fn mem_reads(e: &Expr, mem: &str, out: &mut Vec<String>) {
         | Expr::Slice(a, _, _)
         | Expr::Sext(a, _)
         | Expr::Zext(a, _)
-        | Expr::Cast(a, _) => mem_reads(a, mem, out),
+        | Expr::Cast(a, _)
+        | Expr::Raw(a) => mem_reads(a, mem, out),
         Expr::Cond(c, a, b) => {
             mem_reads(c, mem, out);
             mem_reads(a, mem, out);
@@ -6760,6 +6814,12 @@ mod tests {
             inline_bind("f_y", Expr::name("a"), 3),
             Expr::Name(n) if n == "a"
         ));
+        // Nor does the mark of a `.raw()` on a name (issue 2151).
+        let raw = inline_bind("f_z", Expr::raw(Expr::name("a")), 2);
+        assert!(
+            matches!(&raw, Expr::Raw(x) if matches!(&**x, Expr::Name(_))),
+            "{raw:?}"
+        );
         let w = inline_bind("f_x", sum(), 2);
         assert!(matches!(&w, Expr::Name(n) if n == "f_x_i1"), "{w:?}");
         let wires = inlined_end();

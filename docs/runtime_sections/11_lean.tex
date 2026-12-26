@@ -43,7 +43,7 @@ which runs on the unit as the printer sees it: escaped and through the
 netlist's passes. Anything not in the table is refused with the kind
 of the first node that is in no row. The unit has one process on one
 rising edge and no children, foreign module, port group or temporary
-of the passes; its fields are registers and memories, its ports \code{In} and
+of the passes, the wire of a cut \code{.raw()} among them; its fields are registers and memories, its ports \code{In} and
 \code{Out} on the process's clock; every name is letters, digits and
 \code{\_}, with at least one letter or digit, bound once, and none hides a name the model reads; every
 width is at least one; a memory has at least one word, and the first

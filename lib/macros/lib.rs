@@ -3169,11 +3169,38 @@ fn inline_name(f: &str, n: &str) -> String {
 /// says less; a name for a tree is shorter than the tree and is read
 /// in one place, which is the whole of issue 126.
 fn is_cheap(e: &str) -> bool {
+    let e = under_raw(e);
     e.starts_with("NlE::Name(")
         || e.starts_with("NlE::Num(")
         || e.starts_with("NlE::Bits(")
         || e.starts_with("::txhdl::netlist::lit(")
-        || e.matches("NlE::").count() <= 2
+        || e.matches("NlE::").count() - e.matches("NlE::raw(").count() <= 2
+}
+
+/// The expression under the mark of a `.raw()`, or the expression: what
+/// tells a name or a number from a computed value looks here, since the
+/// mark costs nothing in the netlist (issue 2151).
+fn under_raw(e: &str) -> &str {
+    let Some(inner) = e.strip_prefix("NlE::raw(") else {
+        return e;
+    };
+    // The parenthesis that closes the mark, outside every string, is to
+    // be the last character: the mark is on the whole expression then.
+    let (mut depth, mut quoted, mut escaped) = (0u32, false, false);
+    for (i, c) in inner.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '(' => depth += 1,
+            ')' if depth > 0 => depth -= 1,
+            ')' if i + 1 == inner.len() => return &inner[..i],
+            ')' => return e,
+            _ => {}
+        }
+    }
+    e
 }
 
 /// How many times `name` is read as an identifier in `texts`.
@@ -3433,6 +3460,30 @@ mod side_tests {
         assert!(!side_bounded("F", "F : Fn () -> x :: Side"));
         assert!(side_bounded("S", "S : Trait < A > + Side"));
         assert!(!side_bounded("A", "const A : usize"));
+    }
+}
+
+#[cfg(test)]
+mod raw_tests {
+    use super::{is_cheap, under_raw};
+
+    /// The mark comes off when it is on the whole expression, one at a
+    /// time, and a parenthesis in a string closes nothing (issue 2151).
+    #[test]
+    fn a_mark_comes_off_the_whole_of_an_expression() {
+        let name = "NlE::Name(\"a\".to_string())";
+        let raw = format!("NlE::raw({name})");
+        assert_eq!(under_raw(name), name);
+        assert_eq!(under_raw(&raw), name);
+        assert_eq!(under_raw(&format!("NlE::raw({raw})")), raw);
+        let trailing = format!("{raw}.typed(true)");
+        assert_eq!(under_raw(&trailing), trailing);
+        let two = format!("{raw} + f({name})");
+        assert_eq!(under_raw(&two), two);
+        assert_eq!(under_raw("NlE::raw(f(\")\\\"\"))"), "f(\")\\\"\")");
+        assert!(is_cheap(&raw));
+        let sum = format!("NlE::bin(\"+\", {name}, {name})");
+        assert!(!is_cheap(&format!("NlE::raw({sum})")));
     }
 }
 
@@ -4836,9 +4887,12 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
                     "bit" | "read" => {
                         format!("NlE::index({l}, {})", a[0])
                     }
+                    // An integer from here on, of the value cut to its
+                    // own width (issue 2151).
+                    "raw" => format!("NlE::raw({l})"),
                     // Conversions between a bit and a truth value, and
                     // a read, are the value itself.
-                    "raw" | "to_bool" | "into" | "get" | "is_some"
+                    "to_bool" | "into" | "get" | "is_some"
                     | "unwrap_or_default" => l,
                     other => {
                         return Err(format!("method `{other}` is not lowered"))
@@ -5557,11 +5611,12 @@ const RAW: &str = "\u{1}raw\u{1}";
 /// turn rather than inside every turn after it. A name or a number
 /// needs no wire (issue 500).
 fn dyn_wire(name: &str, e: &str) -> String {
-    let plain = e.starts_with("NlE::Name(")
-        || e.starts_with("NlE::Num(")
-        || e.starts_with("NlE::Bits(")
-        || e.starts_with("::txhdl::netlist::lit(")
-        || e.starts_with("__l_");
+    let bare = under_raw(e);
+    let plain = bare.starts_with("NlE::Name(")
+        || bare.starts_with("NlE::Num(")
+        || bare.starts_with("NlE::Bits(")
+        || bare.starts_with("::txhdl::netlist::lit(")
+        || bare.starts_with("__l_");
     if plain {
         return e.to_string();
     }
@@ -6355,10 +6410,11 @@ fn lower_stmts(
                 };
                 // A read of a port or a register, or a number, is an
                 // alias; anything computed is a wire named for the let.
-                let alias = v.starts_with("NlE::Name(")
-                    || v.starts_with("NlE::Num(")
-                    || v.starts_with("NlE::Bits(")
-                    || v.starts_with("::txhdl::netlist::lit(");
+                let bare = under_raw(&v);
+                let alias = bare.starts_with("NlE::Name(")
+                    || bare.starts_with("NlE::Num(")
+                    || bare.starts_with("NlE::Bits(")
+                    || bare.starts_with("::txhdl::netlist::lit(");
                 if alias || name == "_" {
                     cx.subst.push((name, v));
                     continue;

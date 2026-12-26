@@ -1048,7 +1048,8 @@ fn has_num(e: &Expr) -> bool {
         | Expr::Slice(a, ..)
         | Expr::Sext(a, _)
         | Expr::Zext(a, _)
-        | Expr::Cast(a, _) => has_num(a),
+        | Expr::Cast(a, _)
+        | Expr::Raw(a) => has_num(a),
         Expr::Bin(_, a, b) | Expr::Cat(a, b) | Expr::Index(a, b) => {
             has_num(a) || has_num(b)
         }
