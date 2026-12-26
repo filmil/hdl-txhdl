@@ -1999,6 +1999,14 @@ _MESH_TOP_WRONG = {
     # switches carry no traffic in this run, since every response goes
     # from node k to node k+3, and no plant touches them.
     "join_rsp": "/let «r_rsp» := «MeshNodes0Rsp»/s/«s_in_data» := i'.«psi_data»\\(.*\\)«x_in_data» := i'.«pxi_data»/«s_in_data» := i'.«pxi_data»\\1«x_in_data» := i'.«psi_data»/",
+    # The response switch's east and south data joins swapped, on node 0
+    # (issue 2156). The response of node 1 for node 3 goes west out of
+    # node 1 and enters node 0 by its east input, and is sent south; the
+    # response of node 3 for node 0 enters by its south input and leaves
+    # by the exit. Each valid stays with its input and the data is the
+    # other input's, so the planted model first differs from the run on an
+    # edge the BUILD comment of this plant states once the run is measured.
+    "join_rsp_ew": "/let «r_rsp» := «MeshNodes0Rsp»/s/«s_in_data» := i'.«psi_data»\\(.*\\)«e_in_data» := i'.«pei_data»/«s_in_data» := i'.«pei_data»\\1«e_in_data» := i'.«psi_data»/",
 }
 
 [genrule(

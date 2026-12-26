@@ -6,8 +6,10 @@
 //! the node as literals.
 //!
 //! Every node sends a request to the next node and a response to the
-//! node three on, so that each of the twelve exits is offered one
-//! packet, as the replay requires of every sender. Node 0's request for
+//! node three on, but for node 0 and node 1, which swap their
+//! responses' destinations, so that two responses cross a column, and
+//! each of the twelve exits is offered one packet, as the replay
+//! requires of every sender. Node 0's request for
 //! node 1, a packet for column 1 and row 0, goes east out of node 0's
 //! request switch and arrives at node 1's request switch, which compares
 //! the packet's column with its own, the tie, and sends it out of the
@@ -105,6 +107,16 @@ fn channel_ports(net: &Lowered) -> Vec<(String, bool)> {
         .collect()
 }
 
+/// The node that node `k` sends its response to: three on, except that
+/// nodes 0 and 1 swap theirs, which sends two responses across a column.
+fn response_to(k: usize) -> usize {
+    match k {
+        0 => 4,
+        1 => 3,
+        _ => (k + 3) % N,
+    }
+}
+
 fn chans() -> (Vec<Tx<P>>, Vec<Rx<P>>) {
     (0..N).map(|_| chan::<P, DefaultClock>()).unzip()
 }
@@ -163,8 +175,11 @@ fn main() {
         .collect();
 
     // Every node sends one request, to the next node, and one response,
-    // to the node three on, so each of the twelve exits is offered one
-    // packet and the replay's rule that every sender offers is met.
+    // to the node three on, but for node 0 and node 1, whose responses go
+    // to nodes 4 and 3: the response of node 0 goes east out of node 0
+    // and the response of node 1 goes west into node 0 and then south.
+    // Each exit is still offered one packet, and the replay's rule that
+    // every sender offers is met.
     let source = async move {
         let (mut q, mut p) = ([false; N], [false; N]);
         loop {
@@ -175,7 +190,7 @@ fn main() {
                     q[k] = true;
                 }
                 if !p[k] && pi_tx[k].ready().to_bool() {
-                    pi_tx[k].send(packet(k, (k + 3) % N, Chan::R));
+                    pi_tx[k].send(packet(k, response_to(k), Chan::R));
                     p[k] = true;
                 }
             }
