@@ -5,7 +5,9 @@
 //! compares or shifts opens nothing, so the comma after it does end the
 //! arm; `Angles` has those with no `>` between them and the comma.
 use txhdl::comp::trace::stop;
-use txhdl::comp::{signal, Clock, DefaultClock, In, Out, Reg, Running, Unit};
+use txhdl::comp::{
+    mux, signal, Clock, DefaultClock, In, Out, Reg, Running, Unit,
+};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, with, Trace};
 
@@ -191,5 +193,68 @@ fn an_arm_ends_after_an_angle_that_compares_or_shifts() {
     }
     for want in ["(d < e)", "(d <= e)", "d(7 downto 4)", "d(5 downto 2)"] {
         assert!(h.contains(want), "no `{want}` in\n{h}");
+    }
+}
+
+/// A number by a type and by itself, so that a comma stands after the
+/// type in the angles.
+struct By<T, const N: usize>(std::marker::PhantomData<T>);
+impl<T, const N: usize> By<T, N> {
+    const NUM: usize = N;
+}
+
+/// The type of a function in the angles, whose `->` closes none of them
+/// (issue 2169): in an argument of a call, and in an arm.
+#[derive(Trace, Default)]
+pub struct Arrow {
+    pub arg: Reg<U<8>>,
+    pub arm: Reg<U<8>>,
+}
+
+#[lower]
+impl Unit for Arrow {
+    async fn run(&mut self, (d, c): (In<U<8>>, In<Bit>), q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            let x = d.get();
+            self.arg
+                .set(mux(c.get(), x + By::<fn(u8) -> u8, 9>::NUM, x));
+            self.arm.set(match c.get() {
+                Bit::One => x + By::<fn(u8) -> Option<u8>, 5>::NUM,
+                Bit::Zero => x,
+            });
+            q.set(self.arg.get());
+        }
+    }
+}
+
+#[test]
+fn the_arrow_of_a_type_closes_no_angle() {
+    for d in 0..=255u8 {
+        for c in [false, true] {
+            let (d_out, d_in) = signal::<U<8>, DefaultClock>();
+            let (c_out, c_in) = signal::<Bit, DefaultClock>();
+            let (q_out, _q) = signal::<U<8>, DefaultClock>();
+            let mut unit = Arrow::default();
+            let regs = [unit.arg, unit.arm];
+            let mut sim = Running::new(unit.run((d_in, c_in), q_out));
+            d_out.set(U::from(d));
+            c_out.set(Bit::from(c));
+            sim.cycle();
+            stop();
+            let want = if c {
+                [d.wrapping_add(9), d.wrapping_add(5)]
+            } else {
+                [d, d]
+            };
+            assert_eq!(regs.map(|r| r.get().raw()), want.map(u128::from));
+        }
+    }
+    let v = Arrow::lowered("arrow").verilog();
+    for want in [
+        "arg <= (c ? (d + 8'h9) : d);",
+        "arm <= ((c == 1'b1) ? (d + 8'h5) : d);",
+    ] {
+        assert!(v.contains(want), "no `{want}` in\n{v}");
     }
 }
