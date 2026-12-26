@@ -2071,6 +2071,11 @@ impl Lowered {
         // An index past the end of an array of registers or memories
         // names one that is not there (#1853).
         self.refuse_past_ends();
+        // A wire has its value in every turn, so a drive of one under a
+        // condition would lose the condition.
+        for p in &self.procs {
+            self.refuse_conditional_wires(&p.body, false);
+        }
         // `ASYNC_REG` belongs on a register; on a wire or a memory it
         // would say nothing true (#884).
         for a in &self.async_regs {
@@ -5696,6 +5701,43 @@ fn mem_sites(
 }
 
 impl Lowered {
+    /// Refuse a drive of a wire under a condition. A register keeps its
+    /// value where the condition fails; a wire is an `assign`, which has no
+    /// condition, so the netlist would drive it in every turn. `#[lower]`
+    /// refuses an output under an `if` where it is written; this is what
+    /// holds for every form, since it reads the statements themselves.
+    fn refuse_conditional_wires(&self, body: &[Stmt], under: bool) {
+        let check = |t: &Target| {
+            if let Target::Name(t) = t {
+                assert!(
+                    self.is_reg(t),
+                    "`{t}` of `{}` is a wire and is driven under a condition, \
+                     which its driver would not have: drive it once, with \
+                     `mux`",
+                    self.name
+                );
+            }
+        };
+        for s in body {
+            match s {
+                Stmt::Drive(t, _) if under => check(t),
+                Stmt::Drive(..) | Stmt::Guard(_) | Stmt::Check(..) => {}
+                Stmt::When(_, a, b) => {
+                    a.iter().chain(b).for_each(|(t, _)| check(t));
+                }
+                Stmt::Case(arms) => {
+                    let drives = arms.iter().flat_map(|(_, d)| d);
+                    drives.for_each(|(t, _)| check(t));
+                }
+                Stmt::If(arms, els) => {
+                    for (_, b) in arms {
+                        self.refuse_conditional_wires(b, true);
+                    }
+                    self.refuse_conditional_wires(els, true);
+                }
+            }
+        }
+    }
     /// Refuse a name `base_k` that a body reads or drives when `base` is
     /// an array of registers or memories, `base_0` onward, and `base_k`
     /// is not one of its elements: an index past the array's end, which
@@ -6179,6 +6221,33 @@ mod tests {
         net.fields.push(("p", Some(Kind::Reg), 3, 0));
         net.ports.push(("p".into(), Kind::In, 3, "clk"));
         let _ = net.checked();
+    }
+
+    /// A register is driven under a condition, at any depth; a wire is not,
+    /// since its driver has none.
+    #[test]
+    #[should_panic(
+        expected = "`led` of `regs` is a wire and is driven under a condition"
+    )]
+    fn a_wire_driven_under_a_condition_is_refused() {
+        let drive = |t: &str| {
+            Stmt::Drive(Target::Name(t.into()), Expr::Name("flag".into()))
+        };
+        let under = |s: Stmt| {
+            Stmt::If(vec![(Expr::Name("flag".into()), vec![s])], Vec::new())
+        };
+        let with = |body: Vec<Stmt>| {
+            let mut net = three_regs();
+            net.ports.push(("led".into(), Kind::Out, 1, "clk"));
+            net.procs.push(Process {
+                clock: "clk",
+                falling: false,
+                body,
+            });
+            net.checked()
+        };
+        let _ = with(vec![drive("led"), under(under(drive("flag")))]);
+        let _ = with(vec![under(under(drive("led")))]);
     }
 
     /// A signed compare against a number sizes the number to the other
