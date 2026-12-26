@@ -47,7 +47,9 @@
 //!
 //! Every wait is on one clock and one edge, since the machine is one
 //! clocked block.
-use super::{ebin, ename, err, is_ident, lower_stmts, stmts_of, tr, Cx};
+use super::{
+    ebin, ename, err, is_ident, lower_stmts, path_colon, stmts_of, tr, Cx,
+};
 use proc_macro::{
     Delimiter, Group, Ident, Literal, Punct, Spacing, Span, TokenStream,
     TokenTree,
@@ -145,11 +147,15 @@ fn driven(s: &str) -> Option<&str> {
 /// `addr: value`, and not a use (issue 1024). The shorthand `Issue {
 /// addr, .. }` is a use, and is still found.
 fn first_use(ts: &[TokenTree], names: &[String]) -> Option<(String, Span)> {
-    let mut prev_dot = false;
+    // After a `.` it is a field's or a method's, after a `::` or before one
+    // a path's, and after an `as` a type's.
+    let mut other = false;
     for (k, t) in ts.iter().enumerate() {
         match t {
             TokenTree::Ident(i)
-                if !prev_dot && !names_a_field(&ts[k + 1..]) =>
+                if !other
+                    && !names_a_field(&ts[k + 1..])
+                    && !path_colon(ts, k + 1) =>
             {
                 let s = i.to_string();
                 if names.contains(&s) {
@@ -164,9 +170,18 @@ fn first_use(ts: &[TokenTree], names: &[String]) -> Option<(String, Span)> {
             }
             _ => {}
         }
-        prev_dot = matches!(t, TokenTree::Punct(p) if p.as_char() == '.');
+        other = is_ident(t, "as")
+            || matches!(t, TokenTree::Punct(p)
+                // The dot of a range, `..n`, is no field's.
+                if (p.as_char() == '.' && !dot_before(ts, k))
+                    || (p.as_char() == ':' && k > 0 && path_colon(ts, k - 1)));
     }
     None
+}
+
+/// Whether the token before `ts[k]` is a dot.
+fn dot_before(ts: &[TokenTree], k: usize) -> bool {
+    k > 0 && matches!(&ts[k - 1], TokenTree::Punct(p) if p.as_char() == '.')
 }
 
 /// Whether the tokens after an identifier make it a field's name, as
@@ -333,8 +348,38 @@ struct Plan {
     order: Vec<Piece>,
     counters: Vec<(String, String)>,
     first: usize,
-    /// The names the body's `let`s bind, so far.
-    lets: Vec<String>,
+    /// What the open blocks of the body have bound, so far.
+    locals: Vec<Local>,
+}
+
+/// A name that the body binds and the netlist's own code does not know: a
+/// `let`'s, or the counter that stands for a loop's variable.
+struct Local {
+    name: String,
+    /// What it is, for a message: "the `let` `n`".
+    what: String,
+    /// The one register its value reads, if it reads one.
+    register: Option<String>,
+}
+
+/// What a `let` binds, `mut` or not, one name or a tuple's.
+fn locals_of(st: &[TokenTree]) -> Vec<Local> {
+    let names = match st {
+        [l, m, x @ TokenTree::Ident(_), ..]
+            if is_ident(l, "let") && is_ident(m, "mut") =>
+        {
+            vec![x.to_string()]
+        }
+        _ => bound_by(st),
+    };
+    names
+        .into_iter()
+        .map(|name| Local {
+            what: format!("the `let` `{name}`"),
+            name,
+            register: register_read(st),
+        })
+        .collect()
 }
 
 /// A statement into every open state: the one state's items when the
@@ -464,16 +509,16 @@ fn walk_for(
         Some(name) => of_register(&name),
         // Evaluated beside the body and not in it, where a `let` of the
         // body is not known (issue 2158).
-        None if first_use(&hi, &plan.lets).is_some() => {
-            let (name, sp) = first_use(&hi, &plan.lets).unwrap();
+        None if local_in(&hi, &plan.locals).is_some() => {
+            let (local, sp) = local_in(&hi, &plan.locals).unwrap();
+            return Err(err(sp, &local_bound(&local.what, &local.register)));
+        }
+        None if first_use(&hi, &["self".to_string()]).is_some() => {
             return Err(err(
-                sp,
-                &format!(
-                    "the upper bound of a `for` that waits reads the `let` \
-                     `{name}`, and gives the counter its width where no \
-                     `let` is known: read the register in the bound, \
-                     `self.n.get().raw() as usize`"
-                ),
+                span,
+                "the upper bound of a `for` that waits gives the counter its \
+                 width, which is read from one register, `self.n.get()`: \
+                 keep a bound of more than one in a register of its own",
             ));
         }
         None => format!(
@@ -571,7 +616,19 @@ fn walk_for(
         .iter()
         .map(|st| substituted(st, var, &counter))
         .collect();
+    // The body knows the loop's variable, as the counter, and the `let`s
+    // before its first wait.
+    let known = plan.locals.len();
+    plan.locals.push(Local {
+        name: reg.clone(),
+        what: format!("`{var}`, the variable of a `for` that waits"),
+        register: None,
+    });
+    for st in &sts[..first] {
+        plan.locals.extend(locals_of(st));
+    }
     let ends = walk(plan, &rest, open)?;
+    plan.locals.truncate(known);
     // Going round: while the counter is short of the last value, the
     // counter plus one, the set-up with the variable as that, and back
     // to the body's first state; otherwise on.
@@ -619,14 +676,10 @@ fn walk(
     open: Vec<(usize, Path)>,
 ) -> Result<Vec<(usize, Path)>, TokenStream> {
     let mut open = open;
+    // A block's `let`s are gone after it.
+    let known = plan.locals.len();
     for st in sts {
-        // `let mut n` binds `n`.
-        let named = match st.get(1) {
-            Some(m) if is_ident(m, "mut") => &st[2..3.min(st.len())],
-            _ => &[],
-        };
-        plan.lets.extend(named.iter().map(|t| t.to_string()));
-        plan.lets.extend(bound_by(st));
+        plan.locals.extend(locals_of(st));
         if is_wait(st) {
             let n = plan.states.len();
             plan.states.push(State {
@@ -702,6 +755,7 @@ fn walk(
         }
         push_item(plan, &open, st.clone());
     }
+    plan.locals.truncate(known);
     Ok(open)
 }
 
@@ -862,7 +916,7 @@ pub(crate) fn lower(
         order: Vec::new(),
         counters: Vec::new(),
         first: counters,
-        lets: Vec::new(),
+        locals: Vec::new(),
     };
     let open = walk(&mut plan, &sts, Vec::new())?;
     for (s, p) in open {
@@ -1171,11 +1225,12 @@ fn substituted(
         return ts.to_vec();
     }
     let mut out = Vec::with_capacity(ts.len());
-    let mut prev_dot = false;
-    for t in ts {
-        let is_dot = matches!(t, TokenTree::Punct(p) if p.as_char() == '.');
+    for (k, t) in ts.iter().enumerate() {
+        // After a `.` it is a field's name, but not after the two of a
+        // range, `0..i`.
+        let field = dot_before(ts, k) && !dot_before(ts, k - 1);
         out.push(match t {
-            TokenTree::Ident(i) if !prev_dot && i.to_string() == var => {
+            TokenTree::Ident(i) if !field && i.to_string() == var => {
                 let mut g = Group::new(
                     Delimiter::Parenthesis,
                     with.iter().cloned().collect(),
@@ -1194,7 +1249,6 @@ fn substituted(
             }
             t => t.clone(),
         });
-        prev_dot = is_dot;
     }
     out
 }
@@ -1266,6 +1320,32 @@ fn unrolled(
         out.extend(body.iter().map(|st| substituted(st, var, &with)));
     }
     Ok(out)
+}
+
+/// The first name in a bound that the body binds, with its place.
+fn local_in<'a>(
+    hi: &[TokenTree],
+    locals: &'a [Local],
+) -> Option<(&'a Local, Span)> {
+    let names: Vec<String> = locals.iter().map(|l| l.name.clone()).collect();
+    let (name, sp) = first_use(hi, &names)?;
+    Some((locals.iter().rev().find(|l| l.name == name)?, sp))
+}
+
+/// Why an upper bound may not read a local, `what`, and what to write.
+fn local_bound(what: &str, register: &Option<String>) -> String {
+    let instead = match register {
+        Some(r) => format!(
+            "read the register in the bound, `self.{r}.get().raw() as usize`"
+        ),
+        None => "write its value in the bound, or keep it in a register and \
+                 read that"
+            .to_string(),
+    };
+    format!(
+        "the upper bound of a `for` that waits reads {what}, and gives the \
+         counter its width where no local is known: {instead}"
+    )
 }
 
 /// The register a bound reads, if the bound is `self.name.get()` or
