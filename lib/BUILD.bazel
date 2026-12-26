@@ -462,3 +462,13 @@ rust_test(
     proc_macro_deps = [":txhdl_macros"],
     deps = [":txhdl"],
 )
+
+# A `let mut` assigned under an `if`: the netlist is evaluated for every
+# input and held to the Rust run (issue 2167).
+rust_test(
+    name = "let_mut_if_test",
+    srcs = ["tests/let_mut_if.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
