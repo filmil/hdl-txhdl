@@ -455,14 +455,23 @@ fn g_bitwise_bit() -> Lowered {
 
 /// A sum inside a sum (issue 2112, `arith_nested`), of four-bit names: on
 /// the left, on the right, driven into less, and with a number wider than
-/// the name beside it. None drives more bits than an inner sum has.
+/// the name beside it; one of two-bit names beside a wider name, driven
+/// into its own two bits; and one of one-bit names. None drives more bits
+/// than an inner sum has.
 fn g_arith_nested() -> Lowered {
     let ab = || bin("+", n("a"), n("b"));
     unit(
         "arith_nested",
         &[("r", 4)],
-        &[("a", 4), ("b", 4), ("c", 4)],
-        &[("cut", 4), ("right", 4), ("less", 2), ("number", 4)],
+        &[("a", 4), ("b", 4), ("c", 4), ("d", 2), ("f", 1)],
+        &[
+            ("cut", 4),
+            ("right", 4),
+            ("less", 2),
+            ("number", 4),
+            ("inner", 2),
+            ("one", 1),
+        ],
         Vec::new(),
         vec![
             drive("r", n("a")),
@@ -470,6 +479,10 @@ fn g_arith_nested() -> Lowered {
             drive("right", bin("+", n("c"), ab())),
             drive("less", bin("+", ab(), n("c"))),
             drive("number", bin("+", bin("+", n("a"), num(20)), n("b"))),
+            // The carry of `d + d` is evaluated, at four bits, and is past
+            // the two that are driven.
+            drive("inner", bin("+", n("c"), bin("+", n("d"), n("d")))),
+            drive("one", bin("+", bin("+", n("f"), n("f")), n("f"))),
         ],
     )
 }
@@ -486,20 +499,35 @@ fn a_nested_sum_is_written_without_a_width() {
 
 /// `~` of a name as an operand of a sum (issue 2112, `arith_not`), which
 /// is how a value is negated: at the width of the name, and driven into
-/// less.
+/// less; and of a one-bit name, alone and as a branch of a one-bit choice.
 fn g_arith_not() -> Lowered {
     let neg = |x: &str| bin("+", Expr::Not(Box::new(n(x))), num(1));
     unit(
         "arith_not",
         &[("r", 4)],
-        &[("a", 4), ("b", 4)],
-        &[("minus", 4), ("less", 4), ("low", 2)],
+        &[("a", 4), ("b", 4), ("f", 1)],
+        &[
+            ("minus", 4),
+            ("less", 4),
+            ("low", 2),
+            ("one", 1),
+            ("pick", 1),
+        ],
         Vec::new(),
         vec![
             drive("r", n("a")),
             drive("minus", neg("a")),
             drive("less", bin("+", n("a"), neg("b"))),
             drive("low", neg("a")),
+            drive("one", neg("f")),
+            drive(
+                "pick",
+                Expr::Cond(
+                    Box::new(n("f")),
+                    Box::new(n("f")),
+                    Box::new(neg("f")),
+                ),
+            ),
         ],
     )
 }
@@ -3357,7 +3385,29 @@ fn a_sum_is_inside_no_operator_but_a_sum() {
             "`+` as an operand of arithmetic",
         );
     }
-    refuses(drives_count(bin("&", n("count"), sum())), "takes one bit");
+    // At one bit, where a bitwise operator takes nested operands: the sum
+    // is what is refused, and not a width.
+    let one = || bin("+", n("f"), num(1));
+    let driven = |e: Expr| {
+        with(|u| {
+            u.ports.push(("f".to_string(), Kind::In, 1, "clk"));
+            u.ports.push(("q".to_string(), Kind::Out, 1, "clk"));
+            push(u, drive("q", e));
+        })
+    };
+    for op in ["&", "|", "^"] {
+        for e in [bin(op, n("f"), one()), bin(op, one(), n("f"))] {
+            refuses(
+                driven(e),
+                "`+` as an operand of a nested bitwise operator",
+            );
+        }
+    }
+    for op in ["<<", ">>"] {
+        for e in [bin(op, sum(), n("step")), bin(op, n("count"), sum())] {
+            refuses(drives_count(e), "`+` where a name is required");
+        }
+    }
 }
 refused!(
     a_sum_of_a_choice,
@@ -3564,8 +3614,10 @@ refused!(
 // Verilog sizes a `~` under a sum or a shift by the choice's context too.
 // Inside a bitwise operator the rule for its operands refuses both before
 // `inverts` looks. The sum is the first operand, so that the reason is the
-// sum's. A sum that is the branch itself is held to the width of the name
-// under its `~`.
+// sum's. A sum that is the branch itself is refused in any choice wider than
+// one bit, as `a_not_in_a_sum_as_a_branch` has it at the width of the name.
+// Where the choice is wider than the name, the sum's own rule refuses it
+// first, with the reason here.
 /// `count + ~count`.
 fn count_plus_not_count() -> Expr {
     bin("+", n("count"), Expr::Not(Box::new(n("count"))))

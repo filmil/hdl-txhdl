@@ -259,8 +259,10 @@ would keep the inner sum's carry, which the Rust run cuts, so that is
 refused. The row \code{arith\_not} is
 \code{\~{}} of a name as an operand of a sum, which is how a value is
 negated, where the sum's context is no wider than the name: in a wider
-one Verilog inverts the bits it adds as well. No other operator is taken
-inside arithmetic.
+one Verilog inverts the bits it adds as well. As a branch of a choice such
+a sum is taken only where the choice is one bit wide, the rule for every
+\code{\~{}} under a branch's operator, and is refused in a wider one also
+where the name is as wide. No other operator is taken inside arithmetic.
 
 The gate's rows for the conditions of a unit of several waits are
 \code{logic\_nested}, an operand of \code{\&\&} or \code{||} that is

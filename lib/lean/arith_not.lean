@@ -8,6 +8,7 @@ deriving Repr, DecidableEq
 structure Inputs where
   «a» : BitVec 4
   «b» : BitVec 4
+  «f» : BitVec 1
   «rst» : Bool
 deriving Repr, DecidableEq
 
@@ -15,6 +16,8 @@ structure Outputs where
   «minus» : BitVec 4
   «less» : BitVec 4
   «low» : BitVec 2
+  «one» : BitVec 1
+  «pick» : BitVec 1
 deriving Repr, DecidableEq
 
 /-- The registers before the first edge. -/
@@ -34,8 +37,9 @@ structure Result where
 def step (s' : State) (i' : Inputs) : Result := Id.run do
   let «a» := i'.«a»
   let «b» := i'.«b»
+  let «f» := i'.«f»
   let mut n' := s'
-  let mut o' : Outputs := { «minus» := 0#4, «less» := 0#4, «low» := 0#2 }
+  let mut o' : Outputs := { «minus» := 0#4, «less» := 0#4, «low» := 0#2, «one» := 0#1, «pick» := 0#1 }
   let mut asserts' := true
   let mut assumes' := true
   let mut covers' : List String := []
@@ -43,6 +47,8 @@ def step (s' : State) (i' : Inputs) : Result := Id.run do
   o' := { o' with «minus» := ((~~~«a») + 1#4) }
   o' := { o' with «less» := («a» + ((~~~«b») + 1#4)) }
   o' := { o' with «low» := (((~~~«a») + 1#4).setWidth 2) }
+  o' := { o' with «one» := ((~~~«f») + 1#1) }
+  o' := { o' with «pick» := (if («f» != 0#1) then «f» else ((~~~«f») + 1#1)) }
   if i'.«rst» then
     n' := «ArithNot».init
     asserts' := true
