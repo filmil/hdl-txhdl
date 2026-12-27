@@ -18,7 +18,7 @@ refuses the rest with its own message. \code{\#[lower]} on an
 \code{impl Unit for Unit} does the same for a unit with state,
 filling the header's \code{<In, Out>} in from \code{run}'s signature,
 so the ports are named once: it finds every \code{loop} in
-\code{run}, under \code{join2} or not, and reads each as a process.
+\code{run}, under a join or not, and reads each as a process.
 A loop whose first statement waits for the rising or the falling edge
 of its clock is one clocked block; a loop whose only wait is a
 channel's takes that channel's clock; and a loop of several waits is
@@ -280,18 +280,24 @@ struct and its lowered \code{run}, every wire of the step named for
 what it is, and \code{TXHDL\_MACRO\_DUMP} writes the text out for
 reading; the attribute in its output expands as any does.
 A \code{run} with loops is one process per loop. Outside of them it may
-hold the \code{join2(..).await} of the \code{async} or \code{async move}
-blocks they stand in, one join in another, and \code{let this = \&*self;}
+hold the \code{join!(..).await} or \code{join2(..).await} of the
+\code{async} or \code{async move} blocks they stand in, one join in
+another, and \code{let this = \&*self;}
 or \code{\&self}. A loop may have a label and the attributes of a lint,
 \code{allow}, \code{expect}, \code{warn} and \code{deny}. Anything else
 there, a child's \code{run} or a register set before the loop, is refused
 where it stands, since no process of the netlist would do it (issue 2197).
+A \code{join!} in the body of a loop is refused too: a loop is one process,
+and another macro is left out of the netlist there. In a unit of units a
+\code{join!} holds children, a \code{join\_all} over an array of them, or
+a join of such, and has its \code{.await}; anything else in it is refused.
+\code{join2} is not looked into that far yet (issue 2238).
 A \code{run} with no loop is a unit of units, and \code{\#[lower]}
 reads it as the hierarchy example writes it for the simulation: a
 \code{let (tx, rx) = chan::<T, C>()} or \code{let (out, inp) =
 signal::<T, C>()} is a net between the children, named by the two
 ends' common prefix, and every \code{self.child.run(inputs,
-outputs)}, alone or under \code{join2}, is an instance of the
+outputs)}, alone or under a join, is an instance of the
 child's own lowering, its ports joined in order to the nets and to
 the parent's ports. A wire's reading end or an input port may be read
 by several children: \code{let b = a.clone();} is another name for the

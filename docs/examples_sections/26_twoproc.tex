@@ -2,8 +2,8 @@
 \section{Two Processes, One per Edge}
 \label{sec:x-twoproc}
 
-A unit may have several processes: \code{run} is \code{join2} of two
-loops, each with a wait of its own, and each is a process in the
+A unit may have several processes: \code{run} is \code{join!} of the
+loops, here two, each with a wait of its own, and each is a process in the
 runtime and a clocked block in the netlist. The sampler here counts
 on the rising edge while enabled and copies the count on the falling
 edge, half a cycle later; the output shows the copy. The two loops

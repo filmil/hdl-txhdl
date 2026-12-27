@@ -231,7 +231,8 @@ A waker that somebody else made is known by its table of functions and
 kept apart, in a map by its data.
 \code{parallel!} keeps its futures in
 the one process, which is the difference between the two: \code{join2}
-forks, \code{parallel!} does not.
+forks, \code{parallel!} does not. \code{join!(a, b, c)} forks one or more,
+as \code{join2(a, join2(b, c))}, which it stands for (issue 2236).
 
 \textbf{An operator's cycle is in the process's clock.} An operator in
 \code{txhdl::pipeline} waits one edge of whatever clock the process

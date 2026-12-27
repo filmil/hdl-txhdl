@@ -314,8 +314,8 @@ later. \code{3 - 7} raises \code{borrow} and leaves 252, \code{fc} in hex.}
 
 Modular architectures compose child units within parent structs. A parent holds
 child instances as struct fields, wires their ports inside \code{run}, and
-schedules concurrent execution using \code{join2} (nested for three or more
-units). Lowering generates hierarchical module instantiations. A parent can
+schedules concurrent execution using \code{join!(a, b, ..).await}, or
+\code{join2} for two. Lowering generates hierarchical module instantiations. A parent can
 forward complex port bundles (\code{bus}) across hierarchy boundaries,
 instantiate bidirectional links via \code{link::<LitePort<32, 32, 4>>()}, and tie
 unused inputs to constants using \code{tie(v)}.
