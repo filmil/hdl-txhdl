@@ -670,6 +670,10 @@ thread_local! {
     /// its emitter run (issue 683).
     static HOISTED: std::cell::RefCell<Vec<(String, usize)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The names those wires may not take, in lower case: what the
+    /// module declares itself (issue 2222).
+    static HOIST_TAKEN: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     /// Of those wires, the products of extended operands that the
     /// emitters write at the operands' own widths, signed where an
     /// operand was sign-extended (issue 1649).
@@ -2257,6 +2261,25 @@ impl Lowered {
         self.has_reset() && !self.declares_reset()
     }
 
+    /// The names the module declares as they were written, with no
+    /// suffix of the netlist's: ports and the fields of port groups,
+    /// registers, memories and children, nets, wires and clocks. In lower
+    /// case, since VHDL takes `SL0` and `sl0` for one name. What a wire
+    /// named `sl<n>` may not take (issue 2222); a name with a suffix, as
+    /// `x_data`, is never of that form.
+    fn plain_names(&self) -> Vec<String> {
+        let mut out: Vec<&str> = Vec::new();
+        out.extend(self.ports.iter().map(|(n, _, _, _)| n.as_str()));
+        out.extend(self.fields.iter().map(|(n, _, _, _)| *n));
+        out.extend(self.nets.iter().map(|(n, _, _, _)| n.as_str()));
+        out.extend(self.wires.iter().map(|(n, _)| n.as_str()));
+        out.extend(self.instances.iter().map(|i| i.name.as_str()));
+        let fields = self.groups.iter().flat_map(|g| &g.fields);
+        out.extend(fields.map(|(n, _)| n.as_str()));
+        out.extend(self.clocks());
+        out.iter().map(|n| n.to_ascii_lowercase()).collect()
+    }
+
     /// The names the module's edge carries for the unit's ports, a port
     /// group's as its field ports, and refuses any name two of them
     /// share (issue 1647).
@@ -2747,8 +2770,10 @@ impl Lowered {
         DSP_WIRES.with(|h| h.borrow_mut().clear());
         SIGNED_MULS.with(|h| h.borrow_mut().clear());
         let mut temps: Vec<(String, usize, Expr)> = Vec::new();
-        // A computed value as a wire of its own, named `sl<n>`; the
-        // same expression twice is one wire.
+        HOIST_TAKEN.with(|h| *h.borrow_mut() = self.plain_names());
+        // A computed value as a wire of its own, named `sl<n>`, the
+        // first such name that is free (issue 2222); the same expression
+        // twice is one wire.
         fn wire(
             a: Expr,
             l: &Lowered,
@@ -2759,7 +2784,14 @@ impl Lowered {
             let name = match found {
                 Some((n, _, _)) => n.clone(),
                 None => {
-                    let n = format!("sl{}", t.len());
+                    let free = |n: &String| {
+                        !t.iter().any(|(x, _, _)| x == n)
+                            && !HOIST_TAKEN.with(|h| h.borrow().contains(n))
+                    };
+                    let n = (t.len()..)
+                        .map(|k| format!("sl{k}"))
+                        .find(free)
+                        .expect("the numbers do not end");
                     let w = l.ewidth(&a);
                     HOISTED.with(|h| h.borrow_mut().push((n.clone(), w)));
                     t.push((n.clone(), w, a));

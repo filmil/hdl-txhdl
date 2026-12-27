@@ -481,6 +481,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# The wires `sl<n>` that the netlist makes take no name that the unit
+# uses (issue 2222).
+rust_test(
+    name = "hoisted_names_test",
+    srcs = ["tests/hoisted_names.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # `.raw()` cuts a computed value to its own width, in Verilog and in
 # VHDL, as in the Rust run (issue 2151).
 rust_test(
