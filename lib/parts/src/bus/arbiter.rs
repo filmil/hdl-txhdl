@@ -853,7 +853,7 @@ mod tests {
     ) -> (Seen, u16) {
         let l0 = axi::<16, 32, 4, 2, 8>();
         let l1 = axi::<16, 32, 4, 2, 8>();
-        let lp = axi::<16, 32, 4, 5, 8>();
+        let lp = axi::<16, 32, 4, 5, 32>();
         let seen = Seen::default();
         let mut h0 = HostUnit::default();
         let mut h1 = HostUnit::default();
@@ -1106,7 +1106,7 @@ mod tests {
     #[test]
     fn four_hosts_share_the_link() {
         let links: Vec<_> = (0..4).map(|_| axi::<16, 32, 4, 2, 8>()).collect();
-        let lp = axi::<16, 32, 4, 5, 8>();
+        let lp = axi::<16, 32, 4, 5, 32>();
         let counts: Vec<Rc<RefCell<usize>>> =
             (0..4).map(|_| Rc::new(RefCell::new(0))).collect();
         let mut hs: Vec<HostUnit> =

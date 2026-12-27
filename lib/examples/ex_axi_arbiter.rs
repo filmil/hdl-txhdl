@@ -95,7 +95,7 @@ fn main() {
     let l0 = axi::<16, 32, 4, 2, 4>();
     let l1 = axi::<16, 32, 4, 2, 4>();
     // The memory's link, on the wider identifier.
-    let lp = axi::<16, 32, 4, 5, 8>();
+    let lp = axi::<16, 32, 4, 5, 32>();
 
     let mut host0 = HostUnit::default();
     let mut host1 = HostUnit::default();
