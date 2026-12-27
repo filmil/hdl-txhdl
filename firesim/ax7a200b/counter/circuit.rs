@@ -60,6 +60,116 @@ pub fn circuit(gcd: &str) -> String {
     made
 }
 
+/// The circuit with the black box in a plain module, for FireAxe to cut there
+/// (issue 2245): FireAxe wraps the module that it cuts out, and makes that
+/// wrapper for a FIRRTL module only. The module's name is the one that the
+/// configurations in FireSim's own compiler cut out, so none has to be built.
+pub fn circuit_to_cut(gcd: &str) -> String {
+    let whole = circuit(gcd);
+    let from = once(&whole, "  extmodule GCDDUT :\n");
+    let to = once(&whole, "  extmodule PeekPokeBridge :\n");
+    let boxed = black_box().replace("extmodule GCDDUT", "extmodule GcdBox");
+    let inputs: String = ["a", "b", "e"]
+        .iter()
+        .map(|p| format!("    box.io.{p} <= io.{p}\n"))
+        .collect();
+    let around = format!(
+        "  module RocketTile :\n    input clock : Clock\n    \
+         input reset : UInt<1>\n    {PORTS}\n\n    inst box of GcdBox\n    \
+         box.clock <= clock\n    box.reset <= reset\n{inputs}    \
+         io.z <= box.io.z\n    io.v <= box.io.v\n\n"
+    );
+    let made = format!("{}{boxed}{around}{}", &whole[..from], &whole[to..]);
+    once(&made, "inst dut of GCDDUT");
+    let made = made.replace("inst dut of GCDDUT", "inst dut of RocketTile");
+    let left = [
+        "RationalClockBridge",
+        "GcdBox",
+        "RocketTile",
+        "PeekPokeBridge",
+        "GCD",
+    ];
+    assert_eq!(modules(&made), left);
+    made
+}
+
+/// The ports of the wires between the two units of `pair.rs`, as the near one
+/// has them, in the order: name, type, whether the near one drives it.
+const WIRES: [(&str, &str, bool); 6] = [
+    ("ask_valid", "UInt<1>", true),
+    ("ask", "UInt<16>", true),
+    ("ask_ready", "UInt<1>", false),
+    ("answer_valid", "UInt<1>", false),
+    ("answer", "UInt<16>", false),
+    ("answer_ready", "UInt<1>", true),
+];
+
+/// The circuit with the two units of `pair.rs` in the design's place (issue
+/// 2245), each a black box; the far one in the module that FireAxe cuts out.
+/// Uncut, the same circuit is the whole pair.
+pub fn pair_circuit(gcd: &str) -> String {
+    let whole = circuit(gcd);
+    let from = once(&whole, "  extmodule GCDDUT :\n");
+    let to = once(&whole, "  extmodule PeekPokeBridge :\n");
+    let clocked = "    input clock : Clock\n    input reset : UInt<1>\n";
+    let wires = |near: bool| -> String {
+        let port = |(name, of, drives): &(&str, &str, bool)| {
+            let way = if *drives == near { "output" } else { "input" };
+            format!("    {way} {name} : {of}\n")
+        };
+        WIRES.iter().map(port).collect()
+    };
+    // `to` is driven by `from` for the wires that the near side drives, or
+    // for the others.
+    let join = |near: bool, to: &str, from: &str| -> String {
+        WIRES
+            .iter()
+            .filter(|w| w.2 == near)
+            .map(|(name, _, _)| format!("    {to}{name} <= {from}{name}\n"))
+            .collect()
+    };
+    let near = format!(
+        "  extmodule NearBox :\n{clocked}    {PORTS}\n{}    \
+         defname = near_box\n\n",
+        wires(true)
+    );
+    let far = format!(
+        "  extmodule FarBox :\n{clocked}{}    defname = far_box\n\n",
+        wires(false)
+    );
+    let tile = format!(
+        "  module RocketTile :\n{clocked}{}\n    inst box of FarBox\n    \
+         box.clock <= clock\n    box.reset <= reset\n{}{}\n",
+        wires(false),
+        join(true, "box.", ""),
+        join(false, "", "box."),
+    );
+    let dut = format!(
+        "  module GCDDUT :\n{clocked}    {PORTS}\n\n    \
+         inst near of NearBox\n    inst far of RocketTile\n    \
+         near.clock <= clock\n    near.reset <= reset\n    \
+         far.clock <= clock\n    far.reset <= reset\n    \
+         near.io.a <= io.a\n    near.io.b <= io.b\n    \
+         near.io.e <= io.e\n    io.z <= near.io.z\n    \
+         io.v <= near.io.v\n{}{}\n",
+        join(true, "far.", "near."),
+        join(false, "near.", "far."),
+    );
+    let made =
+        format!("{}{near}{far}{tile}{dut}{}", &whole[..from], &whole[to..]);
+    let left = [
+        "RationalClockBridge",
+        "NearBox",
+        "FarBox",
+        "RocketTile",
+        "GCDDUT",
+        "PeekPokeBridge",
+        "GCD",
+    ];
+    assert_eq!(modules(&made), left);
+    made
+}
+
 /// The annotations of the two bridges, without those on GCD's insides. The
 /// file is a list with one object at each indent of two.
 pub fn annotations(gcd: &str) -> String {
@@ -101,6 +211,45 @@ mod tests {
         assert!(made.contains("inst dut of GCDDUT"));
         let kept = &FIR[FIR.find("  extmodule PeekPokeBridge").unwrap()..];
         assert!(made.ends_with(kept));
+    }
+
+    /// The box is in the module to be cut out, and nowhere else; the module
+    /// that joins the bridges has that module in its place.
+    #[test]
+    fn the_box_to_cut_is_in_a_module_of_its_own() {
+        let made = circuit_to_cut(FIR);
+        assert_eq!(made.matches("inst box of GcdBox").count(), 1, "{made}");
+        assert_eq!(made.matches("inst dut of RocketTile").count(), 1);
+        assert_eq!(made.matches("defname = gcd_box").count(), 1);
+        assert!(!made.contains("GCDDUT"), "{made}");
+        // Each port of the bundle is joined once, in its own direction.
+        for joined in ["box.io.a <= io.a", "box.io.b <= io.b"] {
+            assert_eq!(made.matches(joined).count(), 1, "{made}");
+        }
+        for joined in
+            ["box.io.e <= io.e", "io.z <= box.io.z", "io.v <= box.io.v"]
+        {
+            assert_eq!(made.matches(joined).count(), 1, "{made}");
+        }
+    }
+
+    /// Each wire between the two units is joined twice: between the near box
+    /// and the module that is cut out, and between that module and its box.
+    #[test]
+    fn the_wires_of_the_pair_are_all_joined() {
+        let made = pair_circuit(FIR);
+        for (name, _, near) in WIRES {
+            let (across, inside) = if near {
+                let across = format!("    far.{name} <= near.{name}\n");
+                (across, format!("    box.{name} <= {name}\n"))
+            } else {
+                let across = format!("    near.{name} <= far.{name}\n");
+                (across, format!("    {name} <= box.{name}\n"))
+            };
+            assert_eq!(made.matches(&across).count(), 1, "{made}");
+            assert_eq!(made.matches(&inside).count(), 1, "{made}");
+        }
+        assert_eq!(made.matches("inst far of RocketTile").count(), 1);
     }
 
     /// Another example stops the build: a port more, or a module between.

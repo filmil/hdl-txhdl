@@ -4,6 +4,10 @@
 //! * `verilog`: the unit's own Verilog;
 //! * `circuit <GCD.fir>` and `annotations <GCD.anno.json>`: FireSim's circuit
 //!   for its GCD example with the design made a black box, see `circuit.rs`;
+//! * `circuit-to-cut <GCD.fir>`: the same with the black box in a module of
+//!   its own, where FireAxe cuts the design in two (issue 2245);
+//! * `near`, `far`, `pair-circuit <GCD.fir>` and `pair-script <cycles>`: the
+//!   same things for two units with a loop between them, see `pair.rs`;
 //! * `script <most> <long steps>`: what a host does with the counter and what
 //!   it must see: a thousand steps of up to `most` cycles, and some of up to
 //!   a million. The count is that of the unit's own Rust run, `v` is worked
@@ -29,6 +33,7 @@
 //! board nothing would say so.
 mod circuit;
 mod counter;
+mod pair;
 use counter::Counter;
 use std::future::Future;
 use txhdl::comp::{
@@ -244,6 +249,18 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("verilog") => print!("{}", Counter::verilog("counter")),
         Some("circuit") => print!("{}", circuit::circuit(&file(&args))),
+        Some("circuit-to-cut") => {
+            print!("{}", circuit::circuit_to_cut(&file(&args)))
+        }
+        Some("pair-circuit") => {
+            print!("{}", circuit::pair_circuit(&file(&args)))
+        }
+        Some("near") => print!("{}", pair::Near::verilog("near")),
+        Some("far") => print!("{}", pair::Far::verilog("far")),
+        Some("pair-script") => {
+            let n = args.get(1).and_then(|n| n.parse().ok());
+            print!("{}", pair::script(n.expect("a number of cycles")));
+        }
         Some("annotations") => {
             print!("{}", circuit::annotations(&file(&args)))
         }
@@ -256,8 +273,9 @@ fn main() {
         }
         _ => {
             eprintln!(
-                "usage: counter verilog | circuit <fir> | annotations <json> \
-                 | script <most> <long steps>"
+                "usage: counter verilog | circuit <fir> | circuit-to-cut <fir> \
+                 | annotations <json> | script <most> <long steps> \
+                 | near | far | pair-circuit <fir> | pair-script <cycles>"
             );
             std::process::exit(2);
         }

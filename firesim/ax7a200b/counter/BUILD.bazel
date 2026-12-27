@@ -4,7 +4,7 @@
 # is made from //firesim's testdata, which is FireSim 1.22.0's GCD example
 # (https://github.com/firesim/firesim, under its LICENSE, BSD 3-clause); no
 # copy of it is kept here.
-load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("@rules_verilator//verilator:defs.bzl", "verilator_cc_library")
 load("@rules_verilog//verilog:defs.bzl", "verilog_library")
@@ -19,6 +19,7 @@ rust_binary(
         "circuit.rs",
         "counter.rs",
         "main.rs",
+        "pair.rs",
     ],
     crate_root = "main.rs",
     edition = "2021",
@@ -55,6 +56,7 @@ genrule(
     for name, size in {
         "long_script": "5000 3",
         "script": "200 0",
+        "short_script": "20 0",
     }.items()
 ]
 
@@ -175,3 +177,257 @@ verilator_cc_library(
     ("counter_sim_test", "script.txt", []),
     ("counter_long_sim_test", "long_script.txt", ["manual"]),
 ]]
+
+# Designs cut in two by FireAxe (issue 2245), in simulation alone. One half has
+# the module that is cut out, the other the bridges that the host speaks to,
+# and a cable joins them. The counter has all of its state in one half. The
+# pair is two units, one in each half, that answer each other over the cut.
+[genrule(
+    name = name + "_circuit",
+    srcs = ["//firesim:testdata/GCD.fir"],
+    outs = [name + ".fir"],
+    cmd = "$(location :counter) " + what + " $< > $@",
+    tools = [":counter"],
+) for name, what in [
+    ("cut", "circuit-to-cut"),
+    ("pair", "pair-circuit"),
+]]
+
+[genrule(
+    name = unit + "_v",
+    outs = [unit + ".v"],
+    cmd = "$(location :counter) " + unit + " > $@",
+    tools = [":counter"],
+) for unit in [
+    "near",
+    "far",
+]]
+
+# Every cycle of 6,000 is looked at.
+genrule(
+    name = "pair_script",
+    outs = ["pair_script.txt"],
+    cmd = "$(location :counter) pair-script 6000 > $@",
+    tools = [":counter"],
+)
+
+# FireSim's compiler, once for each half, and for the pair in one piece. A
+# configuration is a list of names from its own jar, and the leftmost has the
+# last word: the exact mode, so that the halves do in each cycle what the whole
+# does; our platform; and FireAxe's own example of a cut at a module named
+# RocketTile over a cable, which is written for another board.
+[genrule(
+    name = side + "_goldengate",
+    srcs = [
+        "box.anno.json",
+        circuit + ".fir",
+    ],
+    outs = [
+        side + "/FireSim-generated.sv",
+        side + "/FireSim-generated.const.h",
+        side + "/goldengate.log",
+    ],
+    # FireAxe opens its logs in this directory and does not make it.
+    cmd = "mkdir -p midas/test-outputs && " +
+          "$(location @firesim_goldengate//:goldengate) " +
+          "-i $(location " + circuit + ".fir) -td $(RULEDIR)/" + side + " " +
+          "-faf $(location box.anno.json) " +
+          "-ggcp firesim.midasexamples -ggcs " + config + " " +
+          "--output-filename-base FireSim-generated " +
+          "--allow-unrecognized-annotations --no-dedup " +
+          "> $(RULEDIR)/" + side + "/goldengate.log 2>&1 " +
+          "|| { tail -40 $(RULEDIR)/" + side + "/goldengate.log >&2; exit 1; }",
+    tools = ["@firesim_goldengate//:goldengate"],
+) for side, circuit, config in [
+    ("base", "cut", "ExactMode_NitefuryConfig_RocketTileQSFPBase"),
+    ("half", "cut", "ExactMode_NitefuryConfig_RocketTileQSFPPartition0"),
+    ("pair", "pair", "DefaultNitefuryConfig"),
+    ("pair_base", "pair", "ExactMode_NitefuryConfig_RocketTileQSFPBase"),
+    ("pair_half", "pair", "ExactMode_NitefuryConfig_RocketTileQSFPPartition0"),
+]]
+
+[cc_library(
+    name = side + "_const",
+    hdrs = [side + "/FireSim-generated.const.h"],
+    includes = [side],
+) for side in [
+    "base",
+    "half",
+    "pair",
+    "pair_base",
+    "pair_half",
+]]
+
+# Each with the boxes that are in it; a base with stand-ins for those that are
+# not, whose names its Verilog still has.
+[verilog_library(
+    name = side + "_sim_v",
+    srcs = [
+        "bufgce.v",
+        ":" + side + "/FireSim-generated.sv",
+    ] + boxes,
+    top_module = "FPGATop",
+) for side, boxes in [
+    ("base", ["cut_out.v"]),
+    ("half", [
+        "gcd_box.v",
+        ":counter_v",
+    ]),
+    ("pair", [
+        "far_box.v",
+        "near_box.v",
+        ":far_v",
+        ":near_v",
+    ]),
+    ("pair_base", [
+        "cut_out.v",
+        "near_box.v",
+        ":near_v",
+    ]),
+    ("pair_half", [
+        "far_box.v",
+        ":far_v",
+    ]),
+]]
+
+[verilator_cc_library(
+    name = side + "_verilated",
+    copts = ["-Wno-sign-compare"],
+    module = ":" + side + "_sim_v",
+    timing = False,
+    vopts = ["-Wno-fatal"],
+) for side in [
+    "base",
+    "half",
+    "pair",
+    "pair_base",
+    "pair_half",
+]]
+
+[cc_binary(
+    name = side + "_driver",
+    testonly = True,
+    srcs = [
+        "link.h",
+        "simif_verilated.cc",
+        host,
+        "@firesim_target//:sim/midas/src/main/cc/entry.cc",
+        "@firesim_target//:sim/midas/src/main/cc/main.cc",
+        "@firesim_target//:sim/src/main/cc/midasexamples/TestHarness.cc",
+    ],
+    copts = [
+        "-std=c++20",
+        "-DFIRESIM",
+        "-DFIRESIM_CUT",
+        "-Wno-unused-variable",
+    ],
+    deps = [
+        ":" + side + "_const",
+        ":" + side + "_verilated",
+        "@firesim_target//:examples_driver_hdrs",
+        "@firesim_target//:midas_bridges",
+    ],
+) for side, host in [
+    ("base", "test_counter.cc"),
+    ("half", "test_half.cc"),
+    ("pair_base", "test_counter.cc"),
+    ("pair_half", "test_half.cc"),
+]]
+
+# The pair in one piece. Its script is a model's and not a run's, so the
+# netlists have to hold to it here before the cut is asked to.
+cc_test(
+    name = "pair_sim_test",
+    size = "medium",
+    srcs = [
+        "simif_verilated.cc",
+        "test_counter.cc",
+        "@firesim_target//:sim/midas/src/main/cc/entry.cc",
+        "@firesim_target//:sim/midas/src/main/cc/main.cc",
+        "@firesim_target//:sim/src/main/cc/midasexamples/TestHarness.cc",
+    ],
+    args = [
+        "+script=$(rootpath pair_script.txt)",
+        "+nopause",
+    ],
+    copts = [
+        "-std=c++20",
+        "-DFIRESIM",
+        "-Wno-unused-variable",
+    ],
+    data = ["pair_script.txt"],
+    deps = [
+        ":pair_const",
+        ":pair_verilated",
+        "@firesim_target//:examples_driver_hdrs",
+        "@firesim_target//:midas_bridges",
+    ],
+)
+
+# The script of the whole, on the two halves: right at a short cable and at a
+# long one, and wrong when it is made so. The status that is wanted of the
+# base: 0 right, 3 no end within the host cycles, which are the last number,
+# after a word was lost. A target cycle takes the cable's delay and some ten
+# host cycles more, and at each host cycle the two processes speak, so these
+# are slow.
+#
+# The long cable and the faults take over five minutes together and are manual.
+# All of the cut designs' tests, with those:
+#
+#   bazel test //firesim/ax7a200b/counter:cut_tests
+[cc_test(
+    name = "cut_" + name + "_test",
+    size = "medium",
+    srcs = ["halves.cc"],
+    args = [
+        "$(rootpath :" + design + "base_driver)",
+        "$(rootpath :" + design + "half_driver)",
+        want,
+        "+script=$(rootpath " + script + ")",
+        "+fresh",
+        "+nopause",
+        "+most-cycles=" + most,
+    ] + base + ["--"] + both,
+    copts = ["-std=c++20"],
+    data = [
+        script,
+        ":" + design + "base_driver",
+        ":" + design + "half_driver",
+    ],
+    tags = [] if name.endswith("_near") else ["manual"],
+) for name, design, want, script, most, base, both in [
+    ("counter_near", "", "0", "short_script.txt", "20000000", [], ["+delay=4"]),
+    ("counter_far", "", "0", "short_script.txt", "20000000", [], ["+delay=100"]),
+    # One starting token in each half: every signal is a cycle late. The host
+    # knows what that gives, and any other value is wrong here too.
+    ("counter_late", "", "0", "short_script.txt", "20000000", ["+late"], [
+        "+delay=4",
+        "+batch-size=1",
+    ]),
+    # A word that the base sends is lost, and the halves wait for ever.
+    ("counter_lost", "", "3", "short_script.txt", "2000000", ["+lose=1000"], [
+        "+delay=4",
+    ]),
+    ("pair_near", "pair_", "0", "pair_script.txt", "20000000", [], ["+delay=4"]),
+    ("pair_far", "pair_", "0", "pair_script.txt", "20000000", [], ["+delay=100"]),
+    # The starting tokens put the exchange itself out of order.
+    ("pair_late", "pair_", "0", "pair_script.txt", "20000000", ["+wrong"], [
+        "+delay=4",
+        "+batch-size=1",
+    ]),
+]]
+
+test_suite(
+    name = "cut_tests",
+    tags = ["manual"],
+    tests = [
+        "cut_counter_far_test",
+        "cut_counter_late_test",
+        "cut_counter_lost_test",
+        "cut_counter_near_test",
+        "cut_pair_far_test",
+        "cut_pair_late_test",
+        "cut_pair_near_test",
+        "pair_sim_test",
+    ],
+)
