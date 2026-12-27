@@ -2402,24 +2402,38 @@ impl Lowered {
     /// under reset is dropped whether or not a register shares the
     /// process, as the runtime drops it (issue 877).
     fn writes_mem(&self, p: &Process) -> bool {
-        fn word(t: &Target) -> bool {
-            matches!(t, Target::Word(..))
-        }
-        fn walk(st: &Stmt) -> bool {
-            match st {
-                Stmt::Drive(t, _) => word(t),
-                Stmt::When(_, a, b) => a.iter().chain(b).any(|(t, _)| word(t)),
-                Stmt::Case(arms) => {
-                    arms.iter().any(|(_, ds)| ds.iter().any(|(t, _)| word(t)))
+        !Self::written_mems(p).is_empty()
+    }
+
+    /// The memories a process writes, each once.
+    fn written_mems(p: &Process) -> Vec<&str> {
+        fn word<'a>(out: &mut Vec<&'a str>, t: &'a Target) {
+            if let Target::Word(m, _) = t {
+                if !out.contains(&m.as_str()) {
+                    out.push(m)
                 }
-                Stmt::If(arms, els) => {
-                    arms.iter().any(|(_, ss)| ss.iter().any(walk))
-                        || els.iter().any(walk)
-                }
-                Stmt::Guard(_) | Stmt::Check(..) => false,
             }
         }
-        p.body.iter().any(walk)
+        fn walk<'a>(out: &mut Vec<&'a str>, st: &'a Stmt) {
+            match st {
+                Stmt::Drive(t, _) => word(out, t),
+                Stmt::When(_, a, b) => {
+                    a.iter().chain(b).for_each(|(t, _)| word(out, t))
+                }
+                Stmt::Case(arms) => {
+                    let drives = arms.iter().flat_map(|(_, ds)| ds);
+                    drives.for_each(|(t, _)| word(out, t))
+                }
+                Stmt::If(arms, els) => {
+                    let under = arms.iter().flat_map(|(_, ss)| ss);
+                    under.chain(els).for_each(|s| walk(out, s))
+                }
+                Stmt::Guard(_) | Stmt::Check(..) => {}
+            }
+        }
+        let mut out = Vec::new();
+        p.body.iter().for_each(|s| walk(&mut out, s));
+        out
     }
 
     /// The clocks the processes wait for, and the children's, each
@@ -5712,20 +5726,27 @@ impl Lowered {
                     .is_some_and(|end| Self::strands(k).contains(&end))
         })
     }
-    /// Refuse a wire or a register with two drivers: an output, a `Wire`, a
-    /// channel's net or a register that two processes drive, and a `Wire` or
-    /// a channel's net that one process drives twice in a turn. nvc resolves
-    /// the two bit by bit with no message, and Verilator warns. An output
-    /// set twice in one process has its last value, which
-    /// [`Lowered::last_set`] sees to, and so has a register, which the
-    /// clocked block sees to.
+    /// Refuse a wire, a register or a memory with two drivers: an output, a
+    /// `Wire`, a channel's net, a register or a memory that two processes
+    /// drive, and a `Wire` or a channel's net that one process drives twice
+    /// in a turn. nvc resolves the two bit by bit with no message, and
+    /// Verilator warns. An output set twice in one process has its last
+    /// value, which [`Lowered::last_set`] sees to, and so has a register,
+    /// which the clocked block sees to. A memory may be written in several
+    /// places of one process, in the arms of an `if`: at one edge it takes
+    /// one write, as its one port does, and the run stops at a second.
     ///
     /// The drives of a wire are read at the top of a body alone, since
     /// `refuse_conditional_wires` takes none under a condition; a register's
-    /// are read wherever they stand.
+    /// and a memory's are read wherever they stand.
+    ///
+    /// Two processes that write one memory would be two write ports, which
+    /// the run allows as long as no two writes meet at one edge. In VHDL each
+    /// of the two drives every word, whatever their addresses.
     fn refuse_two_drivers(&self) {
         let mut driven: Vec<(&str, usize)> = Vec::new();
         let mut held: Vec<String> = Vec::new();
+        let mut stored: Vec<&str> = Vec::new();
         for (k, p) in self.procs.iter().enumerate() {
             let regs = self.reset_regs(p);
             if let Some(r) = regs.iter().find(|r| held.contains(r)) {
@@ -5737,6 +5758,18 @@ impl Lowered {
                 );
             }
             held.extend(regs);
+            let mems = Self::written_mems(p);
+            if let Some(m) = mems.iter().find(|m| stored.contains(m)) {
+                panic!(
+                    "the memory `{m}` of `{}` is written by two processes, \
+                     and it has one write port. In VHDL the two would drive \
+                     every word of it, whatever their addresses. Write it in \
+                     one of them, and choose the address and the value \
+                     there; any process may read it (issue 2198)",
+                    self.name
+                );
+            }
+            stored.extend(mems);
             for s in &p.body {
                 let Stmt::Drive(Target::Name(t), _) = s else {
                     continue;
