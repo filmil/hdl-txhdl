@@ -158,6 +158,7 @@ vocabulary.}
 \code{slice}, \code{concat}, \code{sext}, \code{zext} & bit extraction, concat, sign/zero extension \\
 \code{mul::<M>()} & integer multiplication yielding $M$-bit product \\
 \code{U<256, 2>} & wide words ($N$-bit vector across $L$ 128-bit limbs) \\
+\code{cat!(a, b, c)} & bits joined, \code{a} on top; the width from context \\
 \end{vocab}
 
 \head{Driving}

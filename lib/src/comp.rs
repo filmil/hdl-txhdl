@@ -963,6 +963,13 @@ impl<C: Clock> From<Reg<Bit, C>> for Bit {
         r.get()
     }
 }
+// A register joins as its value does: `cat!(self.high, self.low)`.
+impl<T: crate::types::Cat + 'static, C: Clock> crate::types::Cat for Reg<T, C> {
+    const WIDTH: usize = T::WIDTH;
+    fn widen<const M: usize, const L: usize>(self) -> crate::types::U<M, L> {
+        self.get().widen()
+    }
+}
 impl<C: Clock> From<Reg<Bit, C>> for bool {
     fn from(r: Reg<Bit, C>) -> bool {
         r.get().to_bool()

@@ -76,7 +76,16 @@ every one of the 132 casts in the tree survived only by widening
 (issue 496); \code{slice},
 \code{concat}, \code{sext} and \code{zext} by their turbofish, every
 width it needs written, since it sees tokens and not types, and only
-\code{concat}'s low operand left to Rust as \code{\_}; a
+\code{concat}'s low operand left to Rust as \code{\_};
+\code{cat!(a, b, c)} as the chain of \code{concat} it stands for, the
+first on top, its width from where the value goes, which Rust holds to
+the sum of the operands' where it builds \code{run}, and the netlist
+where the value, or a wire computed from it, goes to a place of a known
+width (issue 2210). The netlist does not see a wrong width in a wire
+that is only sliced or extended, in two fields of a struct that are
+wrong by opposite amounts, or beside a bare number in a struct. The
+operands of a \code{cat!} in a \code{cat!} are written in the one, since
+the inner has no place to take its width from. It reads a
 struct literal as the concatenation of its fields in the order the
 struct declares them, whatever order the literal names them in,
 through the \code{Fields} constant \code{\#[derive(Value)]} puts

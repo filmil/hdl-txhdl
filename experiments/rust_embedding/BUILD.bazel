@@ -131,6 +131,9 @@ rust_binary(
         "probe_cond_old_let",          # the macro's own message (#2196)
         "probe_until_old_let",         # the macro's own message (#2196)
         "probe_local_bound",           # the macro's own message (#2158)
+        "probe_cat_width",             # E0080, `cat!`'s assert (#2210)
+        "probe_cat_literal",           # E0277, with `cat!`'s note (#2210)
+        "probe_cat_limbs",             # E0080, U's rule on limbs (#2210)
     ]
 ]
 

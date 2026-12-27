@@ -400,7 +400,7 @@ wires, \code{with!}/\code{case!} to synchronous assignment blocks,
 Lowerable logic supports standard arithmetic and bitwise operators (\code{+},
 \code{-}, \code{*}, \code{\%}, \code{\&}, \code{|}, \code{\^{}}, \code{!},
 \code{<<}, \code{>>}), signed comparisons, \code{as} casts, bit extraction
-(\code{slice}), concatenation (\code{concat}), sign/zero extension
+(\code{slice}), concatenation (\code{concat}, \code{cat!}), sign/zero extension
 (\code{sext}/\code{zext}), and multi-limb wide integers (\code{U<256, 2>}). Loops
 without internal waits unroll statically; loops containing waits synthesize as
 counter-driven state machines (\code{ex\_repeat}). Functions annotated with
