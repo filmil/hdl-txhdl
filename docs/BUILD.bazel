@@ -1190,6 +1190,8 @@ latex_document(
         ":raw_timing",
         ":index_past_run",
         ":index_past_timing",
+        ":mask_run",
+        ":mask_timing",
         ":repeat_run",
         ":repeat_timing",
         ":map_run",
@@ -3251,6 +3253,21 @@ waveform(
         "//i=>i",
         "//qs=>short",
         "//qw=>whole",
+    ],
+)
+
+# A mask, and what else is computed from a shifted number, each at the
+# width of its register, under both simulators (issue 2159).
+waveform(
+    name = "mask",
+    example = "//lib/examples:ex_mask",
+    lowered = ("mask", "mask"),
+    signals = [
+        "//clocks/clk=>clk",
+        "//i=>i",
+        "//q_mask=>mask",
+        "//q_wide=>wide",
+        "//q_low=>low",
     ],
 )
 

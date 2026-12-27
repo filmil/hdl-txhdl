@@ -18,6 +18,10 @@
 //! into another width, or joined by `&`, `|`, `^` or a choice to one of
 //! another width, is extended here.
 //!
+//! A number shifted by a value, `1 << i`, and what is computed from it and
+//! numbers alone, the mask `(1 << i) - 1`, has no width of its own. It
+//! takes that of where all of it goes, or of the integer it masks.
+//!
 //! What the netlist cannot follow is refused, naming the expression and
 //! what to write: arithmetic on an integer, which Rust does in 128 bits or
 //! the integer's own, and a number too wide for the value beside it. An
@@ -159,6 +163,27 @@ impl Settler<'_> {
         let alone = to > 0 && self.l.ewidth(e) == to;
         if self.settle(e, alone) == Held::Raw {
             self.extend(e, to);
+        } else if self.shifted(e) && !Self::bare(e) {
+            // The target gives the numbers their width, so that no writer
+            // has to find it. One bit is no vector in VHDL, which shifts
+            // nothing else.
+            if to < 2 {
+                self.refuse_shifted(e);
+                return;
+            }
+            Self::size(e, to);
+        }
+    }
+
+    /// Whether a shifted number is `1 << i` itself, or a choice of such,
+    /// which both writers size by the target.
+    fn bare(e: &Expr) -> bool {
+        match e {
+            Expr::Num(_) => true,
+            Expr::Bin("<<", a, _) => matches!(**a, Expr::Num(_)),
+            Expr::Cast(a, _) => Self::bare(a),
+            Expr::Cond(_, a, b) => Self::bare(a) && Self::bare(b),
+            _ => false,
         }
     }
 
@@ -260,8 +285,27 @@ impl Settler<'_> {
                 let beside = if sa { &*b } else { &*a };
                 let masks =
                     op == "&" && !(sa && sb) && self.l.ewidth(beside) > 0;
-                if (sa || sb) && !typed && !masks {
+                // The low bits of these are the same at any width, so of
+                // numbers alone they give one that waits for its width as
+                // a shifted number does (issue 2159).
+                let numbers = held == Held::Num
+                    && matches!(op, "+" | "-" | "*" | "&" | "|" | "^");
+                if (sa || sb) && !typed && !masks && !numbers {
                     self.refuse_shifted(if sa { a } else { b });
+                }
+                // What a typed value beside it makes of its width is not
+                // followed.
+                if typed && (self.computed(a) || self.computed(b)) {
+                    self.refuse_shifted(if self.computed(a) { a } else { b });
+                }
+                if (sa || sb) && numbers {
+                    return held;
+                }
+                // The width of the integer beside it, which has to be a
+                // vector's.
+                let by_bit = masks && self.l.ewidth(beside) < 2;
+                if by_bit && (self.computed(a) || self.computed(b)) {
+                    self.refuse_shifted(if self.computed(a) { a } else { b });
                 }
                 if held == Held::Raw {
                     match op {
@@ -319,6 +363,10 @@ impl Settler<'_> {
                 let of = |x: &Expr| alone && self.l.ewidth(x) == w;
                 let (la, lb) = (of(a), of(b));
                 let held = self.settle(a, la).with(self.settle(b, lb));
+                // Beside a typed value, as in an operator.
+                if held == Held::Own && (self.computed(a) || self.computed(b)) {
+                    self.refuse_shifted(if self.computed(a) { a } else { b });
+                }
                 if held == Held::Raw {
                     // A branch that is a shifted number waits for the
                     // width of where the choice goes.
@@ -329,6 +377,20 @@ impl Settler<'_> {
                 }
                 held
             }
+        }
+    }
+
+    /// Whether `e` is a number computed from a shifted one and numbers
+    /// alone, such as the mask `(1 << i) - 1`, or a choice with one (issue
+    /// 2159). `d + (1 << i)` is none, since `d` is no number.
+    fn computed(&self, e: &Expr) -> bool {
+        match e {
+            Expr::Bin("+" | "-" | "*" | "&" | "|" | "^", ..) => self.shifted(e),
+            Expr::Bin("<<", a, _) | Expr::Not(a) | Expr::Cast(a, _) => {
+                self.computed(a)
+            }
+            Expr::Cond(_, a, b) => self.computed(a) || self.computed(b),
+            _ => false,
         }
     }
 
@@ -457,7 +519,7 @@ impl Settler<'_> {
     }
 
     /// Refuses `e`, which has a number shifted by a value, `1 << i`, where
-    /// its width decides what comes out.
+    /// its width decides what comes out, or is not known.
     fn refuse_shifted(&self, e: &Expr) {
         if !self.known {
             return;
