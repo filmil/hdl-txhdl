@@ -1192,6 +1192,8 @@ latex_document(
         ":index_past_timing",
         ":mask_run",
         ":mask_timing",
+        ":process_run",
+        ":process_timing",
         ":repeat_run",
         ":repeat_timing",
         ":map_run",
@@ -3268,6 +3270,21 @@ waveform(
         "//q_mask=>mask",
         "//q_wide=>wide",
         "//q_low=>low",
+    ],
+)
+
+# Two processes that are functions of their unit, under both simulators
+# (issue 2237).
+waveform(
+    name = "process",
+    example = "//lib/examples:ex_process",
+    lowered = ("last_two", "last_two"),
+    signals = [
+        "//clocks/clk=>clk",
+        "//d=>d",
+        "//last_two/new=>new",
+        "//last_two/old=>old",
+        "//q=>q",
     ],
 )
 

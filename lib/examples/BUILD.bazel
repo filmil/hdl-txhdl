@@ -2196,6 +2196,16 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# Processes that are functions of their unit (issue 2237):
+#   bazel run //lib/examples:ex_process
+rust_binary(
+    name = "ex_process",
+    srcs = ["ex_process.rs"],
+    edition = "2021",
+    deps = ["//lib:txhdl"],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # An address map as a trait constant:  bazel run //lib/examples:ex_map
 rust_binary(
     name = "ex_map",
@@ -2922,6 +2932,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_raw.rs",
         "ex_index_past.rs",
         "ex_mask.rs",
+        "ex_process.rs",
 ]
 
 filegroup(
