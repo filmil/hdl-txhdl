@@ -10,6 +10,7 @@ use txhdl::comp::trace::stop;
 use txhdl::comp::{
     mux, signal, Clock, DefaultClock, In, Out, Reg, Running, Unit,
 };
+use txhdl::netlist::{Expr, Lowered, Stmt, Target};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, with, Trace};
 
@@ -735,9 +736,44 @@ refused!(
     |x, y, d| mux((1 << x.raw()) == d.raw(), d, d + 1)
 );
 refused!(
-    a_shifted_number_less_one,
+    a_mask_compared,
     "`U::<8>::from(1u8) << (i.raw() as usize)`, and compute with that",
-    |x, y, d| (1u128 << x.raw()) - 1
+    |x, y, d| mux((1u128 << x.raw()) - 1 == d.raw(), d, d + 1)
+);
+refused!(
+    a_mask_shifted_right,
+    "Rust shifts the number",
+    |x, y, d| ((1u128 << x.raw()) - 1) >> 1
+);
+refused!(a_mask_divided, "Rust shifts the number", |x, y, d| ((1u128
+    << x.raw())
+    - 1)
+    / 3);
+refused!(
+    a_mask_or_an_integer,
+    "Rust shifts the number",
+    |x, y, d| ((1u128 << x.raw()) - 1) | d.raw()
+);
+refused!(a_shift_by_a_mask, "Rust shifts the number", |x, y, d| d
+    << ((1usize << x.raw()) - 1));
+refused!(
+    a_mask_and_a_remainder,
+    "Rust shifts the number",
+    |x, y, d| ((1u128 << x.raw()) - 1) % 3
+);
+refused!(
+    a_mask_cast_to_fewer_bits,
+    "Rust shifts the number",
+    |x, y, d| ((1u128 << x.raw()) - 1) as u8
+);
+refused!(a_mask_of_one_bit, "Rust shifts the number", |x, y, d| x
+    .slice::<0, 1>()
+    .raw()
+    & ((1u128 << y.raw()) - 1));
+refused!(
+    a_mask_beside_a_typed_value,
+    "Rust shifts the number",
+    |x, y, d| d + ((1u128 << x.raw()) - 1)
 );
 refused!(
     a_choice_with_a_shifted_number_compared,
@@ -837,4 +873,249 @@ fn a_bound_is_read_as_it_is_written() {
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
+}
+
+/// A mask into one bit, which VHDL has no shift for.
+#[derive(Trace, Default)]
+pub struct OneBit {
+    pub r: Reg<U<1>>,
+}
+
+#[lower]
+impl Unit for OneBit {
+    async fn run(&mut self, i: In<U<4>>, q: Out<U<1>>) {
+        loop {
+            DefaultClock::rising().await;
+            self.r.set((1u128 << i.get().raw()) - 1);
+            q.set(self.r.get());
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "in `one_bit`: Rust shifts the number")]
+fn a_mask_into_one_bit_is_refused() {
+    let _ = OneBit::lowered("one_bit");
+}
+
+/// A mask with a name of its own, a wire, whose width nothing says.
+#[derive(Trace, Default)]
+pub struct NamedMask {
+    pub r: Reg<U<8>>,
+}
+
+#[lower]
+impl Unit for NamedMask {
+    async fn run(&mut self, i: In<U<4>>, q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            let ones = (1u128 << i.get().raw()) - 1;
+            self.r.set(ones);
+            q.set(self.r.get());
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "in `named_mask`: Rust shifts the number")]
+fn a_mask_with_a_name_is_refused() {
+    let _ = NamedMask::lowered("named_mask");
+}
+
+/// A mask into an output of a body of several waits, whose wire is a choice
+/// with what the output holds, a typed value.
+#[derive(Trace, Default)]
+pub struct HeldMask {
+    pub r: Reg<U<8>>,
+}
+
+#[lower]
+impl Unit for HeldMask {
+    async fn run(&mut self, i: In<U<4>>, q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            q.set((1u128 << i.get().raw()) - 1);
+            DefaultClock::rising().await;
+            self.r.set(i.get().raw());
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "in `held_mask`: Rust shifts the number")]
+fn a_mask_in_a_choice_beside_a_typed_value_is_refused() {
+    let _ = HeldMask::lowered("held_mask");
+}
+
+/// Numbers computed from a shifted one, each all of a drive, a branch of a
+/// choice that is, or beside an integer under `&` (issue 2159). The amount
+/// has four bits, so it can pass the end of a target of eight or fewer.
+#[derive(Trace, Default)]
+pub struct Masks {
+    pub mask: Reg<U<8>>,
+    pub wide: Reg<U<20>>,
+    pub two: Reg<U<2>>,
+    pub three: Reg<U<3>>,
+    pub less: Reg<U<8>>,
+    pub sum: Reg<U<8>>,
+    pub times: Reg<U<8>>,
+    pub bits: Reg<U<8>>,
+    pub two_shifts: Reg<U<8>>,
+    pub neg: Reg<U<8>>,
+    pub again: Reg<U<8>>,
+    pub picked: Reg<U<8>>,
+    pub either: Reg<U<8>>,
+    pub low: Reg<U<8>>,
+    pub inverse: Reg<U<20>>,
+    pub twice: Reg<U<20>>,
+    pub narrow: Reg<U<20>>,
+}
+
+#[lower]
+impl Unit for Masks {
+    async fn run(&mut self, (d, i): (In<U<8>>, In<U<4>>), q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            let x = d.get();
+            let n = i.get();
+            let c = x == n.zext::<8>();
+            with!(self <= {
+                mask: (1u128 << n.raw()) - 1,
+                wide: (1u128 << n.raw()) - 1,
+                two: (1u128 << n.raw()) + 5,
+                three: (1u128 << n.raw()) - 1,
+                less: ((1u128 << n.raw()) + 256) - 9,
+                sum: (1u128 << n.raw()) + 200,
+                times: (3u128 << n.raw()) * 5,
+                bits: ((1u128 << n.raw()) | 129) ^ 65,
+                two_shifts: (1u128 << n.raw()) * (3u128 << n.raw()),
+                neg: !((1u128 << n.raw()) - 1),
+                again: ((1u128 << n.raw()) - 1) << 2,
+                picked: if c { (1u128 << n.raw()) - 1 } else { 1 << n.raw() },
+                either: if c { x.raw() } else { (1u128 << n.raw()) - 1 },
+                low: x.raw() & ((1u128 << n.raw()) - 1),
+                inverse: !(1u128 << n.raw()),
+                twice: (1u128 << n.raw()) << 2,
+                // Beside an integer of four bits, in twenty.
+                narrow: if c { n.raw() } else { (1u128 << n.raw()) - 1 },
+            });
+            q.set((1u128 << n.raw()) - 1);
+        }
+    }
+}
+
+/// The value of a sized expression and its width; `now` has the inputs and
+/// the registers.
+fn value(l: &Lowered, now: &[(&str, u128, usize)], e: &Expr) -> (u128, usize) {
+    let of = |e: &Expr| value(l, now, e);
+    let cut = |v: u128, w: usize| (v & ((1 << w) - 1), w);
+    match e {
+        Expr::Name(n) => match now.iter().find(|(m, ..)| m == n) {
+            Some((_, v, w)) => (*v, *w),
+            None => {
+                let wire = l.wires.iter().find(|(m, _)| m == n);
+                of(&wire.unwrap_or_else(|| panic!("no `{n}`")).1)
+            }
+        },
+        // Only as a shift's amount: beside another it fails for its width.
+        Expr::Num(k) => (*k, 0),
+        Expr::Bits(w, b) => (u128::from_str_radix(b, 2).unwrap(), *w),
+        Expr::Bin("<<", a, n) => {
+            let (a, w) = of(a);
+            cut(a << of(n).0.min(100), w)
+        }
+        Expr::Bin(op, a, b) => {
+            let ((a, wa), (b, wb)) = (of(a), of(b));
+            assert_eq!(wa, wb, "the widths beside `{op}`");
+            match *op {
+                "+" => cut(a + b, wa),
+                "-" => cut(a.wrapping_sub(b), wa),
+                "*" => cut(a * b, wa),
+                "&" => (a & b, wa),
+                "|" => (a | b, wa),
+                "^" => (a ^ b, wa),
+                "==" => (u128::from(a == b), 1),
+                op => panic!("`{op}` is not read here"),
+            }
+        }
+        Expr::Not(a) => {
+            let (a, w) = of(a);
+            cut(!a, w)
+        }
+        Expr::Cond(c, a, b) => {
+            let ((a, wa), (b, wb)) = (of(a), of(b));
+            assert_eq!(wa, wb, "the widths of a choice");
+            (if of(c).0 != 0 { a } else { b }, wa)
+        }
+        Expr::Zext(a, w) => (of(a).0, *w),
+        e => panic!("{e:?} is not read here"),
+    }
+}
+
+#[test]
+fn a_mask_is_computed_at_the_width_of_where_it_goes() {
+    let net = Masks::lowered("masks");
+    let drives: Vec<(&String, &Expr)> = net.procs[0]
+        .body
+        .iter()
+        .filter_map(|st| match st {
+            Stmt::Drive(Target::Name(n), e) => Some((n, e)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(drives.len(), 18);
+    for i in 0..16u8 {
+        for d in [0, i, 0x5a, 0xa5, 0xff] {
+            let (d_out, d_in) = signal::<U<8>, DefaultClock>();
+            let (i_out, i_in) = signal::<U<4>, DefaultClock>();
+            let (q_out, q) = signal::<U<8>, DefaultClock>();
+            let mut unit = Masks::default();
+            let (two, three) = (unit.two, unit.three);
+            let wide = [
+                ("wide", unit.wide),
+                ("inverse", unit.inverse),
+                ("twice", unit.twice),
+                ("narrow", unit.narrow),
+            ];
+            let rest = [
+                ("mask", unit.mask),
+                ("less", unit.less),
+                ("sum", unit.sum),
+                ("times", unit.times),
+                ("bits", unit.bits),
+                ("two_shifts", unit.two_shifts),
+                ("neg", unit.neg),
+                ("again", unit.again),
+                ("picked", unit.picked),
+                ("either", unit.either),
+                ("low", unit.low),
+            ];
+            let mut sim = Running::new(unit.run((d_in, i_in), q_out));
+            d_out.set(U::from(d));
+            i_out.set(U::from(i));
+            sim.cycle();
+            stop();
+            let mut want = vec![
+                ("two", two.get().raw(), 2),
+                ("three", three.get().raw(), 3),
+                ("q", q.get().raw(), 8),
+            ];
+            want.extend(wide.map(|(n, r)| (n, r.get().raw(), 20)));
+            want.extend(rest.map(|(n, r)| (n, r.get().raw(), 8)));
+            let now = [("d", d.into(), 8), ("i", i.into(), 4)];
+            for (n, v, w) in want {
+                let (_, e) = drives.iter().find(|(m, _)| *m == n).unwrap();
+                let got = value(&net, &now, e);
+                assert_eq!(got, (v, w), "`{n}` at i = {i}, d = {d}");
+            }
+        }
+    }
+    let (v, h) = (net.verilog(), net.vhdl());
+    // Each number at the target's width, and not at the amount's.
+    let one = "20'b00000000000000000001";
+    let want = format!("wide <= (({one} << i) - {one});");
+    assert!(v.contains(&want), "no `{want}` in\n{v}");
+    let one = "unsigned'(\"00000000000000000001\")";
+    let want = format!("wide <= (shift_left({one}, to_integer(i)) - {one});");
+    assert!(h.contains(&want), "no `{want}` in\n{h}");
 }

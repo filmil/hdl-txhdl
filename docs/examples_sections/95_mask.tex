@@ -1,0 +1,33 @@
+% SPDX-License-Identifier: Apache-2.0
+\section{A Mask, Computed from a Shifted Number}
+\label{sec:x-mask}
+
+The usual way to write a mask of \code{i} ones is
+\code{(1 << i.raw()) - 1}. In Rust that is an integer, and nothing says how
+many bits it has in hardware. The low bits of a sum, a difference, a
+product, a complement and a shift to the left are the same at any width, so
+the netlist computes such a number at the width of the register it goes
+into, or of the integer it masks, and writes each number in it at that width
+(issue 2159). Where higher bits would matter, in a comparison, a division or
+a \code{let}, the lowering refuses it and says how to give it a width.
+
+\code{i} has four bits here, so it passes the end of the registers of eight
+bits, whose mask is then all ones, while the register of twenty holds every
+one of them. \code{less} is a difference that borrows in its eight bits,
+\code{pick} chooses between the mask and an integer of four bits, and
+\code{kept} takes the mask only where \code{d} is odd. Each result is on an
+output port, so that the build traces it and checks the Verilog and the VHDL
+against the run, under Verilator and nvc.
+
+\begin{figure}[htbp]
+\centering
+\input{mask_timing.tex}
+\caption{\code{i} going from nought to fifteen, twice: \code{mask} is full
+at eight and stays so, \code{wide} goes on, and \code{low} is what the mask
+leaves of \code{d}, \code{5b} the first time and \code{a4} the second.}
+\label{fig:x-mask}
+\end{figure}
+
+\lstinputlisting[caption={\code{ex\_mask.rs}. Run with \code{bazel run //lib/examples:ex\_mask}.},label={lst:x-mask}]{lib/examples/ex_mask.rs}
+
+\lstinputlisting[style=ascii,caption={What \code{ex\_mask} printed when the build ran it: the masks and what they leave of \code{d}, then the Verilog, where each number has the width of the register it goes into.},label={lst:x-mask-out}]{out_mask.txt}
