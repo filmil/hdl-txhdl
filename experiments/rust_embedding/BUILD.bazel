@@ -130,6 +130,17 @@ rust_binary(
         "probe_let_mut_self_wait",     # the macro's own message (#2179)
         "probe_cond_old_let",          # the macro's own message (#2196)
         "probe_until_old_let",         # the macro's own message (#2196)
+        "probe_child_beside_loop",     # the macro's own message (#2197)
+        "probe_set_before_loop",       # the macro's own message (#2197)
+        "probe_let_before_loop",       # the macro's own message (#2197)
+        "probe_after_loop",            # the macro's own message (#2197)
+        "probe_loop_in_if",            # the macro's own message (#2197)
+        "probe_loop_in_unsafe",        # the macro's own message (#2197)
+        "probe_loop_in_block",         # the macro's own message (#2197)
+        "probe_loop_in_async",         # the macro's own message (#2197)
+        "probe_loop_cfg",              # the macro's own message (#2197)
+        "probe_join_no_await",         # the macro's own message (#2197)
+        "probe_join_no_block",         # the macro's own message (#2197)
         "probe_local_bound",           # the macro's own message (#2158)
     ]
 ]
