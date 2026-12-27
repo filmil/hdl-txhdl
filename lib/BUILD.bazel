@@ -13,6 +13,7 @@ rust_proc_macro(
     name = "txhdl_macros",
     srcs = [
         "macros/lib.rs",
+        "macros/groups.rs",
         "macros/regmap.rs",
         # A process of several waits, lowered to a state machine (issue 501).
         "macros/seq.rs",
@@ -168,6 +169,7 @@ filegroup(
     srcs = [
         "macros/lib.rs",
         "macros/named.rs",
+        "macros/groups.rs",
         "macros/regmap.rs",
         "macros/seq.rs",
         "src/comp.rs",
@@ -201,6 +203,7 @@ exports_files([
     # the netlist does (issue 497).
     "src/reserved.rs",
     "macros/lib.rs",
+    "macros/groups.rs",
     "macros/regmap.rs",
     "macros/seq.rs",
     # For a document built outside the tree to quote (#1892).
@@ -270,6 +273,16 @@ rust_test(
 rust_test(
     name = "named_reuse_test",
     srcs = ["tests/named_reuse.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
+# An expression that a `macro_rules!` gives a lowered unit is one operand
+# there (issue 2189).
+rust_test(
+    name = "macro_expr_test",
+    srcs = ["tests/macro_expr.rs"],
     edition = "2021",
     proc_macro_deps = [":txhdl_macros"],
     deps = [":txhdl"],

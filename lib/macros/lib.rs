@@ -1239,6 +1239,8 @@ use reserved::{escaped, reserved_by};
 // A process of several waits
 
 mod seq;
+// The arguments of a `macro_rules!` that a macro here reads (issue 2189).
+mod groups;
 // `#[named_type_params]`: type parameters given by name (#1899).
 mod named;
 
@@ -8277,6 +8279,7 @@ fn find_runs(ts: &[TokenTree], out: &mut Vec<(String, Group, Span)>) {
 /// runs, so a generic unit lowers once per build.
 #[proc_macro_attribute]
 pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    let item = groups::grouped(item);
     let toks: Vec<TokenTree> = item.clone().into_iter().collect();
     // On a function: the function is plain Rust for the simulation,
     // and the lowered units of its file inline it, see `find_helpers`.
