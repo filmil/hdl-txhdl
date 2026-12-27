@@ -40,7 +40,7 @@ impl<const N: usize> Unit for Ways<N> {
             let mut h = U::<4>::from(0u8);
             for w in 0..N {
                 // Every way read at the row, in the same cycle.
-                let hit = Bit::from(self.way[w].read(r) == k);
+                let hit = self.way[w].read(r) == k;
                 h = h | mux(hit, U::<4>::from(1u8 << w), U::<4>::from(0u8));
                 // The key written into the way picked.
                 let mine = wen.get() & Bit::from(pick.get() == w);

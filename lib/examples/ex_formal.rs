@@ -51,9 +51,9 @@ impl Unit for Digit {
             check!(count <= 9, "the count is a digit");
             cover!(count == 9, "the count reaches nine");
             let sum = count + step.zext::<4>();
-            let over = Bit::from(sum > 9);
+            let over = sum > 9;
             let next = mux(over, sum - 10, sum);
-            if over.to_bool() {
+            if over {
                 check!(next <= 1, "a wrap lands on nought or one");
             }
             with!(self <= {

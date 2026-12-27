@@ -37,18 +37,18 @@ impl<const N: usize> Unit for Sorted<N> {
             // Sixteen bits count the places of any `N` below 65536.
             let mut p = U::<16>::from(0u16);
             for j in 0..N {
-                let ahead = Bit::from(self.l[j].get() >= v);
+                let ahead = self.l[j].get() >= v;
                 p = p + mux(ahead, U::<16>::from(1u16), U::<16>::from(0u16));
             }
-            let at0 = mux(Bit::from(p == 0), v, self.l[0].get());
+            let at0 = mux(p == 0, v, self.l[0].get());
             with!(self <= { go.get() ? l[0]: at0 });
             for j in 1..N {
                 // Before p a place keeps its byte; at p it takes the new
                 // one; after p it takes the byte of the place before.
                 let w = mux(
-                    Bit::from(p > j),
+                    p > j,
                     self.l[j].get(),
-                    mux(Bit::from(p == j), v, self.l[j - 1].get()),
+                    mux(p == j, v, self.l[j - 1].get()),
                 );
                 with!(self <= { go.get() ? l[j]: w });
             }
