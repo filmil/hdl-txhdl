@@ -18,6 +18,14 @@ same way, with \code{\_w} (Section~\ref{sec:x-names}), and a field can
 still be given a name of its own with \code{\#[rename]}
 (Section~\ref{sec:x-rename}).
 
+The VHDL also uses names that VHDL does not reserve, and they are
+escaped as well: \code{mux} and \code{tobit}, two functions the netlist
+declares; \code{resize}, \code{shift\_left}, \code{to\_unsigned} and the
+like, from the packages; the attributes; and \code{work}, the library of
+its entities. A register called \code{mux} would be a second declaration
+of that name, and one called \code{resize} would hide the function
+(issue 2222).
+
 The escape has to reach the testbench too, and that is where it could
 go wrong without a word. The build simulates a netlist by replaying
 the run's trace into it, and it finds each port's values in the trace

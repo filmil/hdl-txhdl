@@ -380,6 +380,32 @@ pub const VERILOG_RESERVED: &[&str] = &[
     "xor",
 ];
 
+/// The names that the netlist's VHDL uses without VHDL reserving them:
+/// the functions and attributes it declares, what it takes from the
+/// packages, and the library of its entities. A register or a port of
+/// such a name would be a second declaration, or hide the one that is
+/// used, so they count as reserved (issue 2222). Those SystemVerilog
+/// reserves as well are above.
+pub const VHDL_USED: &[&str] = &[
+    "async_reg",
+    "boolean",
+    "falling_edge",
+    "mux",
+    "natural",
+    "ram_style",
+    "resize",
+    "rising_edge",
+    "shift_left",
+    "shift_right",
+    "std_logic",
+    "std_logic_vector",
+    "to_integer",
+    "to_unsigned",
+    "tobit",
+    "use_dsp",
+    "work",
+];
+
 /// What the netlist writes after a name either target reserves.
 ///
 /// Not `_`, which VHDL refuses at the end of an identifier, and not
@@ -409,7 +435,9 @@ pub fn escaped(name: &str) -> String {
 /// lowers to both, so a name either one reserves is escaped in both.
 #[allow(dead_code)]
 pub fn reserved_by(name: &str) -> Option<&'static str> {
-    let vhdl = VHDL_RESERVED.contains(&name.to_ascii_lowercase().as_str());
+    let lower = name.to_ascii_lowercase();
+    let vhdl = VHDL_RESERVED.contains(&lower.as_str())
+        || VHDL_USED.contains(&lower.as_str());
     let verilog = VERILOG_RESERVED.contains(&name);
     match (vhdl, verilog) {
         (true, true) => Some("VHDL and Verilog"),

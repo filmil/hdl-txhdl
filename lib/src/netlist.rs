@@ -671,6 +671,10 @@ thread_local! {
     /// its emitter run (issue 683).
     static HOISTED: std::cell::RefCell<Vec<(String, usize)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The names those wires may not take, in lower case: what the
+    /// module declares itself (issue 2222).
+    static HOIST_TAKEN: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     /// Of those wires, the products of extended operands that the
     /// emitters write at the operands' own widths, signed where an
     /// operand was sign-extended (issue 1649).
@@ -2197,6 +2201,9 @@ impl Lowered {
                 );
             }
         }
+        // Any other name that two things of the module would have, after
+        // the refusals above, which say more of their own cases.
+        self.refuse_same_names();
         // Last, since it needs every width: where a `.raw()` cuts (issue
         // 2151).
         self.settle_raw()
@@ -2263,6 +2270,108 @@ impl Lowered {
     /// having declared it.
     fn adds_reset_port(&self) -> bool {
         self.has_reset() && !self.declares_reset()
+    }
+
+    /// The names the module declares as they were written, with no
+    /// suffix of the netlist's: ports and the fields of port groups,
+    /// registers, memories and children, nets, wires and clocks. In lower
+    /// case, since VHDL takes `SL0` and `sl0` for one name. What a wire
+    /// named `sl<n>` may not take (issue 2222); a name with a suffix, as
+    /// `x_data`, is never of that form.
+    fn plain_names(&self) -> Vec<String> {
+        let mut out: Vec<&str> = Vec::new();
+        out.extend(self.ports.iter().map(|(n, _, _, _)| n.as_str()));
+        out.extend(self.fields.iter().map(|(n, _, _, _)| *n));
+        out.extend(self.nets.iter().map(|(n, _, _, _)| n.as_str()));
+        out.extend(self.wires.iter().map(|(n, _)| n.as_str()));
+        out.extend(self.instances.iter().map(|i| i.name.as_str()));
+        let fields = self.groups.iter().flat_map(|g| &g.fields);
+        out.extend(fields.map(|(n, _)| n.as_str()));
+        out.extend(self.clocks());
+        out.iter().map(|n| n.to_ascii_lowercase()).collect()
+    }
+
+    /// `name`, or the first of `name2`, `name3` that the module does not
+    /// declare itself.
+    fn free_name(&self, name: &str) -> String {
+        let used = self.plain_names();
+        let free = |n: &String| !used.contains(&n.to_ascii_lowercase());
+        std::iter::once(name.to_string())
+            .chain((2..).map(|k| format!("{name}{k}")))
+            .find(free)
+            .expect("the numbers do not end")
+    }
+
+    /// Refuses a unit whose module would declare one name twice, in
+    /// capitals or not, since VHDL reads both as one (issue 2222). The
+    /// lowering gives way where it can; this is for what it does not see.
+    fn refuse_same_names(&self) {
+        // Each name with what it is, for the message.
+        let mut all: Vec<(String, String)> = Vec::new();
+        for (n, k, _, _) in &self.ports {
+            for end in Self::strands(k) {
+                all.push((format!("{n}{end}"), format!("the port `{n}`")));
+            }
+        }
+        for g in &self.groups {
+            for (f, _) in &g.fields {
+                all.push((f.clone(), format!("a field of `{}`", g.port)));
+            }
+        }
+        for (n, k, _, _) in &self.fields {
+            // A field that holds a child is the instance, below.
+            if k.is_some() {
+                all.push((n.to_string(), format!("the field `{n}`")));
+            }
+        }
+        for (n, _) in &self.wires {
+            // By the `let`'s own spelling, where it took another name.
+            let of = self.wire_names.iter().find(|(_, w)| w == n);
+            all.push((
+                n.clone(),
+                match of {
+                    Some((l, _)) => format!("the `let {l}`"),
+                    None => format!("the wire `{n}`"),
+                },
+            ));
+        }
+        for i in &self.instances {
+            all.push((i.name.clone(), format!("the child `{}`", i.name)));
+        }
+        for (n, k, _, _) in &self.nets {
+            let ends: &[&str] = match k {
+                Kind::Tx | Kind::Rx => &[
+                    "_tx_data",
+                    "_tx_valid",
+                    "_tx_ready",
+                    "_rx_data",
+                    "_rx_valid",
+                    "_rx_ready",
+                    "_chan",
+                ],
+                _ => &[""],
+            };
+            for end in ends {
+                all.push((format!("{n}{end}"), format!("the net `{n}`")));
+            }
+        }
+        if self.adds_reset_port() {
+            let rst = crate::comp::RESET_NAME;
+            all.push((rst.to_string(), "the reset".to_string()));
+        }
+        for c in self.clocks() {
+            all.push((c.to_string(), format!("the clock `{c}`")));
+        }
+        for (k, (n, what)) in all.iter().enumerate() {
+            let same = all[..k].iter().find(|(m, _)| m.eq_ignore_ascii_case(n));
+            if let Some((_, other)) = same {
+                panic!(
+                    "the netlist of `{}` would declare `{n}` twice, for \
+                     {other} and for {what}: rename one (issue 2222)",
+                    self.name
+                );
+            }
+        }
     }
 
     /// The names the module's edge carries for the unit's ports, a port
@@ -2766,11 +2875,13 @@ impl Lowered {
         Vec<(String, usize, Expr)>,
     ) {
         HOISTED.with(|h| h.borrow_mut().clear());
+        HOIST_TAKEN.with(|h| *h.borrow_mut() = self.plain_names());
         DSP_WIRES.with(|h| h.borrow_mut().clear());
         SIGNED_MULS.with(|h| h.borrow_mut().clear());
         let mut temps: Vec<(String, usize, Expr)> = Vec::new();
-        // A computed value as a wire of its own, named `sl<n>`; the
-        // same expression twice is one wire.
+        // A computed value as a wire of its own, named `sl<n>`, the
+        // first such name that is free (issue 2222); the same expression
+        // twice is one wire.
         fn wire(
             a: Expr,
             l: &Lowered,
@@ -2781,7 +2892,14 @@ impl Lowered {
             let name = match found {
                 Some((n, _, _)) => n.clone(),
                 None => {
-                    let n = format!("sl{}", t.len());
+                    let free = |n: &String| {
+                        !t.iter().any(|(x, _, _)| x == n)
+                            && !HOIST_TAKEN.with(|h| h.borrow().contains(n))
+                    };
+                    let n = (t.len()..)
+                        .map(|k| format!("sl{k}"))
+                        .find(free)
+                        .expect("the numbers do not end");
                     let w = l.ewidth(&a);
                     HOISTED.with(|h| h.borrow_mut().push((n.clone(), w)));
                     t.push((n.clone(), w, a));
@@ -3460,12 +3578,13 @@ impl Lowered {
                     if let Some(st) = self.ram_style(n) {
                         writeln!(out, "  (* ram_style = \"{st}\" *)").unwrap();
                     }
+                    let i = self.free_name(&format!("{n}_i"));
                     writeln!(
                         out,
-                        "  reg {}{n} [0:{}];\n  integer {n}_i;\n  \
-                         initial for ({n}_i = 0; {n}_i < {d}; \
-                         {n}_i = {n}_i + 1) \
-                         {n}[{n}_i] = 0;",
+                        "  reg {}{n} [0:{}];\n  integer {i};\n  \
+                         initial for ({i} = 0; {i} < {d}; \
+                         {i} = {i} + 1) \
+                         {n}[{i}] = 0;",
                         range(*w),
                         d - 1
                     )
@@ -3976,10 +4095,11 @@ impl Lowered {
                             }
                         }
                     }
+                    let t = self.free_name(&format!("{n}_t"));
                     writeln!(
                         out,
-                        "  type {n}_t is array (0 to {}) of {};\n  \
-                         signal {n} : {n}_t := ({words}others => {init});",
+                        "  type {t} is array (0 to {}) of {};\n  \
+                         signal {n} : {t} := ({words}others => {init});",
                         d - 1,
                         ty(*w)
                     )
