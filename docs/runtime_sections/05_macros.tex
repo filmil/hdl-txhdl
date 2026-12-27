@@ -292,6 +292,25 @@ and another macro is left out of the netlist there. In a unit of units a
 \code{join!} holds children, a \code{join\_all} over an array of them, or
 a join of such, and has its \code{.await}; anything else in it is refused.
 \code{join2} is not looked into that far yet (issue 2238).
+A process may be an \code{async fn} of the unit, called where its block
+would stand, \code{self.sample(d)}. \code{lib/macros/process.rs} finds it in
+the unit's file, in an \code{impl} of the unit under \code{\#[lower]}, and
+reads its body there, with the ports the call gives in place of its
+parameters; where the two names differ, the body may then give neither to
+something else. The attribute on that
+\code{impl} makes the loops of several waits restart on a reset, as the one
+on \code{run} does. It cannot see whether \code{run} declares \code{rst},
+so for such a unit \code{run} calls the function through
+\code{own\_reset}, under which nothing restarts. A function that is not
+found, is found twice, stands under a \code{cfg}, has generic parameters of its
+own, or takes \code{\&mut self} is refused (issue 2237).
+A function found by its name may still be another's, of a type of the same
+name in another module of the file, or one that a \code{cfg} leaves out. So
+the attribute on the \code{impl} leaves the text it compiles in a constant
+beside each function, and \code{lowered} refuses a unit whose process was
+read from any other text. The constant has the module too: the netlist takes
+a name in the body as the unit's module has it, so the two \code{impl}s
+stand in one module or the unit is refused.
 A \code{run} with no loop is a unit of units, and \code{\#[lower]}
 reads it as the hierarchy example writes it for the simulation: a
 \code{let (tx, rx) = chan::<T, C>()} or \code{let (out, inp) =
