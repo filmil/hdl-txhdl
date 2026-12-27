@@ -27,8 +27,9 @@ type Host = LiteHost![ADDR = 32, DATA = 32, STRB = 4];
 const DIV: u32 = 3;
 
 /// The device's address, and the registers it starts with.
+/// The one that is read has its top bit set, which is the first on the line.
 const ADDR: u8 = 0x50;
-const REGS: [u8; 4] = [0x11, 0x22, 0x33, 0x44];
+const REGS: [u8; 4] = [0x11, 0x22, 0xb3, 0x44];
 
 async fn poke(h: &Host, off: u32, word: u32) {
     let (aw, _, w, b, _) = h;
