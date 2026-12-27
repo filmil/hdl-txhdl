@@ -7,7 +7,8 @@
 //! - [`types`]: `Bit`, `Logic`, `U<N>`, `I<N>`, `logic::Vec<N>`,
 //!   the `Transaction` marker and the `Tag` trait.
 //! - [`comp`]: units, wires and their ends, interfaces, clocks,
-//!   configurations, `join2` and `parallel!`, `mux`, and the executor.
+//!   configurations, `join!`, `join2` and `parallel!`, `mux`, and the
+//!   executor.
 //! - [`comp::trace`]: names for signals, and a waveform writer, FST or
 //!   VCD.
 //! - [`pipeline`]: operators that may take a cycle. All `async`.

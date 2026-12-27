@@ -205,7 +205,7 @@ a side \code{links: Links} & flattened hierarchy (\code{links\_left\_aw\_valid})
 Lowering flattens port structs into discrete pins; destructuring retains clean net names. AXI-Lite modules consume \code{LitePort}.
 
 \head{Units of units}
-Parent modules hold children as fields, wire ports in \code{run}, and evaluate via \code{join2} (nestable). Lowering derives module hierarchies.
+Parent modules hold children as fields, wire ports in \code{run}, and evaluate via \code{join!(a, b, ..).await}. Lowering derives module hierarchies.
 \begin{vocab}
 \code{let (h, p) = link::<LitePort<..>>()} & complete bidirectional link in one line \\
 \code{child.run((x, tie(v)), y)} & tie input pin permanently to constant \\

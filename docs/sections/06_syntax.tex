@@ -80,7 +80,7 @@ Labels              & none                   & \code{outer:}            & \code{
 Contract            & \code{implements}      & structural               & \code{trait}, \code{impl T for M} \\
 Role                & \code{modport Master}  & \code{.master}           & \code{Bus::Master} \\
 Assertion           & none                   & \code{assert c : "m"}    & \code{assert!(c, "m")} \\
-Parallel branches   & \code{fork}/\code{join}& none                     & \code{join!(f(), g())} \\
+Parallel branches   & \code{fork}/\code{join}& none                     & \code{join!(f(), g()).await} \\
 Await               & none                   & \code{await port.req}    & \code{port.req.await} \\
 Send                & none                   & \code{port.req <- \{..\}}& \code{port.req.send(..).await} \\
 Callback            & none                   & \code{then (r) \{..\}}   & \code{.then(|r| \{..\})} \\

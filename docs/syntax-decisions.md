@@ -85,7 +85,7 @@ Both `var` and `wire` are dropped.
 | Contract | `interface` + `implements` | structural | `trait` + `impl T for M` | traits |
 | Role | `modport Master` | `.master` | `Bus::Master` | path to an associated item |
 | Assertion | none | `assert c : "msg"` | `assert!(c, "msg")` | `assert!` |
-| Parallel branches | `fork { branch A .. } join` | none | `let (a, b) = join!(f(), g());` | `join!` |
+| Parallel branches | `fork { branch A .. } join` | none | `join!(f(), g()).await;` | `join!` |
 | Select | none | `select { .. }` | `select! { .. }` | `select!` |
 | Await | none | `await port.request` | `port.request.await` | postfix `.await` |
 | Send | none | `port.req <- { .. }` | `port.req.send(R { .. }).await` | no `<-` in Rust |
