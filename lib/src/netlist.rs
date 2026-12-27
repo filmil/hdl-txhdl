@@ -2076,6 +2076,9 @@ impl Lowered {
         for p in &self.procs {
             self.refuse_conditional_wires(&p.body, false);
         }
+        // A wire and a register have one driver (issues 2183 and 2186).
+        // After the above, since it reads no wire under a condition.
+        self.refuse_two_drivers();
         // `ASYNC_REG` belongs on a register; on a wire or a memory it
         // would say nothing true (#884).
         for a in &self.async_regs {
@@ -5701,6 +5704,74 @@ fn mem_sites(
 }
 
 impl Lowered {
+    /// Whether `t` is one of a channel port's nets.
+    fn is_chan_net(&self, t: &str) -> bool {
+        self.ports.iter().any(|(n, k, _, _)| {
+            matches!(k, Kind::Tx | Kind::Rx)
+                && t.strip_prefix(n.as_str())
+                    .is_some_and(|end| Self::strands(k).contains(&end))
+        })
+    }
+    /// Refuse a wire or a register with two drivers: an output, a `Wire`, a
+    /// channel's net or a register that two processes drive, and a `Wire` or
+    /// a channel's net that one process drives twice in a turn. nvc resolves
+    /// the two bit by bit with no message, and Verilator warns. An output
+    /// set twice in one process has its last value, which
+    /// [`Lowered::last_set`] sees to, and so has a register, which the
+    /// clocked block sees to.
+    ///
+    /// The drives of a wire are read at the top of a body alone, since
+    /// `refuse_conditional_wires` takes none under a condition; a register's
+    /// are read wherever they stand.
+    fn refuse_two_drivers(&self) {
+        let mut driven: Vec<(&str, usize)> = Vec::new();
+        let mut held: Vec<String> = Vec::new();
+        for (k, p) in self.procs.iter().enumerate() {
+            let regs = self.reset_regs(p);
+            if let Some(r) = regs.iter().find(|r| held.contains(r)) {
+                panic!(
+                    "the register `{r}` of `{}` is set by two processes, and \
+                     it has one driver: set it in one of them, and choose \
+                     the value there (issue 2186)",
+                    self.name
+                );
+            }
+            held.extend(regs);
+            for s in &p.body {
+                let Stmt::Drive(Target::Name(t), _) = s else {
+                    continue;
+                };
+                if self.is_reg(t) {
+                    continue;
+                }
+                match driven.iter().find(|(n, _)| n == t) {
+                    None => driven.push((t, k)),
+                    Some((_, by)) if *by != k => panic!(
+                        "`{t}` of `{}` is driven by two processes, and a wire \
+                         has one driver: drive it in one of them, and choose \
+                         the value there (issue 2186)",
+                        self.name
+                    ),
+                    Some(_) if self.is_out(t) => {}
+                    Some(_) if self.is_chan_net(t) => panic!(
+                        "`{t}` of `{}` is driven twice in a turn: a channel \
+                         is sent on or received from once in a turn. Join \
+                         the conditions, `rx.recv_if(a | b)`, or choose the \
+                         value and send it once (issue 2183)",
+                        self.name
+                    ),
+                    // What is read of it between the two is the first
+                    // value, so the last alone would not do.
+                    Some(_) => panic!(
+                        "the wire `{t}` of `{}` is set twice in a turn, and \
+                         it has one driver: choose the value and set it once \
+                         (issue 2183)",
+                        self.name
+                    ),
+                }
+            }
+        }
+    }
     /// Refuse a drive of a wire under a condition. A register keeps its
     /// value where the condition fails; a wire is an `assign`, which has no
     /// condition, so the netlist would drive it in every turn. `#[lower]`
