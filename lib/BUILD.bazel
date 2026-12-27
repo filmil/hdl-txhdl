@@ -481,6 +481,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# `rx.valid()` is `rx.peek().is_some()` as a bit, in the run and in the
+# netlist (issue 2211).
+rust_test(
+    name = "rx_valid_test",
+    srcs = ["tests/rx_valid.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # `.raw()` cuts a computed value to its own width, in Verilog and in
 # VHDL, as in the Rust run (issue 2151).
 rust_test(

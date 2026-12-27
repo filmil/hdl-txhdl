@@ -131,6 +131,7 @@ rust_binary(
         "probe_cond_old_let",          # the macro's own message (#2196)
         "probe_until_old_let",         # the macro's own message (#2196)
         "probe_local_bound",           # the macro's own message (#2158)
+        "probe_value_valid",           # the macro's own message (#2211)
     ]
 ]
 
