@@ -72,8 +72,10 @@ is. The bus process answers the four registers every cycle, counts
 the cycles of a quarter in \code{tick}, pauses the count while a
 device stretches the clock, and latches what a command found when
 the engine says it is done. The engine waits for a write to
-\code{cmd}, takes the command, and then goes through the start, the
-eight bits, the acknowledge and the stop, a quarter of a bit at a
+\code{cmd} and takes the command. It waits one edge more, so that what it
+reads of the command is this one's and not the last one's (issue~2203),
+which costs each command a cycle and no quarter any. Then it goes through
+the start, the eight bits, the acknowledge and the stop, a quarter of a bit at a
 time: the lines are set for a quarter, and a wait ends it when the
 count is up. The bits are a \code{for} of eight, the start and the
 stop are under \code{if} on what the command asked for, and a byte
@@ -94,11 +96,14 @@ is. It acknowledges its own address and nothing else, answers reads
 from the register its pointer names, and can be told to hold the clock
 low for a few cycles after every byte.
 
-Five tests in \code{//lib/parts:parts\_test} drive the master against
+The tests in \code{//lib/parts:parts\_test} drive the master against
 it: a write of two bytes under one address, a read after a repeated
 start, an address nobody answers, which sets the NACK bit and clears
 it again, and a device that stretches the clock, which changes only
-how long the transaction takes.
+how long the transaction takes. Others send what a command could take
+from the one before it: a byte with its top bit set, a stop alone, an
+empty command, and one written the cycle after another. One counts the
+cycles of the quarters, for a divider of nought, one and three.
 
 \begin{figure}[htbp]
 \centering

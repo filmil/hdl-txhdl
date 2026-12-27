@@ -62,9 +62,12 @@ The master is two processes. The bus process answers the registers
 every cycle, counts the cycles of a quarter of a bit in \code{tick},
 drives \code{scl\_low} and \code{sda\_low} from \code{scl\_pull} and
 \code{sda\_pull}, and latches what a command found. The engine is the
-transaction written as the sequence it is: a wait for a command, then
-the start, the eight bits, the acknowledge and the stop, a quarter of
-a bit per wait, with the lines set for each quarter before its wait.
+transaction written as the sequence it is: a wait for a command, one
+edge more, then the start, the eight bits, the acknowledge and the stop,
+a quarter of a bit per wait, with the lines set for each quarter before
+its wait. From the edge after the command on, the engine reads what was
+asked from its registers; that costs a command one cycle, for which
+\code{fresh} holds \code{tick} at nought, so no quarter is shorter for it.
 The lowering numbers the waits into a state register the unit does not
 declare, \code{at\_wait}, and the eight bits are a counted loop with a
 counter of its own, \code{for0}; both are in the tables above, and
