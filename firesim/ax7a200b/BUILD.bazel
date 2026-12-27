@@ -185,18 +185,21 @@ vivado_place_and_route2(
 
 # What each module of a routed simulator takes, its pins, and its timing across
 # FireSim's clock gate, on standard output, from the checkpoint that place and
-# route keeps. Manual, as the builds under them are.
+# route keeps; or, from the checkpoint of synthesis, the area alone. Manual, as
+# the builds under them are.
 [
     vivado_repl(
-        name = name + "_eth_area",
-        data = [":" + name + "_eth_pnr"],
+        name = name + "_area",
+        data = [":" + checkpoint],
         script = "area.tcl",
         use_terminal = False,
         tags = ["manual"],
     )
-    for name in [
-        "counter",
-        "rocket",
+    for name, checkpoint in [
+        ("counter_eth", "counter_eth_pnr"),
+        ("counter_eth_synth", "counter_eth_synth"),
+        ("rocket_eth", "rocket_eth_pnr"),
+        ("rocket_eth_synth", "rocket_eth_synth"),
     ]
 ]
 

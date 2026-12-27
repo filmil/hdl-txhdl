@@ -6,20 +6,28 @@
 # how near the timing is. The rule's own reports have the whole design's sums
 # and its worst paths alone.
 #
+# From the checkpoint of synthesis there is the area alone: nothing is placed
+# yet, so the rest would say little. It needs no place and route.
+#
 # Synthesis optimizes across the hierarchy and writes it back after, so the
 # split by module is close and not exact. The sums are exact.
 #
 #   bazel run //firesim/ax7a200b:counter_eth_area
 #   bazel run //firesim/ax7a200b:rocket_eth_area
+#   bazel run //firesim/ax7a200b:counter_eth_synth_area
+#   bazel run //firesim/ax7a200b:rocket_eth_synth_area
 
 # The rule starts Vivado at its prompt and not in batch mode, where an error in
 # a script leaves the prompt open and the status 0. So the script ends Vivado
 # itself, with the status, and a run that wrote everything ends in "done".
 if {[catch {
   # The one checkpoint, wherever the runfiles put it.
-  set dcps [glob -nocomplain firesim/ax7a200b/*.pnr.dcp *.pnr.dcp]
-  if {[llength $dcps] != 1} { error "not one routed checkpoint: '$dcps'" }
-  open_checkpoint [lindex $dcps 0]
+  set dcps [glob -nocomplain firesim/ax7a200b/*.dcp *.dcp]
+  if {[llength $dcps] != 1} { error "not one checkpoint: '$dcps'" }
+  set dcp [lindex $dcps 0]
+  set routed [string match *.pnr.dcp $dcp]
+  puts "#### from $dcp, [expr {$routed ? "routed" : "synthesized alone"}]"
+  open_checkpoint $dcp
 
   # A report that fails is named, and the others are still written.
   set failed {}
@@ -35,53 +43,66 @@ if {[catch {
   part "area by module" {
     puts [report_utilization -hierarchical -hierarchical_depth 6 -return_string]
   }
-  part "clocks" { puts [report_clock_utilization -return_string] }
-  part "pins" { puts [report_io -return_string] }
-  part "timing" { puts [report_timing_summary -max_paths 1 -return_string] }
+  # A module that is not in the checkpoint counts as nothing in the table. After
+  # synthesis that can be; in a routed design it is an error.
+  part "black boxes" {
+    set boxes [get_cells -quiet -hier -filter {IS_BLACKBOX}]
+    foreach box $boxes {
+      puts "black box: $box, a [get_property REF_NAME $box]"
+    }
+    if {[llength $boxes] == 0} { puts "black box: none" }
+    if {$routed && [llength $boxes] > 0} { error "a black box, though routed" }
+  }
+  if {$routed} {
+    part "clocks" { puts [report_clock_utilization -return_string] }
+    part "pins" { puts [report_io -return_string] }
+    part "timing" { puts [report_timing_summary -max_paths 1 -return_string] }
 
-  # FireSim's clock gate is a buffer, so the gated clock has the name of the
-  # simulator's own, and a slack for each clock does not tell them apart. These
-  # are the worst paths between the registers behind a gate and those that are
-  # not, setup and hold, each with its skew. Vivado may have made a BUFGCTRL of
-  # a gate; one whose enables are all constant is another buffer and no gate.
-  part "across the clock gate" {
-    array set gated {}
-    set gates 0
-    foreach gate [get_cells -hier -filter \
-        {REF_NAME == BUFGCE || REF_NAME == BUFGCTRL}] {
-      set by {}
-      foreach pin [get_pins -of_objects $gate -filter {REF_PIN_NAME =~ CE*}] {
-        set net [get_nets -quiet -of_objects $pin]
-        if {$net eq "" || [get_property TYPE $net] in {POWER GROUND}} continue
-        lappend by $net
+    # FireSim's clock gate is a buffer, so the gated clock has the name of the
+    # simulator's own, and a slack for each clock does not tell them apart.
+    # These are the worst paths between the registers behind a gate and those
+    # that are not, setup and hold, each with its skew. Vivado may have made a
+    # BUFGCTRL of a gate; one whose enables are all constant is another buffer
+    # and no gate.
+    part "across the clock gate" {
+      array set gated {}
+      set gates 0
+      foreach gate [get_cells -hier -filter \
+          {REF_NAME == BUFGCE || REF_NAME == BUFGCTRL}] {
+        set by {}
+        foreach pin [get_pins -of_objects $gate -filter {REF_PIN_NAME =~ CE*}] {
+          set net [get_nets -quiet -of_objects $pin]
+          if {$net eq "" || [get_property TYPE $net] in {POWER GROUND}} continue
+          lappend by $net
+        }
+        puts "$gate: [get_property REF_NAME $gate], enabled by '$by'"
+        if {[llength $by] == 0} continue
+        incr gates
+        set behind [all_fanout -flat -endpoints_only -only_cells \
+          [get_pins -of_objects $gate -filter {REF_PIN_NAME == O}]]
+        puts "  [llength $behind] cells behind it"
+        foreach cell $behind { set gated($cell) 1 }
       }
-      puts "$gate: [get_property REF_NAME $gate], enabled by '$by'"
-      if {[llength $by] == 0} continue
-      incr gates
-      set behind [all_fanout -flat -endpoints_only -only_cells \
-        [get_pins -of_objects $gate -filter {REF_PIN_NAME == O}]]
-      puts "  [llength $behind] cells behind it"
-      foreach cell $behind { set gated($cell) 1 }
-    }
-    if {$gates == 0} { error "no clock gate in the design" }
-    set in {}
-    set out {}
-    foreach cell [all_registers] {
-      if {[info exists gated($cell)]} {
-        lappend in $cell
-      } else {
-        lappend out $cell
+      if {$gates == 0} { error "no clock gate in the design" }
+      set in {}
+      set out {}
+      foreach cell [all_registers] {
+        if {[info exists gated($cell)]} {
+          lappend in $cell
+        } else {
+          lappend out $cell
+        }
       }
-    }
-    puts "[llength $in] registers behind a gate, [llength $out] others"
-    # An empty side would have the report take every path there is.
-    if {$in eq "" || $out eq ""} { error "no registers on one side" }
-    foreach {way from to} [list "into the gated part" $out $in \
-                                "out of the gated part" $in $out] {
-      foreach kind {max min} {
-        puts "\n== $way, $kind"
-        puts [report_timing -from $from -to $to \
-          -delay_type $kind -max_paths 1 -return_string]
+      puts "[llength $in] registers behind a gate, [llength $out] others"
+      # An empty side would have the report take every path there is.
+      if {$in eq "" || $out eq ""} { error "no registers on one side" }
+      foreach {way from to} [list "into the gated part" $out $in \
+                                  "out of the gated part" $in $out] {
+        foreach kind {max min} {
+          puts "\n== $way, $kind"
+          puts [report_timing -from $from -to $to \
+            -delay_type $kind -max_paths 1 -return_string]
+        }
       }
     }
   }
