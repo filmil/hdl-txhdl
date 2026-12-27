@@ -1916,9 +1916,9 @@ impl Lowered {
     /// between the netlist and the trace fails silently, which issue
     /// 462 showed, so this is the one place both are decided.
     ///
-    /// An escaped name another name already takes is refused, naming
-    /// both: that is the one case left where a reserved word cannot be
-    /// lowered as it is written.
+    /// An escaped name another name already takes, in capitals or not, is
+    /// refused, naming both: that is the one case left where a reserved
+    /// word cannot be lowered as it is written.
     pub fn escaped(&self) -> Lowered {
         use crate::reserved::escaped as esc;
         let mut l = self.clone();
@@ -1990,7 +1990,8 @@ impl Lowered {
         }
         l.name = esc(&l.name);
         // What the module declares under its own names, once escaped:
-        // an escaped name that is also one of these was taken twice.
+        // an escaped name that is also one of these was taken twice. In
+        // capitals or not, since VHDL reads both as one (issue 2235).
         let mut declared: Vec<String> = Vec::new();
         for (n, k, _, _) in l.ports.iter().chain(l.nets.iter()) {
             match k {
@@ -2013,12 +2014,17 @@ impl Lowered {
         declared.extend(l.wires.iter().map(|(n, _)| n.clone()));
         declared.extend(l.instances.iter().map(|i| i.name.clone()));
         for (was, e) in &moved {
-            let times = declared.iter().filter(|d| *d == e).count();
+            let same: Vec<&String> = declared
+                .iter()
+                .filter(|d| d.eq_ignore_ascii_case(e))
+                .collect();
+            // The other one as it is spelled, where that is another way.
+            let other = same.iter().find(|d| **d != e).unwrap_or(&e);
             assert!(
-                times == 1,
+                same.len() == 1,
                 "`{was}` is a reserved word, and the name the netlist \
-                 would give it, `{e}`, is already taken in `{}`: rename \
-                 one of the two (issue 497)",
+                 would give it, `{e}`, is already taken in `{}`, by \
+                 `{other}`: rename one of the two (issues 497 and 2235)",
                 self.name
             );
         }
