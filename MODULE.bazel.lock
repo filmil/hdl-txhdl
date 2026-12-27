@@ -1207,7 +1207,7 @@
     "@@rules_vivado+//:extensions.bzl%vivado": {
       "general": {
         "bzlTransitiveDigest": "563WI94+JacAL7C33szz72kao09rqYbm3AzZOsbCsJU=",
-        "usagesDigest": "OdVGIr9/0aI+xm1WyI3mLaIHB+3egaq0JpFIlIe8TfE=",
+        "usagesDigest": "UiEz6Y9vayXDcrDPbJ20KZnYMUHqP92IxtWfi+zkvew=",
         "recordedInputs": [],
         "generatedRepoSpecs": {
           "vivado_hermetic": {
