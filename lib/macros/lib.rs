@@ -919,26 +919,15 @@ fn side_bounded(name: &str, full: &str) -> bool {
     // read up to its own arguments, so a `Side` inside another trait's
     // arguments, `Trait<Copy + Side>` or `Fn() -> x::Side`, is not taken
     // for it.
-    let mut depth = 0i32;
-    let mut parts = vec![String::new()];
-    let mut last = ' ';
-    for c in bounds.chars() {
-        let arrow = last == '-' && c == '>';
-        last = c;
-        match c {
-            '<' | '(' | '[' => depth += 1,
-            '>' if arrow => {}
-            '>' | ')' | ']' => depth -= 1,
-            '+' if depth == 0 => {
-                parts.push(String::new());
-                continue;
-            }
-            _ => {}
-        }
-        if let Some(p) = parts.last_mut() {
-            p.push(c);
+    let mut parts = Vec::new();
+    let mut from = 0;
+    for (i, c) in outside(bounds) {
+        if c == '+' {
+            parts.push(&bounds[from..i]);
+            from = i + 1;
         }
     }
+    parts.push(&bounds[from..]);
     parts.iter().any(|b| {
         let b = b.split(['<', '(', '=']).next().unwrap_or("");
         b.rsplit("::")
@@ -3502,10 +3491,34 @@ fn field_of(base: &str, f: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod side_tests {
-    use super::side_bounded;
+    use super::{depth0_comma, side_bounded};
+
+    /// The comma after a type is the first outside of its brackets, and the
+    /// `>` of an arrow is no bracket (issue 2178).
+    #[test]
+    fn a_comma_inside_brackets_ends_no_type() {
+        for ty in [
+            "U < 8 >",
+            "fn(u8, u8) -> u8",
+            "fn (u8 , u8) - > u8",
+            "(Bit, U<4>)",
+            "[Pair<Bit, Bit>; 2]",
+            "Wrap < fn (u8) -> u8 , Bit >",
+            "fn(u8) -> (u8, u8)",
+            "for < 'a > fn(&'a u8, u8) -> &'a u8",
+            "Wrap < Option < fn () -> u8 >>",
+            "U < { A > B } >",
+            "U < { match X { 0 => 1, _ => 2 } } >",
+            "[u8; (N > 0) as usize]",
+        ] {
+            assert_eq!(depth0_comma(ty), None, "{ty}");
+            let with_clock = format!("{ty}, Fast");
+            assert_eq!(depth0_comma(&with_clock), Some(ty.len()), "{ty}");
+        }
+    }
 
     /// A parameter is the side when one of its bounds is a path ending in
-    /// `Side`, as `parse_item` writes it, tokens joined by spaces; not
+    /// `Side`, in the text of a parameter that `parse_item` keeps; not
     /// when a bound merely contains the word, or names `Side` inside its
     /// own arguments (issue 1736).
     #[test]
@@ -3519,6 +3532,17 @@ mod side_tests {
         assert!(!side_bounded("S", "S : Wrap < Side >"));
         assert!(!side_bounded("S", "S : Trait < Copy + Side + Send >"));
         assert!(!side_bounded("F", "F : Fn () -> x :: Side"));
+        assert!(side_bounded("S", "S : Make < fn () -> u8 > + Side"));
+        assert!(side_bounded("S", "S : Make < fn () - > u8 > + Side"));
+        assert!(side_bounded("S", "S : Make < Option < u8 >> + Side"));
+        assert!(side_bounded("S", "S : Make < { A > B } > + Side"));
+        assert!(!side_bounded("S", "S : Make < { A + Side } >"));
+        // As the text is where the source has no spaces.
+        assert!(side_bounded("S", "S :'a + Side"));
+        assert!(side_bounded("S", "S : Trait < A >+ Side"));
+        assert!(side_bounded("S", "S :::txhdl ::Side"));
+        assert!(!side_bounded("S", "S :::txhdl ::Sideband"));
+        assert!(!side_bounded("F", "F : for < 'a > Fn (&'a u8) -> Side"));
         assert!(side_bounded("S", "S : Trait < A > + Side"));
         assert!(!side_bounded("A", "const A : usize"));
     }
@@ -5458,20 +5482,39 @@ fn tr_select(g: &Group, subst: &[(String, String)]) -> Result<String, String> {
     arm_chain(&v, split, subst, "a select! arm")
 }
 
-/// The first `,` at angle depth 0 of a type's text.
-fn depth0_comma(s: &str) -> Option<usize> {
-    let mut d = 0;
+/// The characters of a type's text that are outside of all its brackets,
+/// each with its place. A `>` closes an angle unless it is that of a `->`,
+/// with a space in it or not, or stands in brackets of another kind, where
+/// it may compare, `U<{ A > B }>`; angles there open and close as well.
+fn outside(s: &str) -> Vec<(usize, char)> {
+    let (mut angles, mut others) = (0i32, 0i32);
+    let mut last = ' ';
+    let mut out = Vec::new();
     for (i, c) in s.char_indices() {
+        let arrow = last == '-' && c == '>';
+        if !c.is_whitespace() {
+            last = c;
+        }
         match c {
-            '<' => d += 1,
-            // The `>` of a `->` closes nothing.
-            '>' if s[..i].ends_with('-') => {}
-            '>' => d -= 1,
-            ',' if d == 0 => return Some(i),
+            '(' | '[' | '{' => others += 1,
+            ')' | ']' | '}' => others -= 1,
+            _ if others > 0 => {}
+            '<' => angles += 1,
+            '>' if !arrow => angles -= 1,
+            _ if angles == 0 => out.push((i, c)),
             _ => {}
         }
     }
-    None
+    out
+}
+
+/// The first `,` of a type's text that is outside of all brackets: a
+/// function's or a tuple's own commas, `fn(u8, u8) -> u8`, are inside.
+fn depth0_comma(s: &str) -> Option<usize> {
+    outside(s)
+        .into_iter()
+        .find(|(_, c)| *c == ',')
+        .map(|(i, _)| i)
 }
 
 /// A range's two ends and whether the upper one is included: `lo..hi`
@@ -8382,19 +8425,24 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
         generics = text_of(&toks[start..i]).trim_end().to_string();
     }
-    let Some(f) = toks.iter().position(
-        |t| matches!(t, TokenTree::Ident(id) if id.to_string() == "for"),
-    ) else {
+    // Behind the parameters, whose bounds may hold a `for<'a>`, and outside
+    // of the trait's own arguments, `Unit<..>`.
+    let mut depth = 0i32;
+    let Some(f) = (i..toks.len()).find(|&k| {
+        if punct_at(&toks, k, '<') {
+            depth += 1;
+        } else if punct_at(&toks, k, '>') && !named::after_dash(&toks, k) {
+            depth -= 1;
+        }
+        depth == 0 && is_ident(&toks[k], "for")
+    }) else {
         return err(Span::call_site(), "expected `impl Unit<..> for Unit`");
     };
     let TokenTree::Group(body) = toks.last().unwrap() else {
         return err(Span::call_site(), "expected an impl body");
     };
-    let unit: String = toks[f + 1..toks.len() - 1]
-        .iter()
-        .map(|t| t.to_string())
-        .collect::<Vec<_>>()
-        .join(" ");
+    // The type and its `where`, with `->` and `'a` kept whole.
+    let unit = text_of(&toks[f + 1..toks.len() - 1]).trim_end().to_string();
     let bt: Vec<TokenTree> = body.stream().into_iter().collect();
     let Some(r) = bt.iter().position(
         |t| matches!(t, TokenTree::Ident(id) if id.to_string() == "run"),
