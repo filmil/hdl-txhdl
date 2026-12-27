@@ -229,7 +229,8 @@ incremented result.
 
 Primitive \code{until(clock, condition)} suspends execution until an active
 clock edge on which the boolean predicate evaluates true. Channel methods
-include \code{peek} to inspect head data non-destructively, \code{ready} to query
+include \code{peek} to inspect head data non-destructively, \code{valid} to ask
+whether there is any, \code{ready} to query
 downstream buffer capacity, \code{recv} to dequeue, \code{take} to sample
 \code{(valid, data)} opportunistically each cycle, and \code{send} to enqueue.
 In synthesised netlists, a channel expands into payload, \code{valid}, and

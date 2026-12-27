@@ -142,6 +142,7 @@ rust_binary(
         "probe_join_no_await",         # the macro's own message (#2197)
         "probe_join_no_block",         # the macro's own message (#2197)
         "probe_local_bound",           # the macro's own message (#2158)
+        "probe_value_valid",           # the macro's own message (#2211)
     ]
 ]
 

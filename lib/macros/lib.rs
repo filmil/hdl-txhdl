@@ -4943,11 +4943,25 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
                 // A channel's parts are named after the channel.
                 if matches!(
                     m.as_str(),
-                    "peek" | "ready" | "recv" | "recv_if" | "head"
+                    "peek" | "valid" | "ready" | "recv" | "recv_if" | "head"
                 ) {
+                    // A value may have a `valid` of its own, a packet's
+                    // say, and this goes by the name of the method, so it
+                    // is taken for a channel's only on a name that the
+                    // body did not bind (issue 2211).
+                    let named = matches!(recv, [TokenTree::Ident(n)]
+                        if !subst.iter().any(|(b, _)| *b == n.to_string()));
+                    if m == "valid" && !(named && args.is_empty()) {
+                        return Err(format!(
+                            "`valid()` lowers on a channel, `rx.valid()`, \
+                             and `{}` is not the name of one: for a field \
+                             of a value write `.valid`",
+                            text_of(recv).trim()
+                        ));
+                    }
                     let ch = target_name(recv)?;
                     let part = match m.as_str() {
-                        "peek" => "valid",
+                        "peek" | "valid" => "valid",
                         "ready" => "ready",
                         _ => "data",
                     };
