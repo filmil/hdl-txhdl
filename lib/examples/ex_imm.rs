@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! An immediate decoder: RV32I's five immediates from the fields of a
-//! word, by `slice`, `concat` and `sext`, and the one the opcode calls
+//! word, by `slice`, `concat`, `cat!` and `sext`, and the one the opcode calls
 //! for chosen by `select!`, which is `match` on a value that lowers to
 //! a chain of multiplexers. What a processor's decode is made of, in
 //! the subset the lowering reads, simulated under nvc against the
@@ -8,7 +8,7 @@
 use txhdl::comp::trace::{stop, Wave};
 use txhdl::comp::{signal, Clock, DefaultClock, In, Out, Reg, Running, Unit};
 use txhdl::types::U;
-use txhdl::{lower, select, Trace};
+use txhdl::{cat, lower, select, Trace};
 
 #[derive(Trace, Default)]
 pub struct Decoder {
@@ -23,7 +23,8 @@ impl Unit for Decoder {
             DefaultClock::rising().await;
             let ir = ir.get();
             let opcode = ir.slice::<0, 7>();
-            // The five immediates, as the manual draws them.
+            // The immediates, as the manual draws them; the upper one,
+            // twenty bits over zeros, is joined where it is chosen.
             let imm_i = ir.slice::<20, 12>().sext::<32>();
             let imm_s = ir
                 .slice::<25, 7>()
@@ -36,8 +37,6 @@ impl Unit for Decoder {
                 .concat::<_, 12>(ir.slice::<8, 4>())
                 .concat::<_, 13>(U::<1>::from(0u8))
                 .sext::<32>();
-            let imm_u =
-                ir.slice::<12, 20>().concat::<_, 32>(U::<12>::from(0u8));
             let imm_j = ir
                 .slice::<31, 1>()
                 .concat::<_, 9>(ir.slice::<12, 8>())
@@ -48,7 +47,7 @@ impl Unit for Decoder {
             self.value.set(select!(opcode.raw() => {
                 0x23 => imm_s,
                 0x63 => imm_b,
-                0x37 | 0x17 => imm_u,
+                0x37 | 0x17 => cat!(ir.slice::<12, 20>(), U::<12>::from(0u8)),
                 0x6f => imm_j,
                 _ => imm_i,
             }));
