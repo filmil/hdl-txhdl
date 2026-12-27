@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A wire has one driver, so what would give it two is refused when the unit
 //! is lowered: two processes that set one output or one register (issue
-//! 2186), and a channel sent on or received from twice in a turn (issue
-//! 2183). What gives each of them one driver lowers as before, and is
-//! evaluated beside the Rust run.
+//! 2186), or that write one memory (issue 2198), and a channel sent on or
+//! received from twice in a turn (issue 2183). What gives each of them one
+//! driver lowers as before, and is evaluated beside the Rust run.
 use std::collections::HashMap;
 use txhdl::comp::trace::stop;
 use txhdl::comp::{
-    chan, join2, signal, until, Clock, DefaultClock, In, Out, Reg, Regs,
-    Running, Rx, Tx, Unit, Wire,
+    chan, join2, signal, until, Clock, DefaultClock, In, Mem, Mems, Out, Reg,
+    Regs, Running, Rx, Tx, Unit, Wire,
 };
 use txhdl::netlist::{Expr, Lowered, Stmt, Target};
 use txhdl::types::{Bit, U};
-use txhdl::{lower, with, Trace};
+use txhdl::{case, lower, with, Trace};
 
 /// Holds the Verilog to one place that drives `target`.
 fn one_driver(v: &str, target: &str) {
@@ -45,6 +45,15 @@ impl Net {
             },
             Expr::Num(k) => (*k, 0),
             Expr::Bits(w, b) => (u128::from_str_radix(b, 2).unwrap(), *w),
+            // A word of a memory, zero until it is written.
+            Expr::Index(m, a) => {
+                let Expr::Name(m) = &**m else {
+                    panic!("a bit of a value is not read here");
+                };
+                let word = format!("{m}[{}]", self.eval(a).0);
+                let of = self.now[m.as_str()].1;
+                self.now.get(&word).copied().unwrap_or((0, of))
+            }
             Expr::Bin(op, a, b) => {
                 let ((a, wa), (b, wb)) = (self.eval(a), self.eval(b));
                 let w = wa.max(wb);
@@ -64,6 +73,10 @@ impl Net {
             match st {
                 Stmt::Drive(Target::Name(n), e) => {
                     next.insert(n.clone(), self.eval(e).0);
+                }
+                Stmt::Drive(Target::Word(m, a), e) => {
+                    let word = format!("{m}[{}]", self.eval(a).0);
+                    next.insert(word, self.eval(e).0);
                 }
                 Stmt::If(arms, els) => {
                     let arm = arms.iter().find(|(c, _)| self.eval(c).0 != 0);
@@ -90,6 +103,10 @@ impl Net {
             if let Some(v) = next.get(*f) {
                 self.now.get_mut(*f).unwrap().0 = *v;
             }
+        }
+        for (word, v) in next.iter().filter(|(n, _)| n.ends_with(']')) {
+            let m = word.split('[').next().unwrap();
+            self.now.insert(word.clone(), (*v, self.now[m].1));
         }
         next
     }
@@ -621,4 +638,313 @@ fn two_processes_on_two_channels_are_taken() {
     one_driver(&v, "assign rx_ready ");
     one_driver(&v, "assign tx_valid ");
     one_driver(&v, "assign tx_data ");
+}
+
+/// Two processes that write one memory, the second under a condition.
+#[derive(Trace, Default)]
+pub struct Shared {
+    pub m: Mem<U<8>, 4>,
+    pub r: Reg<U<8>>,
+}
+
+#[lower]
+impl Unit for Shared {
+    async fn run(
+        &mut self,
+        (a, d, c): (In<U<2>>, In<U<8>>, In<Bit>),
+        q: Out<U<8>>,
+    ) {
+        join2(
+            async {
+                loop {
+                    DefaultClock::rising().await;
+                    with!(self <= { m.at(a.get()): d.get() });
+                    q.set(self.r.get());
+                }
+            },
+            async {
+                loop {
+                    DefaultClock::rising().await;
+                    self.r.set(self.m.read(a.get()));
+                    if c.get().to_bool() {
+                        self.m.at(U::<2>::from(0u8)).set(self.r.get());
+                    }
+                }
+            },
+        )
+        .await;
+    }
+}
+
+#[test]
+#[should_panic(expected = "memory `m` of `shared` is written by two processes")]
+fn two_processes_that_write_one_memory_are_refused() {
+    let _ = Shared::lowered("shared");
+}
+
+/// Two processes, each with a memory of its own to write, which the other
+/// reads.
+#[derive(Trace, Default)]
+pub struct Crossing {
+    pub m: Mem<U<8>, 4>,
+    pub n: Mem<U<8>, 4>,
+}
+
+#[lower]
+impl Unit for Crossing {
+    async fn run(
+        &mut self,
+        (a, d): (In<U<2>>, In<U<8>>),
+        (p, q): (Out<U<8>>, Out<U<8>>),
+    ) {
+        join2(
+            async {
+                loop {
+                    DefaultClock::rising().await;
+                    with!(self <= { m.at(a.get()): d.get() });
+                    p.set(self.n.read(a.get()));
+                }
+            },
+            async {
+                loop {
+                    DefaultClock::rising().await;
+                    with!(self <= { n.at(a.get()): self.m.read(a.get()) });
+                    q.set(self.m.read(a.get()));
+                }
+            },
+        )
+        .await;
+    }
+}
+
+#[test]
+fn a_memory_with_one_writer_is_read_by_any_process() {
+    let l = Crossing::lowered("crossing");
+    let v = l.verilog();
+    one_driver(&v, "m[a] <=");
+    one_driver(&v, "n[a] <=");
+    let h = l.vhdl();
+    for m in ["m(", "n("] {
+        let of = |l: &&str| l.trim_start().starts_with(m) && l.contains(" <= ");
+        assert_eq!(h.lines().filter(of).count(), 1, "`{m}` once in\n{h}");
+    }
+    let (a_out, a_in) = signal::<U<2>, DefaultClock>();
+    let (d_out, d_in) = signal::<U<8>, DefaultClock>();
+    let (p_out, p) = signal::<U<8>, DefaultClock>();
+    let (q_out, q) = signal::<U<8>, DefaultClock>();
+    let mut unit = Crossing::default();
+    let mut sim = Running::new(unit.run((a_in, d_in), (p_out, q_out)));
+    let mut net = Net::new(l);
+    let mut x = 1;
+    for edge in 0..256 {
+        let (a, d) = (random(&mut x) & 3, random(&mut x) & 255);
+        a_out.set(U::from(a));
+        d_out.set(U::from(d));
+        sim.cycle();
+        let next = net.edge(&[("a", a.into(), 2), ("d", d.into(), 8)]);
+        let got = [p.get().raw(), q.get().raw()];
+        assert_eq!([next["p"], next["q"]], got, "edge {edge}");
+    }
+    stop();
+}
+
+/// One process that writes one memory in both arms of an `if`, which is what
+/// the refusal says to write.
+#[derive(Trace, Default)]
+pub struct Either {
+    pub m: Mem<U<8>, 4>,
+}
+
+#[lower]
+impl Unit for Either {
+    async fn run(
+        &mut self,
+        (a, b, d, c): (In<U<2>>, In<U<2>>, In<U<8>>, In<Bit>),
+        q: Out<U<8>>,
+    ) {
+        loop {
+            DefaultClock::rising().await;
+            if c.get().to_bool() {
+                self.m.at(a.get()).set(d.get());
+            } else {
+                self.m.at(b.get()).set(d.get() + 1);
+            }
+            q.set(self.m.read(a.get()));
+        }
+    }
+}
+
+#[test]
+fn one_process_writes_a_memory_in_two_arms() {
+    let (a_out, a_in) = signal::<U<2>, DefaultClock>();
+    let (b_out, b_in) = signal::<U<2>, DefaultClock>();
+    let (d_out, d_in) = signal::<U<8>, DefaultClock>();
+    let (c_out, c_in) = signal::<Bit, DefaultClock>();
+    let (q_out, q) = signal::<U<8>, DefaultClock>();
+    let mut unit = Either::default();
+    let mut sim = Running::new(unit.run((a_in, b_in, d_in, c_in), q_out));
+    let mut net = Net::new(Either::lowered("either"));
+    let mut x = 1;
+    for edge in 0..256 {
+        let (a, b) = (random(&mut x) & 3, random(&mut x) & 3);
+        let (d, c) = (random(&mut x) & 255, random(&mut x) & 1);
+        a_out.set(U::from(a));
+        b_out.set(U::from(b));
+        d_out.set(U::from(d));
+        c_out.set(Bit::from(c == 1));
+        sim.cycle();
+        let next = net.edge(&[
+            ("a", a.into(), 2),
+            ("b", b.into(), 2),
+            ("d", d.into(), 8),
+            ("c", c.into(), 1),
+        ]);
+        assert_eq!(next["q"], q.get().raw(), "edge {edge}");
+    }
+    stop();
+}
+
+/// The second writer is in an `else`.
+#[derive(Trace, Default)]
+pub struct Else {
+    pub m: Mem<U<8>, 4>,
+    pub r: Reg<U<8>>,
+}
+
+#[lower]
+impl Unit for Else {
+    async fn run(&mut self, (a, d, c): (In<U<2>>, In<U<8>>, In<Bit>), _o: ()) {
+        join2(
+            async {
+                loop {
+                    DefaultClock::rising().await;
+                    with!(self <= { m.at(a.get()): d.get() });
+                }
+            },
+            async {
+                loop {
+                    DefaultClock::rising().await;
+                    if c.get().to_bool() {
+                        self.r.set(d.get());
+                    } else {
+                        self.m.at(a.get()).set(self.r.get());
+                    }
+                }
+            },
+        )
+        .await;
+    }
+}
+
+#[test]
+#[should_panic(expected = "memory `m` of `other` is written by two processes")]
+fn a_second_writer_in_an_else_is_refused() {
+    let _ = Else::lowered("other");
+}
+
+/// The second writer is in a `case!`.
+#[derive(Trace, Default)]
+pub struct Cased {
+    pub m: Mem<U<8>, 4>,
+}
+
+#[lower]
+impl Unit for Cased {
+    async fn run(&mut self, (a, d): (In<U<2>>, In<U<8>>), _o: ()) {
+        join2(
+            async {
+                loop {
+                    DefaultClock::rising().await;
+                    with!(self <= { m.at(a.get()): d.get() });
+                }
+            },
+            async {
+                loop {
+                    DefaultClock::rising().await;
+                    let s = d.get().raw();
+                    case!(s => {
+                        3 => { self.m.at(a.get()) <= d.get() },
+                        _ => { },
+                    });
+                }
+            },
+        )
+        .await;
+    }
+}
+
+#[test]
+#[should_panic(expected = "memory `m` of `cased` is written by two processes")]
+fn a_second_writer_in_a_case_is_refused() {
+    let _ = Cased::lowered("cased");
+}
+
+/// Two processes on two memories of an array.
+#[derive(Trace, Default)]
+pub struct Banks {
+    pub m: Mems<U<8>, 4, 2>,
+}
+
+#[lower]
+impl Unit for Banks {
+    async fn run(&mut self, (a, d): (In<U<2>>, In<U<8>>), _o: ()) {
+        join2(
+            async {
+                loop {
+                    DefaultClock::rising().await;
+                    with!(self <= { m[0].at(a.get()): d.get() });
+                }
+            },
+            async {
+                loop {
+                    DefaultClock::rising().await;
+                    with!(self <= { m[1].at(a.get()): d.get() });
+                }
+            },
+        )
+        .await;
+    }
+}
+
+#[test]
+fn two_processes_on_two_memories_of_an_array_are_taken() {
+    let v = Banks::lowered("banks").verilog();
+    one_driver(&v, "m_0[a] <=");
+    one_driver(&v, "m_1[a] <=");
+}
+
+/// Two processes on one memory of an array, one by a loop's variable.
+#[derive(Trace, Default)]
+pub struct Overlap {
+    pub m: Mems<U<8>, 4, 2>,
+}
+
+#[allow(clippy::needless_range_loop)]
+#[lower]
+impl Unit for Overlap {
+    async fn run(&mut self, (a, d): (In<U<2>>, In<U<8>>), _o: ()) {
+        join2(
+            async {
+                loop {
+                    DefaultClock::rising().await;
+                    for i in 0..2 {
+                        with!(self <= { m[i].at(a.get()): d.get() });
+                    }
+                }
+            },
+            async {
+                loop {
+                    DefaultClock::rising().await;
+                    with!(self <= { m[1].at(a.get()): d.get() });
+                }
+            },
+        )
+        .await;
+    }
+}
+
+#[test]
+#[should_panic(expected = "memory `m_1` of `overlap` is written by two")]
+fn two_processes_on_one_memory_of_an_array_are_refused() {
+    let _ = Overlap::lowered("overlap");
 }

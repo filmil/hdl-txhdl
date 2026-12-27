@@ -47,7 +47,7 @@ impl<const N: usize> Unit<Rx<U<32>>, ()> for Sink<N> {
     async fn run(&mut self, inp: Rx<U<32>>, _out: ()) {
         loop {
             DefaultClock::rising().await;
-            let take = Bit::from(inp.peek().is_some());
+            let take = inp.valid();
             let v = inp.recv_if(take).unwrap_or_default();
             with!(self <= {
                 take ? {

@@ -93,7 +93,7 @@ impl Unit for Doorbell {
                 bus.b.send(LiteB { resp: Resp::Okay });
             }
             // The rasteriser reads the count only while it is rung.
-            ring.set(Bit::from(count != 0));
+            ring.set(count != 0);
             if rst.get().to_bool() {
                 self.count.set(0);
                 self.tiled.set(Bit::Zero);

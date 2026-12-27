@@ -76,7 +76,16 @@ every one of the 132 casts in the tree survived only by widening
 (issue 496); \code{slice},
 \code{concat}, \code{sext} and \code{zext} by their turbofish, every
 width it needs written, since it sees tokens and not types, and only
-\code{concat}'s low operand left to Rust as \code{\_}; a
+\code{concat}'s low operand left to Rust as \code{\_};
+\code{cat!(a, b, c)} as the chain of \code{concat} it stands for, the
+first on top, its width from where the value goes, which Rust holds to
+the sum of the operands' where it builds \code{run}, and the netlist
+where the value, or a wire computed from it, goes to a place of a known
+width (issue 2210). The netlist does not see a wrong width in a wire
+that is only sliced or extended, in two fields of a struct that are
+wrong by opposite amounts, or beside a bare number in a struct. The
+operands of a \code{cat!} in a \code{cat!} are written in the one, since
+the inner has no place to take its width from. It reads a
 struct literal as the concatenation of its fields in the order the
 struct declares them, whatever order the literal names them in,
 through the \code{Fields} constant \code{\#[derive(Value)]} puts
@@ -270,6 +279,13 @@ station of \code{N} inputs as text, a line struct, the station's
 struct and its lowered \code{run}, every wire of the step named for
 what it is, and \code{TXHDL\_MACRO\_DUMP} writes the text out for
 reading; the attribute in its output expands as any does.
+A \code{run} with loops is one process per loop. Outside of them it may
+hold the \code{join2(..).await} of the \code{async} or \code{async move}
+blocks they stand in, one join in another, and \code{let this = \&*self;}
+or \code{\&self}. A loop may have a label and the attributes of a lint,
+\code{allow}, \code{expect}, \code{warn} and \code{deny}. Anything else
+there, a child's \code{run} or a register set before the loop, is refused
+where it stands, since no process of the netlist would do it (issue 2197).
 A \code{run} with no loop is a unit of units, and \code{\#[lower]}
 reads it as the hierarchy example writes it for the simulation: a
 \code{let (tx, rx) = chan::<T, C>()} or \code{let (out, inp) =

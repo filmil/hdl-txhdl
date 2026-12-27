@@ -709,6 +709,12 @@ impl<T: Transaction, C: Clock> Rx<T, C> {
     pub fn peek(&self) -> Option<T> {
         self.0.front()
     }
+    /// Whether a transaction is offered at this step, taking nothing:
+    /// `peek().is_some()` as a `Bit`, and the counterpart of the
+    /// sender's [`Tx::ready`] (issue 2211).
+    pub fn valid(&self) -> Bit {
+        Bit::from_bool(self.0.front().is_some())
+    }
     /// Wait for a transaction: the next edge of the channel's clock at
     /// which the channel holds one, and take it. An event, like
     /// `C::rising()` and `until`; state is read after it.
@@ -961,6 +967,13 @@ impl<const N: usize, const L: usize, C: Clock>
 impl<C: Clock> From<Reg<Bit, C>> for Bit {
     fn from(r: Reg<Bit, C>) -> Bit {
         r.get()
+    }
+}
+// A register joins as its value does: `cat!(self.high, self.low)`.
+impl<T: crate::types::Cat + 'static, C: Clock> crate::types::Cat for Reg<T, C> {
+    const WIDTH: usize = T::WIDTH;
+    fn widen<const M: usize, const L: usize>(self) -> crate::types::U<M, L> {
+        self.get().widen()
     }
 }
 impl<C: Clock> From<Reg<Bit, C>> for bool {

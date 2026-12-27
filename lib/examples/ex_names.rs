@@ -62,7 +62,7 @@ impl Unit for Counter {
             // A reserved word of VHDL: the wire is `buffer_w`.
             let buffer = sum ^ step;
             when!(go.get() => self { count: count, last: buffer });
-            odd.set(Bit::from(buffer.slice::<0, 1>() == 1));
+            odd.set(buffer.slice::<0, 1>() == 1);
         }
     }
 }

@@ -240,7 +240,7 @@ mod tests {
     fn run(asleep: bool) -> (Vec<u128>, Vec<u128>, usize, usize) {
         let mut s = DcSnoop::<7>::default();
         let (sleep_o, sleep) = signal::<Bit, DefaultClock>();
-        sleep_o.set(Bit::from(asleep));
+        sleep_o.set(asleep);
         let (aw_tx, aw_in) = chan::<Addr![ADDR = 32, ID = 5], DefaultClock>();
         let (w_tx, w_in) = chan::<W![DATA = 32, STRB = 4], DefaultClock>();
         let (b_tx, b_in) = chan::<B<5>, DefaultClock>();

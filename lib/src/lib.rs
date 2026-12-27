@@ -26,7 +26,8 @@
 //!   `regmap!`, `interface!` and the derives `Transaction`, `Bus`,
 //!   `Value`, `Trace`, `Ports` and `Link`, re-exported from
 //!   `txhdl_macros`;
-//!   and `select!`, a value chosen by pattern, defined here.
+//!   and `select!`, a value chosen by pattern, and `cat!`, values
+//!   joined, defined here.
 //!
 //! A unit simulates as Rust, and `#[lower]` writes the same unit as
 //! Verilog and VHDL, which the build checks against the run under nvc
@@ -63,5 +64,23 @@ pub use txhdl_macros::{
 macro_rules! select {
     ($v:expr => { $($p:pat $(if $g:expr)? => $e:expr),+ $(,)? }) => {
         match $v { $($p $(if $g)? => $e),+ }
+    };
+}
+
+/// `cat!(a, b, c)`: the operands joined, the first on top, as Verilog's
+/// `{a, b, c}` is (issue 2210). An operand is a `U`, a `Bit`, a `bool`,
+/// as `a == b` is, or a register. The width comes from where the value
+/// goes, `let w: U<24> = cat!(a, b, c)`, and one that is not the sum of
+/// the operands' is refused when it is compiled. It lowers as the chain
+/// of `concat` calls it stands for. One in another has no width to take:
+/// write all the operands in one.
+#[macro_export]
+macro_rules! cat {
+    (@join $a:expr $(,)?) => { $a };
+    (@join $a:expr, $($rest:expr),+ $(,)?) => {
+        $crate::types::CatPair($a, $crate::cat!(@join $($rest),+))
+    };
+    ($a:expr, $($rest:expr),+ $(,)?) => {
+        $crate::types::join_bits($crate::cat!(@join $a, $($rest),+))
     };
 }

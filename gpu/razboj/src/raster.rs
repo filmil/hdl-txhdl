@@ -624,7 +624,7 @@ fn top_left(dx: U<32>, dy: U<32>) -> Bit {
 /// the plane goes on past the triangle.
 #[lower]
 fn channel(v: U<32>) -> U<8> {
-    let over = Bit::from(v.slice::<24, 8>() != 0);
+    let over = v.slice::<24, 8>() != 0;
     let top = mux(over, U::<8>::from(255u8), v.slice::<16, 8>());
     mux(v.bit(31), U::<8>::from(0u8), top)
 }
@@ -635,7 +635,7 @@ fn channel(v: U<32>) -> U<8> {
 /// it.
 #[lower]
 fn depth16(v: U<32>) -> U<16> {
-    let over = Bit::from(v.slice::<28, 3>() != 0);
+    let over = v.slice::<28, 3>() != 0;
     let top = mux(over, U::<16>::from(0xffffu32), v.slice::<12, 16>());
     mux(v.bit(31), U::<16>::from(0u8), top)
 }
@@ -646,13 +646,13 @@ fn depth16(v: U<32>) -> U<16> {
 #[lower]
 fn stencil_step(op: U<3>, s: U<8>, r: U<8>) -> U<8> {
     let (z, top) = (U::<8>::from(0u8), U::<8>::from(255u8));
-    let inc = mux(Bit::from(s == top), top, s + U::<8>::from(1u8));
-    let dec = mux(Bit::from(s == z), z, s - U::<8>::from(1u8));
-    let one = Bit::from(op == U::<3>::from(1u8));
-    let two = Bit::from(op == U::<3>::from(2u8));
-    let three = Bit::from(op == U::<3>::from(3u8));
-    let four = Bit::from(op == U::<3>::from(4u8));
-    let five = Bit::from(op == U::<3>::from(5u8));
+    let inc = mux(s == top, top, s + U::<8>::from(1u8));
+    let dec = mux(s == z, z, s - U::<8>::from(1u8));
+    let one = op == U::<3>::from(1u8);
+    let two = op == U::<3>::from(2u8);
+    let three = op == U::<3>::from(3u8);
+    let four = op == U::<3>::from(4u8);
+    let five = op == U::<3>::from(5u8);
     let flip = mux(five, s ^ top, s);
     mux(one, z, mux(two, r, mux(three, inc, mux(four, dec, flip))))
 }
@@ -924,15 +924,15 @@ pub(crate) fn log_rise(k: U<5>) -> U<12> {
 /// shifts `q` (issue 997), found a half at a time.
 #[lower]
 fn lz64(v: U<64>) -> U<7> {
-    let z5 = Bit::from(v.slice::<32, 32>() == 0);
+    let z5 = v.slice::<32, 32>() == 0;
     let a = mux(z5, v << 32usize, v);
-    let z4 = Bit::from(a.slice::<48, 16>() == 0);
+    let z4 = a.slice::<48, 16>() == 0;
     let b = mux(z4, a << 16usize, a);
-    let z3 = Bit::from(b.slice::<56, 8>() == 0);
+    let z3 = b.slice::<56, 8>() == 0;
     let c = mux(z3, b << 8usize, b);
-    let z2 = Bit::from(c.slice::<60, 4>() == 0);
+    let z2 = c.slice::<60, 4>() == 0;
     let d = mux(z2, c << 4usize, c);
-    let z1 = Bit::from(d.slice::<62, 2>() == 0);
+    let z1 = d.slice::<62, 2>() == 0;
     let e = mux(z1, d << 2usize, d);
     let z0 = !e.bit(63);
     let none = U::<7>::from(0u8);
@@ -948,11 +948,11 @@ fn lz64(v: U<64>) -> U<7> {
 /// [`lz64`] counts the shift.
 #[lower]
 fn norm64(v: U<64>) -> U<64> {
-    let a = mux(Bit::from(v.slice::<32, 32>() == 0), v << 32usize, v);
-    let b = mux(Bit::from(a.slice::<48, 16>() == 0), a << 16usize, a);
-    let c = mux(Bit::from(b.slice::<56, 8>() == 0), b << 8usize, b);
-    let d = mux(Bit::from(c.slice::<60, 4>() == 0), c << 4usize, c);
-    let e = mux(Bit::from(d.slice::<62, 2>() == 0), d << 2usize, d);
+    let a = mux(v.slice::<32, 32>() == 0, v << 32usize, v);
+    let b = mux(a.slice::<48, 16>() == 0, a << 16usize, a);
+    let c = mux(b.slice::<56, 8>() == 0, b << 8usize, b);
+    let d = mux(c.slice::<60, 4>() == 0, c << 4usize, c);
+    let e = mux(d.slice::<62, 2>() == 0, d << 2usize, d);
     mux(!e.bit(63), e << 1usize, e)
 }
 
@@ -1220,10 +1220,10 @@ fn tex_env(
 ) -> U<32> {
     let env = how.slice::<0, 3>();
     let class = how.slice::<3, 3>();
-    let replace = Bit::from(env == 0);
-    let modulate = Bit::from(env == 1);
+    let replace = env == 0;
+    let modulate = env == 1;
     let decal = Bit::from(env == 2);
-    let blend = Bit::from(env == 3);
+    let blend = env == 3;
     let alpha_only = Bit::from(class == 2);
     let lum = Bit::from(class == 3);
     let colour_only = Bit::from(class == 1) | lum;
@@ -1265,9 +1265,9 @@ fn comb_arg(
     pk: U<8>,
     pa: U<8>,
 ) -> U<8> {
-    let tex = Bit::from(s == 0);
-    let con = Bit::from(s == 1);
-    let pri = Bit::from(s == 2);
+    let tex = s == 0;
+    let con = s == 1;
+    let pri = s == 2;
     let ak = mux(tex, tk, mux(con, ck, mux(pri, pk, fk)));
     let aa = mux(tex, ta, mux(con, ca, mux(pri, pa, fa)));
     let v = mux(op.bit(1), aa, ak);
@@ -1280,7 +1280,7 @@ fn comb_arg(
 /// one less the third.
 #[lower]
 fn comb_products(func: U<3>, a0: U<8>, a1: U<8>, a2: U<8>) -> U<32> {
-    let by = mux(Bit::from(func == 4), a2, a1);
+    let by = mux(func == 4, a2, a1);
     let p = a0.resize::<16>().mul::<16>(by.resize::<16>());
     let n2 = U::<8>::from(255u8) - a2;
     let q = a1.resize::<16>().mul::<16>(n2.resize::<16>());
@@ -1303,16 +1303,8 @@ fn comb_sum(func: U<3>, a: U<16>, pq: U<32>) -> U<24> {
     let signed = add - U::<24>::from(65025u32);
     let lerp = (p + q) << 1usize;
     let sub = r0 - r1;
-    let hi = mux(
-        Bit::from(func == 3),
-        signed,
-        mux(Bit::from(func == 4), lerp, sub),
-    );
-    let lo = mux(
-        Bit::from(func == 0),
-        r0,
-        mux(Bit::from(func == 1), p << 1usize, add),
-    );
+    let hi = mux(func == 3, signed, mux(func == 4, lerp, sub));
+    let lo = mux(func == 0, r0, mux(func == 1, p << 1usize, add));
     mux(func.bit(2) | Bit::from(func == 3), hi, lo)
 }
 
@@ -3173,7 +3165,7 @@ impl<
                                             + dot_term(ab, pb);
                                         let dot = dt << 1usize;
                                         let is_dot = fnc2.bit(2) & fnc2.bit(1);
-                                        let dot_a = Bit::from(fnc2 == 7);
+                                        let dot_a = fnc2 == 7;
                                         let nr = comb_sum(fnc2, ar, pr);
                                         let ng = comb_sum(fnc2, ag, pg);
                                         let nb = comb_sum(fnc2, ab, pb);
@@ -3188,7 +3180,7 @@ impl<
                                         let cw3 = self.tcomb.get();
                                         let sc = cw3.slice::<27, 2>();
                                         let fnc3 = cw3.slice::<0, 3>();
-                                        let dot_a3 = Bit::from(fnc3 == 7);
+                                        let dot_a3 = fnc3 == 7;
                                         let sa3 = cw3.slice::<29, 2>();
                                         let sa = mux(dot_a3, sc, sa3);
                                         let or = comb_out(self.cnr.get(), sc);

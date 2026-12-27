@@ -50,8 +50,7 @@ impl Unit<Rx<Job>, Tx<U<8>>> for Adder {
         loop {
             let job = jobs.wait().await;
             self.sum.set((job.a + job.b).raw());
-            self.same
-                .set(Bit::from((job.a + job.b).raw() == job.want.raw()));
+            self.same.set((job.a + job.b).raw() == job.want.raw());
             self.len.set(job.len);
             DefaultClock::rising().await;
             for _ in 0..(self.len.get() - 4).raw() as usize {

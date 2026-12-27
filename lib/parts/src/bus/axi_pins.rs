@@ -245,10 +245,10 @@ impl<const A: usize, const D: usize, const S: usize, const I: usize> Unit
                 Resp::SlvErr => U::<2>::from(2u8),
                 _ => U::<2>::from(3u8),
             });
-            outp.bvalid.set(Bit::from(inp.b.peek().is_some()));
+            outp.bvalid.set(inp.b.peek().is_some());
             outp.bid.set(bh.id);
             outp.bresp.set(bresp);
-            outp.rvalid.set(Bit::from(inp.r.peek().is_some()));
+            outp.rvalid.set(inp.r.peek().is_some());
             outp.rid.set(rh.id);
             outp.rdata.set(rh.data);
             outp.rresp.set(rresp);

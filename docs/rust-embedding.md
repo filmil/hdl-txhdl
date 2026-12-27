@@ -232,6 +232,17 @@ Those expected to fail are tagged `manual`.
 | `probe_let_mut_self_wait` | May `let mut a = a + 1` after a wait read the `a` from before it? | **Refused**, as `probe_let_self_wait` is |
 | `probe_cond_old_let` | May the condition of an `if` that waits read a `let` from before an earlier wait? | **Refused:** `` `a` is bound before an earlier wait, and a `let` is a wire that does not hold: a value that crosses a wait is kept in a register`` |
 | `probe_until_old_let` | And may the condition of a wait, `until(.., \|\| a == 3)`? | **Refused:** the same message |
+| `probe_child_beside_loop` | May a unit join a child's `run` with a loop of its own? | **Refused:** `` `self.kid.run(..)` stands beside a loop: a unit joins children or has loops of its own, not both. Put the loop in a unit of its own and join the two`` (issue 2197). Before, the netlist left the child out |
+| `probe_set_before_loop` | May a register be set before the loop? | **Refused:** ``stands outside of the loops of `run`, and no hardware does it: a register's first value is its `Reg::new(..)`, and what happens once goes after a first wait inside the loop`` |
+| `probe_let_before_loop` | May a `let` that does not name `self` stand there? | **Refused:** the same message |
+| `probe_after_loop` | And a statement after a loop with a `break`? | **Refused:** `` `self.r.set(U::from(5u8))` stands after a loop, and a loop of a netlist does not end, so it would be lost: put it inside the loop`` |
+| `probe_loop_in_if` | May the loop stand in an `if`? | **Refused:** the `if` ``stands outside of the loops of `run`, and no hardware does it``. Before, the netlist had the loop whether or not the `if` held (issue 2197) |
+| `probe_loop_in_unsafe` | In an `unsafe` block? | **Refused:** the same message |
+| `probe_loop_in_block` | In a block of its own, after a `set`? | **Refused:** the same message |
+| `probe_loop_in_async` | In an `async` block that nothing awaits? | **Refused:** the same message |
+| `probe_loop_cfg` | May a loop have a `#[cfg(..)]`? | **Refused:** the same message. The attributes of a lint, `#[allow(..)]` and its like, are taken |
+| `probe_join_no_await` | May a join of loops go without its `.await`? | **Refused:** ``has no `.await`, so the Rust run would not run it`` |
+| `probe_join_no_block` | May an argument of a join be something else than an `async` block? | **Refused:** ``stands beside a loop in a join, and is no `async` block with a loop of its own`` |
 | `probe_wide` | Is a `U<200>`, wider than the `u128` it is kept in, refused? | **Yes**: `error[E0080]: evaluation panicked: a U<N> is at most 128 bits wide`, where such a value is made, or a struct holding one is laid out |
 | `probe_macro_in_macro` | Does `#[lower]` written by a macro's output expand, and does a port's field, `p.tag`, lower? | **Yes** to both: the unit lowers, and the field is the slice of the port's data the value's layout gives it |
 | `probe_reserved_field` | Is a field named for a target's reserved word, a register called `next`, refused? | **Yes**, at the field: ``error: field `next` is a reserved word of VHDL: the netlist names it as written and would not analyse, so rename it (see issue 77)`` |

@@ -313,7 +313,7 @@ register_toolchains("@verilator_prebuilt//:toolchain")
 # key is the URL and the selection with no `sha256`, exactly as the
 # other workspaces on this machine state them, so that the key matches
 # theirs and the installation is shared rather than redone.
-bazel_dep(name = "rules_vivado", version = "4.1.1")
+bazel_dep(name = "rules_vivado", version = "4.6.1")
 
 # FireSim's Golden Gate compiler, prebuilt, from the filmil registry (the
 # module rules_firesim runs it from). //firesim:goldengate_test runs it.

@@ -47,7 +47,7 @@ impl Unit<(In<Bit>, In<Bit>), Out<U<8>>> for Decade {
             let count = self.count.get();
             let blank = mux(rst.get(), U::<8>::new(0xff), count);
             check!(blank <= 9, "what is shown is a digit");
-            let up = mux(Bit::from(count == 9), U::<8>::new(0), count + 1);
+            let up = mux(count == 9, U::<8>::new(0), count + 1);
             let next = mux(tick.get(), up, count);
             self.count.set(mux(rst.get(), U::<8>::new(0), next));
             shown.set(blank);

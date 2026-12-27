@@ -126,7 +126,7 @@ impl Unit<(Rx<EthByte>, In<UdpCfg>), (Tx<EthByte>, Out<U<32>>)> for UdpRx {
 
             // The destination address a frame must carry: the group's
             // for a multicast group, else the configured one.
-            let mcast = Bit::from(c.ip.slice::<28, 4>() == 0xe);
+            let mcast = c.ip.slice::<28, 4>() == 0xe;
             let gmac = U::<48>::from(0x0100_5e00_0000u64)
                 | c.ip.slice::<0, 23>().resize::<48>();
             let mac = mux(mcast, gmac, c.mac);

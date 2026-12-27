@@ -130,7 +130,22 @@ rust_binary(
         "probe_let_mut_self_wait",     # the macro's own message (#2179)
         "probe_cond_old_let",          # the macro's own message (#2196)
         "probe_until_old_let",         # the macro's own message (#2196)
+        "probe_child_beside_loop",     # the macro's own message (#2197)
+        "probe_set_before_loop",       # the macro's own message (#2197)
+        "probe_let_before_loop",       # the macro's own message (#2197)
+        "probe_after_loop",            # the macro's own message (#2197)
+        "probe_loop_in_if",            # the macro's own message (#2197)
+        "probe_loop_in_unsafe",        # the macro's own message (#2197)
+        "probe_loop_in_block",         # the macro's own message (#2197)
+        "probe_loop_in_async",         # the macro's own message (#2197)
+        "probe_loop_cfg",              # the macro's own message (#2197)
+        "probe_join_no_await",         # the macro's own message (#2197)
+        "probe_join_no_block",         # the macro's own message (#2197)
         "probe_local_bound",           # the macro's own message (#2158)
+        "probe_cat_width",             # E0080, `cat!`'s assert (#2210)
+        "probe_cat_literal",           # E0277, with `cat!`'s note (#2210)
+        "probe_cat_limbs",             # E0080, U's rule on limbs (#2210)
+        "probe_value_valid",           # the macro's own message (#2211)
     ]
 ]
 

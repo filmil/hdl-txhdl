@@ -1,0 +1,177 @@
+# SPDX-License-Identifier: Apache-2.0
+# A TxHDL design as a Verilog black box under FireSim (issue 2229): a counter
+# in the place of FireSim's GCD, in FireSim's own circuit for it. The circuit
+# is made from //firesim's testdata, which is FireSim 1.22.0's GCD example
+# (https://github.com/firesim/firesim, under its LICENSE, BSD 3-clause); no
+# copy of it is kept here.
+load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("@rules_verilator//verilator:defs.bzl", "verilator_cc_library")
+load("@rules_verilog//verilog:defs.bzl", "verilog_library")
+
+# The simulation is for this package alone; the board takes :box_sources.
+package(default_visibility = ["//visibility:private"])
+
+# The counter's Verilog, and the script of what a host does and must see.
+rust_binary(
+    name = "counter",
+    srcs = [
+        "circuit.rs",
+        "counter.rs",
+        "main.rs",
+    ],
+    crate_root = "main.rs",
+    edition = "2021",
+    proc_macro_deps = ["//lib:txhdl_macros"],
+    deps = ["//lib:txhdl"],
+)
+
+rust_test(
+    name = "counter_test",
+    crate = ":counter",
+    compile_data = [
+        "//firesim:testdata/GCD.anno.json",
+        "//firesim:testdata/GCD.fir",
+    ],
+    edition = "2021",
+)
+
+genrule(
+    name = "counter_v",
+    outs = ["counter.v"],
+    cmd = "$(location :counter) verilog > $@",
+    tools = [":counter"],
+)
+
+# What a host does: a thousand steps, short ones for every run of the tests,
+# and up to 5,000 cycles with three of up to a million for a run by hand.
+[
+    genrule(
+        name = name,
+        outs = [name + ".txt"],
+        cmd = "$(location :counter) script " + size + " > $@",
+        tools = [":counter"],
+    )
+    for name, size in {
+        "long_script": "5000 3",
+        "script": "200 0",
+    }.items()
+]
+
+# FireSim's circuit for GCD, with the design a black box and without the
+# annotations that name GCD's insides.
+genrule(
+    name = "box",
+    srcs = [
+        "//firesim:testdata/GCD.anno.json",
+        "//firesim:testdata/GCD.fir",
+    ],
+    outs = [
+        "box.fir",
+        "box.anno.json",
+    ],
+    cmd = "$(location :counter) circuit " +
+          "$(location //firesim:testdata/GCD.fir) > $(location box.fir) && " +
+          "$(location :counter) annotations " +
+          "$(location //firesim:testdata/GCD.anno.json) " +
+          "> $(location box.anno.json)",
+    tools = [":counter"],
+)
+
+# FireSim's compiler on the circuit, as :gcd_goldengate runs it on GCD.
+genrule(
+    name = "goldengate",
+    srcs = [
+        "box.anno.json",
+        "box.fir",
+    ],
+    outs = [
+        "gen/FireSim-generated.sv",
+        "gen/FireSim-generated.const.h",
+        "gen/goldengate.log",
+    ],
+    cmd = "$(location @firesim_goldengate//:goldengate) " +
+          "-i $(location box.fir) -td $(RULEDIR)/gen " +
+          "-faf $(location box.anno.json) " +
+          "-ggcp firesim.midasexamples -ggcs DefaultNitefuryConfig " +
+          "--output-filename-base FireSim-generated " +
+          "--allow-unrecognized-annotations --no-dedup " +
+          "> $(RULEDIR)/gen/goldengate.log 2>&1 " +
+          "|| { tail -40 $(RULEDIR)/gen/goldengate.log >&2; exit 1; }",
+    tools = ["@firesim_goldengate//:goldengate"],
+)
+
+cc_library(
+    name = "const",
+    hdrs = ["gen/FireSim-generated.const.h"],
+    includes = ["gen"],
+)
+
+# The simulator with the counter in it, for the board as for a simulation.
+# Vivado has its own BUFGCE, so the model of one is not among them.
+filegroup(
+    name = "box_sources",
+    srcs = [
+        "gcd_box.v",
+        ":counter_v",
+        ":gen/FireSim-generated.sv",
+    ],
+    visibility = ["//firesim/ax7a200b:__pkg__"],
+)
+
+# Verilated, with a model of the 7 series' clock gate.
+verilog_library(
+    name = "sim_v",
+    srcs = [
+        "bufgce.v",
+        ":box_sources",
+    ],
+    top_module = "FPGATop",
+)
+
+# -Wno-fatal: Golden Gate's Verilog is not written for Verilator's warnings.
+verilator_cc_library(
+    name = "sim_verilated",
+    copts = ["-Wno-sign-compare"],
+    module = ":sim_v",
+    timing = False,
+    vopts = ["-Wno-fatal"],
+)
+
+# The counter under FireSim, in simulation, by the script: any number of
+# cycles that the host asks for moves it by exactly as many. The long one
+# takes over a minute and is manual:
+#
+#   bazel test //firesim/ax7a200b/counter:counter_long_sim_test
+[cc_test(
+    name = name,
+    size = "medium",
+    srcs = [
+        "simif_verilated.cc",
+        "test_counter.cc",
+        "@firesim_target//:sim/midas/src/main/cc/entry.cc",
+        "@firesim_target//:sim/midas/src/main/cc/main.cc",
+        "@firesim_target//:sim/src/main/cc/midasexamples/TestHarness.cc",
+    ],
+    args = [
+        "+script=$(rootpath " + script + ")",
+        "+fresh",
+        "+nopause",
+    ],
+    copts = [
+        "-std=c++20",
+        "-DFIRESIM",
+        "-Wno-unused-variable",
+    ],
+    data = [script],
+    tags = tags,
+    deps = [
+        ":const",
+        ":sim_verilated",
+        "@firesim_target//:examples_driver_hdrs",
+        "@firesim_target//:midas_bridges",
+    ],
+) for name, script, tags in [
+    ("counter_sim_test", "script.txt", []),
+    ("counter_long_sim_test", "long_script.txt", ["manual"]),
+]]

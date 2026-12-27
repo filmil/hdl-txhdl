@@ -77,7 +77,7 @@ fn main() {
     let mut sums: Vec<u128> = Vec::new();
     for cycle in 0..20u32 {
         for (i, line) in lines.iter().enumerate() {
-            line.set(Bit::from(cycle % (i as u32 + 1) == 0));
+            line.set(cycle % (i as u32 + 1) == 0);
         }
         sim.cycle();
         sums.push(total.get().raw());

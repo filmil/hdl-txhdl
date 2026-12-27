@@ -239,7 +239,7 @@ impl Unit for EthTx {
                     // the check sequence register put at its start.
                     for i in 0..8 {
                         txd.set(mux(
-                            Bit::from(i == 7),
+                            i == 7,
                             U::<8>::from(0xd5u8),
                             U::<8>::from(0x55u8),
                         ));

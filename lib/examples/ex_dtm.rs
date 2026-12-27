@@ -33,10 +33,10 @@ impl Pins {
     /// change under it.
     async fn edge(&self, cap: bool, sh: bool, upd: bool, d: bool) {
         Tck::falling().await;
-        self.capture.set(Bit::from(cap));
-        self.shift.set(Bit::from(sh));
-        self.update.set(Bit::from(upd));
-        self.tdi.set(Bit::from(d));
+        self.capture.set(cap);
+        self.shift.set(sh);
+        self.update.set(upd);
+        self.tdi.set(d);
         Tck::rising().await;
     }
 }
