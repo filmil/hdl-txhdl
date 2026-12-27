@@ -1783,6 +1783,15 @@ fn with_parts(
     }
 }
 
+/// The target of a `with!` or a `when!` as text that a field's name may
+/// follow: `(*p).a` and not `*p.a`.
+fn place(target: &[TokenTree]) -> String {
+    match target {
+        [one] => one.to_string(),
+        many => format!("({})", text_of(many)),
+    }
+}
+
 /// The Rust of a `with!` block: a drive per entry, `set` with no
 /// predicate over it and `set_if` under the predicates in force; a
 /// group's predicate is taken once, as a bit, and its failure is the
@@ -1851,6 +1860,7 @@ fn with_rust(
 /// since an `expr` fragment cannot be followed by `?` or `<=`.
 #[proc_macro]
 pub fn with(input: TokenStream) -> TokenStream {
+    let input = groups::grouped(input);
     let (target, block) = match with_parts(input) {
         Ok(x) => x,
         Err((s, m)) => return err(s, &m),
@@ -1861,7 +1871,7 @@ pub fn with(input: TokenStream) -> TokenStream {
     };
     let mut out = String::from("{\n");
     let mut n = 0;
-    with_rust(&text_of(&target), &es, &[], &mut out, &mut n);
+    with_rust(&place(&target), &es, &[], &mut out, &mut n);
     out.push('}');
     out.parse().unwrap()
 }
@@ -1922,6 +1932,7 @@ fn when_parts(
 /// block with the struct first.
 #[proc_macro]
 pub fn when(input: TokenStream) -> TokenStream {
+    let input = groups::grouped(input);
     let (cond, target, then, otherwise) = match when_parts(input) {
         Ok(x) => x,
         Err((s, m)) => return err(s, &m),
@@ -1941,7 +1952,7 @@ pub fn when(input: TokenStream) -> TokenStream {
     };
     let mut out = String::from("{\n");
     let mut n = 0;
-    with_rust(&text_of(&target), &[group], &[], &mut out, &mut n);
+    with_rust(&place(&target), &[group], &[], &mut out, &mut n);
     out.push('}');
     out.parse().unwrap()
 }
@@ -2253,6 +2264,7 @@ pub fn station(input: TokenStream) -> TokenStream {
 /// instead.
 #[proc_macro]
 pub fn case(input: TokenStream) -> TokenStream {
+    let input = groups::grouped(input);
     let toks: Vec<TokenTree> = input.into_iter().collect();
 
     // The value runs up to `=>`.
