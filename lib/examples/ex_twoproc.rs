@@ -2,16 +2,14 @@
 //! Two processes in one unit, one on each edge, lowered. The counter
 //! advances on the rising edge while enabled; the sampler copies it on
 //! the falling edge, half a cycle later, and the output shows the
-//! copy. `run` is `join2` of two loops, each a process of its own with
+//! copy. `run` is `join!` of two loops, each a process of its own with
 //! its own wait; the lowering makes a clocked block of each, one on
 //! the rising edge and one on the falling, and the netlist is checked
 //! against the trace at both.
 use txhdl::comp::trace::{stop, Wave};
-use txhdl::comp::{
-    join2, signal, Clock, DefaultClock, In, Out, Reg, Running, Unit,
-};
+use txhdl::comp::{signal, Clock, DefaultClock, In, Out, Reg, Running, Unit};
 use txhdl::types::{Bit, U};
-use txhdl::{lower, when, Trace};
+use txhdl::{join, lower, when, Trace};
 
 #[derive(Trace, Default)]
 pub struct Sampler {
@@ -23,7 +21,7 @@ pub struct Sampler {
 impl Unit for Sampler {
     async fn run(&mut self, enable: In<Bit>, q: Out<U<4>>) {
         let this = &*self;
-        join2(
+        join!(
             async move {
                 loop {
                     DefaultClock::rising().await;
