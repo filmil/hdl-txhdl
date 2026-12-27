@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::marker::PhantomData;
 
+mod join;
 pub mod lean;
 mod raw;
 
@@ -2042,6 +2043,13 @@ impl Lowered {
     /// clock shares it. A child's clock counts, since the parent takes
     /// it as a port to pass on. This is issue 367.
     pub fn checked(self) -> Self {
+        // First, since the rest reads the widths: a `cat!` joins as many
+        // bits as are taken where it goes (issue 2210).
+        self.settle_joins().checked_joined()
+    }
+
+    /// [`Lowered::checked`], the marks of the `cat!`s gone.
+    fn checked_joined(self) -> Self {
         // A port group's field ports take names a port, or another
         // group's field, may already have: a bare group's fields above
         // all. Refused here, naming the name (issue 1647).

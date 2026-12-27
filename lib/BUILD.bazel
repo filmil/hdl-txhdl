@@ -176,6 +176,7 @@ rust_library(
         "src/netlist.rs",
         "src/netlist/lean.rs",
         "src/netlist/lean/tests.rs",
+        "src/netlist/join.rs",
         "src/netlist/raw.rs",
         "src/reserved.rs",
         "src/pipeline.rs",
@@ -210,6 +211,7 @@ filegroup(
         "src/types.rs",
         "src/netlist.rs",
         "src/netlist/lean.rs",
+        "src/netlist/join.rs",
         "src/netlist/raw.rs",
         "src/reserved.rs",
     ],
@@ -489,6 +491,16 @@ rust_test(
 rust_test(
     name = "index_width_test",
     srcs = ["tests/index_width.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
+# `cat!` joins as the chain of `concat` it stands for, and the netlist
+# holds it to the width of where it goes (issue 2210).
+rust_test(
+    name = "cat_macro_test",
+    srcs = ["tests/cat_macro.rs"],
     edition = "2021",
     proc_macro_deps = [":txhdl_macros"],
     deps = [":txhdl"],

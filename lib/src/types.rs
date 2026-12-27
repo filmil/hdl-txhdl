@@ -396,6 +396,66 @@ impl<const N: usize, const L: usize> U<N, L> {
     }
 }
 
+/// What `cat!` joins: a value that knows its width, a [`U`], a [`Bit`],
+/// a `bool`, which is one bit, or a register of one. An integer is not
+/// one, since a literal has no width of its own: write `U::<4>::from(0)`
+/// (issue 2210).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` has no width for `cat!` to join",
+    note = "an operand of `cat!` is a `U`, a `Bit`, a `bool` or a register; \
+            write a number at its width, as `U::<4>::from(0)`"
+)]
+pub trait Cat: Copy {
+    /// The width in bits.
+    const WIDTH: usize;
+    /// The value zero-extended to `M` bits in `L` limbs.
+    fn widen<const M: usize, const L: usize>(self) -> U<M, L>;
+}
+impl<const N: usize, const K: usize> Cat for U<N, K> {
+    const WIDTH: usize = N;
+    fn widen<const M: usize, const L: usize>(self) -> U<M, L> {
+        self.zext_wide::<M, L>()
+    }
+}
+impl Cat for Bit {
+    const WIDTH: usize = 1;
+    fn widen<const M: usize, const L: usize>(self) -> U<M, L> {
+        U::from(self.to_bool() as u8)
+    }
+}
+impl Cat for bool {
+    const WIDTH: usize = 1;
+    fn widen<const M: usize, const L: usize>(self) -> U<M, L> {
+        U::from(self as u8)
+    }
+}
+/// Two operands of `cat!`, the first above the second; `cat!` nests it
+/// for more.
+#[derive(Clone, Copy)]
+pub struct CatPair<A, B>(pub A, pub B);
+impl<A: Cat, B: Cat> Cat for CatPair<A, B> {
+    const WIDTH: usize = A::WIDTH + B::WIDTH;
+    fn widen<const M: usize, const L: usize>(self) -> U<M, L> {
+        (self.0.widen::<M, L>() << B::WIDTH) | self.1.widen::<M, L>()
+    }
+}
+/// What `cat!` calls: the joined value at the width its context asks
+/// for, `M`, which is the sum of the operands' or is refused when it is
+/// compiled.
+pub fn join_bits<T: Cat, const M: usize, const L: usize>(v: T) -> U<M, L> {
+    // Here and not in a function of its own, so that the compiler names
+    // the line of the `cat!`, which `probe_cat_width` holds it to; so
+    // with `U`'s own rule on limbs, by its `WIDTH`, and `probe_cat_limbs`.
+    const {
+        assert!(
+            T::WIDTH == U::<M, L>::WIDTH,
+            "cat!: the widths of the operands do not add up to the width \
+             of the result"
+        )
+    };
+    v.widen()
+}
+
 /// Arithmetic across limbs, least significant first, for a value wider
 /// than one. A value of one limb never comes here: every operator has
 /// its one-`u128` path first, so a narrow value costs what it always

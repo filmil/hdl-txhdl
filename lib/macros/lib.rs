@@ -4681,6 +4681,22 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
         if m.to_string() == "select" && bang.as_char() == '!' {
             return tr_select(g, subst);
         }
+        // `cat!(a, b, c)`: the chain of `concat` it stands for, the
+        // first on top (issue 2210). Marked, so that the netlist holds it
+        // to the width of where it goes.
+        if m.to_string() == "cat" && bang.as_char() == '!' {
+            let parts = split_commas(g);
+            if parts.len() < 2 {
+                return Err("`cat!` joins two values or more".into());
+            }
+            let mut joined = tr(&parts[0], subst)?;
+            for low in &parts[1..] {
+                let low = tr(low, subst)?;
+                joined =
+                    format!("NlE::Cat(Box::new({joined}), Box::new({low}))");
+            }
+            return Ok(format!("NlE::joined({joined})"));
+        }
     }
     let mask = turbofish(ts);
     // The binary operators by precedence, loosest first, as Rust binds
