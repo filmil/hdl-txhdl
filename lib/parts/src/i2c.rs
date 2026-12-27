@@ -122,6 +122,9 @@ pub struct I2c {
     pub lost_hit: Reg<Bit>,
     /// Cycles into the quarter.
     pub tick: Reg<U<16>>,
+    /// Up for the one cycle after a command is taken, in which the engine
+    /// first sees what it asks for. The quarter's count begins after it.
+    pub fresh: Reg<Bit>,
     /// The byte going out, its next bit on top, or the byte coming in,
     /// its first bit at the bottom by the end.
     pub shift: Reg<U<8>>,
@@ -157,10 +160,11 @@ impl Unit for I2c {
     /// Two processes. The bus process answers the registers every
     /// cycle, counts the cycles of a quarter, and latches what a
     /// command found once it is done. The engine is the transaction
-    /// written as the sequence it is: a wait for a command, then the
+    /// written as the sequence it is: a wait for a command, one edge
+    /// more, after which its registers say what it asks for, then the
     /// start, the eight bits, the acknowledge and the stop, each a
     /// quarter of a bit at a time, with the lines set for each quarter
-    /// before its wait. Every wait after the first is the end of a
+    /// before its wait. Every wait after the second is the end of a
     /// quarter, and the lowering numbers them into the state
     /// register the hand-written version kept as `step` and
     /// `quarter`.
@@ -220,13 +224,17 @@ impl Unit for I2c {
                     let we = regs_we(wgo, wsel);
                     let clearing = we.bit(3);
                     let done = self.done.get();
+                    // The count stands at nought until the engine has set
+                    // the lines for the first quarter.
+                    let hold = starting | self.fresh.get();
                     with!(self <= {
+                        fresh: starting,
                         we.bit(0) ? {
                             div: regs_ctrl_div(written),
                             ie: regs_ctrl_ie(written),
                         },
-                        starting ? tick: U::<16>::from(0u8),
-                        !starting & running ? tick: mux(
+                        hold ? tick: U::<16>::from(0u8),
+                        !hold & running ? tick: mux(
                             q_last,
                             U::<16>::from(0u8),
                             tick + 1
@@ -290,10 +298,15 @@ impl Unit for I2c {
                         lost_hit: Bit::Zero,
                         regs_cmd_start(written) ? held: Bit::One,
                     });
+                    // What the command asks for is in its registers from
+                    // the next edge on. A command with no start goes right
+                    // on to its byte or its stop, and in this turn would
+                    // go by what the command before asked for (issue 2203).
+                    DefaultClock::rising().await;
                     // The start, or a repeated start: the data line
                     // falls while the clock is high, then the clock
                     // falls.
-                    if written.bit(0).to_bool() {
+                    if self.req_start.get().to_bool() {
                         with!(self <= {
                             scl_pull: Bit::Zero,
                             sda_pull: Bit::Zero,
@@ -797,7 +810,7 @@ mod tests {
     use super::I2cLines;
     use super::{cmd, reg, I2c};
     use crate::bus::axi_lite::{axi_lite, LiteAw, LiteHost, LitePort, LiteW};
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use txhdl::comp::{join2, signal, Clock, DefaultClock, Running, Unit};
     use txhdl::types::{Bit, U};
@@ -974,6 +987,166 @@ mod tests {
             assert_eq!(peek(&h, reg::DATA).await, 0x33, "the third register");
         });
         assert!(ended, "the client finished");
+    }
+
+    /// Bytes with their top bit set, sent without a start, as every byte
+    /// after the address is: each reaches the device, and no other master
+    /// is seen (issue 2203).
+    #[test]
+    fn a_byte_with_its_top_bit_set_reaches_the_device() {
+        for value in [0x80u8, 0x9c, 0xff] {
+            let dev = I2cDev::new(0x50, &[0; 8]);
+            let (dev, ended) = on_the_bus(dev, |h| async move {
+                poke(&h, reg::CTRL, DIV).await;
+                command(&h, cmd::START | cmd::WRITE | cmd::byte(0x50 << 1))
+                    .await;
+                command(&h, cmd::WRITE | cmd::byte(5)).await;
+                let state =
+                    command(&h, cmd::WRITE | cmd::STOP | cmd::byte(value))
+                        .await;
+                assert_eq!(state & 12, 0, "{value:#x}: taken, and not lost");
+            });
+            assert!(ended, "the client finished");
+            assert_eq!(dev.written, vec![5, value], "{value:#x}");
+            assert_eq!(dev.regs[5], value, "the register");
+        }
+    }
+
+    /// A read after the address, which is a write: it does not take its
+    /// first bit from that command, and a stop alone after it reads no
+    /// byte more (issue 2203).
+    #[test]
+    fn a_read_keeps_its_top_bit_and_a_stop_after_it_reads_none() {
+        // The model goes on to the next register after the last byte, and
+        // would hide the stop if that one pulled the line.
+        let dev = I2cDev::new(0x50, &[0x11, 0x22, 0xa2, 0xff]);
+        let (dev, ended) = on_the_bus(dev, |h| async move {
+            poke(&h, reg::CTRL, DIV).await;
+            command(&h, cmd::START | cmd::WRITE | cmd::byte(0x50 << 1)).await;
+            command(&h, cmd::WRITE | cmd::byte(2)).await;
+            command(&h, cmd::START | cmd::WRITE | cmd::byte((0x50 << 1) | 1))
+                .await;
+            let state = command(&h, cmd::READ | cmd::NACK).await;
+            assert_eq!(state & 12, 0, "the read: neither nack nor lost");
+            assert_eq!(peek(&h, reg::DATA).await, 0xa2, "the byte");
+            let state = command(&h, cmd::STOP).await;
+            assert_eq!(state & 12, 0, "the stop");
+            assert_eq!(peek(&h, reg::DATA).await, 0xa2, "and no other byte");
+        });
+        assert!(ended, "the client finished");
+        let (bits, _, open, ..) = dev.probe();
+        assert!(!open, "the transaction is over");
+        assert_eq!(bits, 2, "the acknowledge's clock and the stop's");
+    }
+
+    /// A quarter is `div + 1` cycles, the first one of a command with no
+    /// start as well, down to a `div` of nought: from the data line set to
+    /// the clock released, and twice that for the clock low between bits.
+    /// A byte goes each way at each of them (issue 2203).
+    #[test]
+    fn each_quarter_is_as_long_as_the_divider_says() {
+        for div in [0u32, 1, 3] {
+            let (cycle, from) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+            let (c, f) = (cycle.clone(), from.clone());
+            // One register, which the pointer cannot leave.
+            let dev = I2cDev::new(0x50, &[0]);
+            let (dev, ended, lines) = on_the_bus_with(
+                dev,
+                |k| {
+                    cycle.set(k as usize);
+                    false
+                },
+                |h| async move {
+                    let (to, back) = (0x50 << 1, (0x50 << 1) | 1);
+                    poke(&h, reg::CTRL, div).await;
+                    command(&h, cmd::START | cmd::WRITE | cmd::byte(to)).await;
+                    // Its top bit is nought, so the data line says when the
+                    // first quarter begins.
+                    f.set(c.get());
+                    command(&h, cmd::WRITE | cmd::byte(0)).await;
+                    let last = cmd::WRITE | cmd::STOP | cmd::byte(0x9c);
+                    let state = command(&h, last).await;
+                    assert_eq!(state & 12, 0, "div {div}: written");
+                    let again = cmd::START | cmd::WRITE | cmd::byte(back);
+                    command(&h, again).await;
+                    command(&h, cmd::READ | cmd::NACK | cmd::STOP).await;
+                    assert_eq!(peek(&h, reg::DATA).await, 0x9c, "div {div}");
+                },
+            );
+            assert!(ended, "div {div}: the client finished");
+            assert_eq!(dev.written, vec![0, 0x9c], "div {div}");
+            let quarter = div as usize + 1;
+            let next = |at: usize, what: &dyn Fn(&Cycle) -> bool| {
+                at + lines[at..].iter().position(what).expect("a change")
+            };
+            let set = next(from.get(), &|l| l.1);
+            let mut up = next(set, &|l| !l.0);
+            assert_eq!(up - set, quarter, "div {div}: the first quarter");
+            for bit in 1..8 {
+                let down = next(up, &|l| l.0);
+                up = next(down, &|l| !l.0);
+                assert_eq!(up - down, 2 * quarter, "div {div}, bit {bit}");
+            }
+        }
+    }
+
+    /// A command that is written the cycle after another is not taken, as
+    /// at any time while one runs, and a command that asks for nothing ends
+    /// and leaves the transaction open (issue 2203).
+    #[test]
+    fn a_command_right_after_another_and_an_empty_one() {
+        let dev = I2cDev::new(0x50, &[0; 8]);
+        let (dev, ended) = on_the_bus(dev, |h| async move {
+            poke(&h, reg::CTRL, DIV).await;
+            let (aw, _, w, b, _) = &h;
+            let first = cmd::START | cmd::WRITE | cmd::byte(0x50 << 1);
+            for word in [first, cmd::WRITE | cmd::byte(7)] {
+                aw.send(LiteAw {
+                    addr: U::from(reg::CMD),
+                    prot: U::from(0u8),
+                });
+                w.send(LiteW {
+                    data: U::from(word),
+                    strb: U::from(0xfu8),
+                });
+                DefaultClock::rising().await;
+            }
+            let mut answers = 0;
+            while answers < 2 {
+                answers += u32::from(b.recv().is_some());
+                DefaultClock::rising().await;
+            }
+            while peek(&h, reg::STATE).await & 1 == 1 {}
+            let state = command(&h, 0).await;
+            assert_eq!(state & 14, 2, "done, and nothing else");
+            command(&h, cmd::WRITE | cmd::byte(5)).await;
+            command(&h, cmd::WRITE | cmd::STOP | cmd::byte(0x9c)).await;
+        });
+        assert!(ended, "the client finished");
+        assert_eq!(dev.written, vec![5, 0x9c], "the bytes, and no 7");
+    }
+
+    /// A stop alone after a write ends the transaction and sends no byte,
+    /// and a write alone after such a stop sends one, which nobody answers
+    /// on a bus with no transaction (issue 2203).
+    #[test]
+    fn a_stop_alone_sends_no_byte_and_a_write_after_it_sends_one() {
+        let dev = I2cDev::new(0x50, &[0; 8]);
+        let (dev, ended) = on_the_bus(dev, |h| async move {
+            poke(&h, reg::CTRL, DIV).await;
+            command(&h, cmd::START | cmd::WRITE | cmd::byte(0x50 << 1)).await;
+            command(&h, cmd::WRITE | cmd::byte(5)).await;
+            command(&h, cmd::WRITE | cmd::byte(0x42)).await;
+            let state = command(&h, cmd::STOP).await;
+            assert_eq!(state & 12, 0, "the stop");
+            let state = command(&h, cmd::WRITE | cmd::byte(0x99)).await;
+            assert_eq!(state & 12, 4, "a byte that nobody acknowledged");
+        });
+        assert!(ended, "the client finished");
+        let (_, _, open, ..) = dev.probe();
+        assert!(!open, "the transaction is over");
+        assert_eq!(dev.written, vec![5, 0x42], "and no byte more");
+        assert_eq!(dev.regs, [0, 0, 0, 0, 0, 0x42, 0, 0], "the registers");
     }
 
     /// A device that is not there acknowledges nothing, and the master
