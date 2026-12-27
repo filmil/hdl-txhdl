@@ -376,6 +376,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# The type of a function in a field or a bound: its arrow closes no angle
+# (issue 2178).
+rust_test(
+    name = "arrow_types_test",
+    srcs = ["tests/arrow_types.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # A `PhantomData` field is no part of the netlist, and the Lean gate
 # still refuses a wire or a constant field (issue 2112).
 rust_test(
