@@ -304,3 +304,50 @@ fn a_clocks_name_in_capitals_is_refused() {
 fn two_names_that_vhdl_reads_as_one_are_refused() {
     let _ = Capital::lowered("capital");
 }
+
+/// A port that is written `bit_rw`, beside a register that VHDL reads as
+/// the same name (issue 2235).
+#[allow(non_snake_case)]
+#[derive(Trace, Default)]
+pub struct Escaped {
+    pub BIT_RW: Reg<U<8>>,
+}
+
+#[lower]
+impl Unit for Escaped {
+    async fn run(&mut self, bit: In<U<8>>, q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            self.BIT_RW.set(bit.get());
+            q.set(self.BIT_RW);
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "`bit_rw`, is already taken in `escaped`, by \
+                           `BIT_RW`")]
+fn an_escaped_port_and_a_register_in_capitals_are_refused() {
+    let _ = Escaped::lowered("escaped").vhdl();
+}
+
+/// The same beside a child, which is an instance of that name.
+#[allow(non_snake_case)]
+#[derive(Trace, Default)]
+pub struct Parent {
+    pub BIT_RW: Functions,
+}
+
+#[lower]
+impl Unit for Parent {
+    async fn run(&mut self, bit: In<U<8>>, q: Out<U<8>>) {
+        self.BIT_RW.run(bit, q).await;
+    }
+}
+
+#[test]
+#[should_panic(expected = "`bit_rw`, is already taken in `parent`, by \
+                           `BIT_RW`")]
+fn an_escaped_port_and_a_child_in_capitals_are_refused() {
+    let _ = Parent::lowered("parent").vhdl();
+}
