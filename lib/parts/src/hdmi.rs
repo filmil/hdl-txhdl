@@ -369,10 +369,10 @@ impl<
             let v_last = axis_end::<VV, VFP, VSW, VBP>(vc);
             let first = hc == U::<12>::from(0u8);
             col.set(hc.resize::<AW>());
-            vis.set(Bit::from(visible::<HV>(hc) & visible::<VV>(vc)));
-            line.set(Bit::from(first));
+            vis.set(visible::<HV>(hc) & visible::<VV>(vc));
+            line.set(first);
             row.set(vc);
-            frame.set(Bit::from(first & (vc == U::<12>::from(VV as u32))));
+            frame.set(first & (vc == U::<12>::from(VV as u32)));
             with!(self <= {
                 hc: mux(h_last, U::<12>::from(0u8), hc + 1),
                 h_last ? vc: mux(v_last, U::<12>::from(0u8), vc + 1),

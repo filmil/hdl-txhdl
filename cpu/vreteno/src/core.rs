@@ -2425,7 +2425,7 @@ impl<
             let want_vpn = want.slice::<12, 20>();
             let ft_vpn = self.ft_vpn.get();
             let same0 = Bit::from(ft_vpn == want_vpn);
-            let last_word = Bit::from(want.slice::<2, 10>() == 0x3ff);
+            let last_word = want.slice::<2, 10>() == 0x3ff;
             let same1 =
                 mux(last_word, Bit::from(ft_vpn == want_vpn + 1), same0);
             let f_th = self.ft_valid & mux(hit0, same1, same0);
@@ -2492,7 +2492,7 @@ impl<
             // when it is odd. At the fetch's address while the cache is
             // idle, so that the read is there when the fetch goes to it,
             // and at the registered one after a fill.
-            let rd_pa = mux(Bit::from(ic_st == 0), f_pa, ic_pa);
+            let rd_pa = mux(ic_st == 0, f_pa, ic_pa);
             let rd_line = rd_pa.slice::<4, 10>();
             let rd_ea = rd_line
                 .concat::<_, 11>(rd_pa.slice::<3, 1>() | rd_pa.slice::<2, 1>());

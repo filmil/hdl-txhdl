@@ -63,7 +63,7 @@ impl Unit for Queue {
                 buffer: word.get()
             });
             head.set(self.next.get());
-            full.set(Bit::from(self.count.get() == 2));
+            full.set(self.count.get() == 2);
         }
     }
 }

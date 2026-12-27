@@ -104,7 +104,7 @@ impl Unit<(), (Out<Bit>, Out<Bit>, Out<U<16>>, Out<U<1>>, Out<U<32>>)>
             let at = self.at.get().raw() as u32;
             // Transmit is busy for a stretch after the start would
             // have been written, and receive stores a frame later.
-            tx_busy.set(Bit::from((40..70).contains(&at)));
+            tx_busy.set((40..70).contains(&at));
             // Two frames. The second one's store finishes at cycle
             // 208, which is where the client aims an acknowledgement,
             // so that the two land in the same cycle.
@@ -112,7 +112,7 @@ impl Unit<(), (Out<Bit>, Out<Bit>, Out<U<16>>, Out<U<1>>, Out<U<32>>)>
             // A third, landing while the second is still unacknowledged,
             // so the two wait in order (issue 1313).
             let third = (250..270).contains(&at);
-            rx_busy.set(Bit::from((100..130).contains(&at) || second || third));
+            rx_busy.set((100..130).contains(&at) || second || third);
             // A different length and a different slot, so that the
             // second frame is distinguishable from the first rather
             // than being a repeat that any stale register satisfies.

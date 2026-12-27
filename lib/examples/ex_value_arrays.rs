@@ -39,7 +39,7 @@ impl Unit for Bright {
             let mut b = p.lanes[0];
             let mut w = U::<2>::from(0u8);
             for k in 1..4 {
-                let more = Bit::from(p.lanes[k] > b);
+                let more = p.lanes[k] > b;
                 b = mux(more, p.lanes[k], b);
                 w = mux(more, U::<2>::from(k as u8), w);
             }

@@ -67,8 +67,8 @@ impl Unit for Taker {
         loop {
             DefaultClock::rising().await;
             let got = inp.recv_if(go.get());
-            let take = Bit::from(got.is_some());
-            if take.to_bool() {
+            let take = got.is_some();
+            if take {
                 self.taken.set(self.taken.get() + 1);
             }
             took.set(take);
@@ -118,7 +118,7 @@ fn main() {
     sim.cycle();
     sim.cycle();
     for k in 0..16 {
-        go_out.set(Bit::from(k % 2 == 0));
+        go_out.set(k % 2 == 0);
         sim.cycle();
     }
     sim.cycle();

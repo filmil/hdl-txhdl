@@ -238,12 +238,12 @@ impl
                 (self.word.get() >> 8u32) | b.data.resize::<32>() << 24u32;
             let held = self.word.get();
             let aligned = mux(
-                Bit::from(have == 4),
+                have == 4,
                 held,
                 mux(
-                    Bit::from(have == 3),
+                    have == 3,
                     held >> 8u32,
-                    mux(Bit::from(have == 2), held >> 16u32, held >> 24u32),
+                    mux(have == 2, held >> 16u32, held >> 24u32),
                 ),
             );
 

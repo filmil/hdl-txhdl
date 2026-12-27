@@ -426,13 +426,9 @@ impl<const DM: usize, const I: usize> Unit for DtmBridge<DM, I> {
                 _ => word >> 24u32,
             });
             let narrow = mux(
-                Bit::from(width == 0),
+                width == 0,
                 shifted & U::<32>::from(0xffu32),
-                mux(
-                    Bit::from(width == 1),
-                    shifted & U::<32>::from(0xffffu32),
-                    shifted,
-                ),
+                mux(width == 1, shifted & U::<32>::from(0xffffu32), shifted),
             );
             let wd = self.wdata.get();
             let placed = select!(lane.raw() => {
@@ -450,9 +446,9 @@ impl<const DM: usize, const I: usize> Unit for DtmBridge<DM, I> {
             let strb16 =
                 mux(lane.bit(1), U::<4>::from(0xcu8), U::<4>::from(3u8));
             let strb = mux(
-                Bit::from(width == 0),
+                width == 0,
                 strb8,
-                mux(Bit::from(width == 1), strb16, U::<4>::from(0xfu8)),
+                mux(width == 1, strb16, U::<4>::from(0xfu8)),
             );
             let step = select!(width.raw() => {
                 0 => U::<32>::from(1u8),
@@ -583,11 +579,11 @@ mod tests {
     fn edge(sim: &mut dyn Sim, b: &Bscan, levels: [bool; 5]) {
         let [capture, shift, update, tdi, reset] = levels;
         b.sel.set(Bit::One);
-        b.capture.set(Bit::from(capture));
-        b.shift.set(Bit::from(shift));
-        b.update.set(Bit::from(update));
-        b.tdi.set(Bit::from(tdi));
-        b.reset.set(Bit::from(reset));
+        b.capture.set(capture);
+        b.shift.set(shift);
+        b.update.set(update);
+        b.tdi.set(tdi);
+        b.reset.set(reset);
         for _ in 0..Tck::PERIOD {
             sim.tick();
         }
