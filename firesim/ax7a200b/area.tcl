@@ -60,17 +60,31 @@ if {[catch {
 
     # The host's bytes cross between the simulator's clock and the PHY's. The
     # first report says whether the constraints set the two apart; the second
-    # looks at each path between clocks, and a critical entry is a crossing
-    # without a synchronizer that Vivado knows.
+    # looks at each path between clocks. To Vivado, each path out of the memory
+    # of chan_cdc is critical, as it does not see that the reader waits for the
+    # pointer, which crosses through two registers. Those are counted and let
+    # by; another critical entry is a crossing to look at.
     part "clocks against each other" {
       puts [report_clock_interaction -return_string]
     }
     part "clock crossings" {
       set crossings [report_cdc -details -return_string]
       puts $crossings
-      if {[regexp -line {^.*\mCritical\M.*$} $crossings line]} {
-        error "a critical crossing: [string trim $line]"
+      set known 0
+      set others {}
+      foreach line [split $crossings "\n"] {
+        # A row of the details: number, kind, severity, and at the end the
+        # source and the destination.
+        if {![regexp {^\s*\d+\s+CDC-\d+\s+Critical\s} $line]} continue
+        if {[string match "*_cross/mem_reg*" [lindex $line end-1]]} {
+          incr known
+        } else {
+          lappend others [string trim $line]
+        }
       }
+      puts "$known critical from the memory of a chan_cdc,\
+        [llength $others] others"
+      if {[llength $others] > 0} { error "critical: [lindex $others 0]" }
     }
 
     # FireSim's clock gate is a buffer, so the gated clock has the name of the
