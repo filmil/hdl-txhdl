@@ -82,7 +82,7 @@ pub(crate) fn check(ts: &[TokenTree]) -> Result<(), TokenStream> {
 }
 
 /// Whether an attribute that only tells a lint something is at `ts[k]`.
-fn is_lint(ts: &[TokenTree], k: usize) -> bool {
+pub(crate) fn is_lint(ts: &[TokenTree], k: usize) -> bool {
     let Some(TokenTree::Group(g)) = ts.get(k + 1) else {
         return false;
     };
@@ -109,7 +109,7 @@ fn starts_a_loop(ts: &[TokenTree], k: usize) -> bool {
 /// A join at `ts[k]`, by any path: `join2(..)`, or `join!(..)` with any of
 /// the three brackets that a macro takes (issue 2236). Its arguments, and
 /// the place behind it.
-fn join_at(ts: &[TokenTree], k: usize) -> Option<(&Group, usize)> {
+pub(crate) fn join_at(ts: &[TokenTree], k: usize) -> Option<(&Group, usize)> {
     let at = after_path(ts, k);
     let of_macro = word(ts, at, "join") && punct_at(ts, at + 1, '!');
     let args = if of_macro { at + 2 } else { at + 1 };
@@ -205,7 +205,7 @@ fn is_join_macro(ts: &[TokenTree], k: usize) -> bool {
 
 /// An argument without the parentheses around the whole of it, which a
 /// `macro_rules!` that passes it on gives it.
-fn bare(mut arg: Vec<TokenTree>) -> Vec<TokenTree> {
+pub(crate) fn bare(mut arg: Vec<TokenTree>) -> Vec<TokenTree> {
     while let [TokenTree::Group(g)] = arg.as_slice() {
         let round =
             matches!(g.delimiter(), Delimiter::Parenthesis | Delimiter::None);
@@ -344,7 +344,7 @@ fn block(arg: &[TokenTree]) -> Result<(), TokenStream> {
 }
 
 /// `let this = &*self;` or `let this = &self;`, which only names `self`.
-fn names_self(st: &[TokenTree]) -> bool {
+pub(crate) fn names_self(st: &[TokenTree]) -> bool {
     let (Some(TokenTree::Ident(_)), true, true, true) = (
         st.get(1),
         word(st, 0, "let"),
@@ -386,7 +386,7 @@ fn refused(st: &[TokenTree], why: &str) -> TokenStream {
 
 /// A statement as a message quotes it: a space only where two words meet,
 /// and cut if it is long.
-fn shown(st: &[TokenTree]) -> String {
+pub(crate) fn shown(st: &[TokenTree]) -> String {
     let words =
         |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric() || *c == '_');
     let text = text_of(st);
@@ -406,10 +406,10 @@ fn shown(st: &[TokenTree]) -> String {
     tight
 }
 
-fn word(ts: &[TokenTree], k: usize, w: &str) -> bool {
+pub(crate) fn word(ts: &[TokenTree], k: usize, w: &str) -> bool {
     ts.get(k).is_some_and(|t| is_ident(t, w))
 }
 
-fn is_group(ts: &[TokenTree], k: usize, d: Delimiter) -> bool {
+pub(crate) fn is_group(ts: &[TokenTree], k: usize, d: Delimiter) -> bool {
     matches!(ts.get(k), Some(TokenTree::Group(g)) if g.delimiter() == d)
 }

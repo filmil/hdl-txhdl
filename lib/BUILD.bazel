@@ -15,6 +15,7 @@ rust_proc_macro(
         "macros/lib.rs",
         "macros/groups.rs",
         "macros/outside.rs",
+        "macros/process.rs",
         "macros/regmap.rs",
         # A process of several waits, lowered to a state machine (issue 501).
         "macros/seq.rs",
@@ -198,6 +199,7 @@ filegroup(
         "macros/named.rs",
         "macros/groups.rs",
         "macros/outside.rs",
+        "macros/process.rs",
         "macros/regmap.rs",
         "macros/seq.rs",
         "src/comp.rs",
@@ -461,6 +463,16 @@ rust_test(
 rust_test(
     name = "join_macro_test",
     srcs = ["tests/join_macro.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
+# A process that is an `async fn` of its unit is the `async` block with its
+# body, in the run and in the netlist (issue 2237).
+rust_test(
+    name = "process_fn_test",
+    srcs = ["tests/process_fn.rs"],
     edition = "2021",
     proc_macro_deps = [":txhdl_macros"],
     deps = [":txhdl"],

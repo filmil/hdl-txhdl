@@ -1261,6 +1261,7 @@ mod seq;
 mod groups;
 
 mod outside;
+mod process;
 // `#[named_type_params]`: type parameters given by name (#1899).
 mod named;
 
@@ -8400,6 +8401,11 @@ fn find_runs(ts: &[TokenTree], out: &mut Vec<(String, Group, Span)>) {
 /// on and taken from, and macros such as `println!` are skipped;
 /// anything else is refused with a message that names it.
 ///
+/// A process may be an `async fn` of the unit too, `join!(self.a(d),
+/// self.b(q)).await`: it takes `&self` and ports of `run`, and stands in the
+/// same file in an `impl` of the unit's own under `#[lower]`, which makes
+/// its loops restart on a reset as those in `run` do (issue 2237).
+///
 /// On a function, `#[lower]` makes it one the lowering inlines at every
 /// call. Constants of the configuration are evaluated when `lowered`
 /// runs, so a generic unit lowers once per build.
@@ -8490,7 +8496,8 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
         depth == 0 && is_ident(&toks[k], "for")
     }) else {
-        return err(Span::call_site(), "expected `impl Unit<..> for Unit`");
+        // The unit's own `impl`, whose `async fn`s are processes.
+        return process::lower_impl(&toks);
     };
     let TokenTree::Group(body) = toks.last().unwrap() else {
         return err(Span::call_site(), "expected an impl body");
@@ -8827,8 +8834,16 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
     else {
         return err(body.span(), "expected run's body");
     };
+    // A process that is an `async fn` of the unit is read where `run` calls
+    // it (issue 2237).
+    let unit_ts = &toks[f + 1..toks.len() - 1];
+    let (read, same_processes) = match process::inlined(fbody.stream(), unit_ts)
+    {
+        Ok(x) => x,
+        Err(e) => return e,
+    };
     let mut fbody_ports =
-        Group::new(fbody.delimiter(), port_fields(fbody.stream(), &bound));
+        Group::new(fbody.delimiter(), port_fields(read, &bound));
     fbody_ports.set_span(fbody.span());
     let fbody = &fbody_ports;
     // The ports read through a `Ports` side are names of the unit's
@@ -9196,6 +9211,7 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
          {prelude}\
          // A field named like an element of an array field (#1858).\n\
          ::txhdl::netlist::refuse_named_like_elements::<Self>(name);\n\
+         {same_processes}\
          // The wires the helpers of other files ask for (issue 504).\n\
          ::txhdl::netlist::inlined_begin();\n\
          #[allow(unused_mut)] let mut __dynw: Vec<(String, NlE)> = Vec::new();\n\
@@ -9349,7 +9365,12 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
     // Any other unit's loops restart on a reset, as the netlist's
     // machine goes back to its first wait (issue 1883).
     let item: TokenStream = if own_rst {
-        answering_reset(&toks).into_iter().collect()
+        // Its processes that are functions are told where `run` calls them
+        // (issue 2237).
+        match process::owning_reset(&toks, unit_ts) {
+            Ok(ts) => answering_reset(&ts).into_iter().collect(),
+            Err(e) => return e,
+        }
     } else {
         restarting_on_reset(&toks).into_iter().collect()
     };
@@ -9576,63 +9597,6 @@ fn answering_reset(toks: &[TokenTree]) -> Vec<TokenTree> {
 /// in `run` under a join or not, and of those the ones the lowering
 /// makes a state machine.
 fn restarting_on_reset(toks: &[TokenTree]) -> Vec<TokenTree> {
-    fn wrap(ts: Vec<TokenTree>) -> Vec<TokenTree> {
-        let mut out = Vec::with_capacity(ts.len());
-        let mut i = 0;
-        while i < ts.len() {
-            match (&ts[i], ts.get(i + 1)) {
-                // Only a loop of several waits: it alone is a machine
-                // with `at_wait`. A loop of one wait is one clocked
-                // block, whose run already agrees with its netlist
-                // under the reset, outputs and all.
-                (TokenTree::Ident(id), Some(TokenTree::Group(g)))
-                    if id.to_string() == "loop"
-                        && g.delimiter() == Delimiter::Brace
-                        && seq::waits_in(&stmts_of(
-                            &g.stream().into_iter().collect::<Vec<_>>(),
-                        )) > 1 =>
-                {
-                    // `restart_on_reset(async { .. }).await;`
-                    let mut arg: TokenStream = "async".parse().unwrap();
-                    arg.extend([TokenTree::Group(g.clone())]);
-                    let mut turn: TokenStream =
-                        "::txhdl::comp::restart_on_reset".parse().unwrap();
-                    turn.extend([TokenTree::Group(Group::new(
-                        Delimiter::Parenthesis,
-                        arg,
-                    ))]);
-                    turn.extend(".await;".parse::<TokenStream>().unwrap());
-                    let mut ng = Group::new(Delimiter::Brace, turn);
-                    ng.set_span(g.span());
-                    out.push(ts[i].clone());
-                    out.push(TokenTree::Group(ng));
-                    i += 2;
-                    continue;
-                }
-                // Any other loop is a process of its own; it is not
-                // searched for loops inside it, as `find_loops` does not.
-                (TokenTree::Ident(id), Some(TokenTree::Group(g)))
-                    if id.to_string() == "loop"
-                        && g.delimiter() == Delimiter::Brace =>
-                {
-                    out.push(ts[i].clone());
-                    out.push(TokenTree::Group(g.clone()));
-                    i += 2;
-                    continue;
-                }
-                (TokenTree::Group(g), _) => {
-                    let inner = wrap(g.stream().into_iter().collect());
-                    let mut ng =
-                        Group::new(g.delimiter(), inner.into_iter().collect());
-                    ng.set_span(g.span());
-                    out.push(TokenTree::Group(ng));
-                }
-                (t, _) => out.push(t.clone()),
-            }
-            i += 1;
-        }
-        out
-    }
     let mut out = toks.to_vec();
     let Some(TokenTree::Group(body)) = out.last().cloned() else {
         return out;
@@ -9653,7 +9617,9 @@ fn restarting_on_reset(toks: &[TokenTree]) -> Vec<TokenTree> {
     };
     let mut g = Group::new(
         Delimiter::Brace,
-        wrap(f.stream().into_iter().collect()).into_iter().collect(),
+        restarting(f.stream().into_iter().collect())
+            .into_iter()
+            .collect(),
     );
     g.set_span(f.span());
     bt[b] = TokenTree::Group(g);
@@ -9661,6 +9627,67 @@ fn restarting_on_reset(toks: &[TokenTree]) -> Vec<TokenTree> {
     ng.set_span(body.span());
     let n = out.len() - 1;
     out[n] = TokenTree::Group(ng);
+    out
+}
+
+/// Tokens with each outermost `loop` of several waits made to run its turns
+/// through `restart_on_reset`: a body of `run`, or of a process that is a
+/// function.
+fn restarting(ts: Vec<TokenTree>) -> Vec<TokenTree> {
+    let mut out = Vec::with_capacity(ts.len());
+    let mut i = 0;
+    while i < ts.len() {
+        match (&ts[i], ts.get(i + 1)) {
+            // Only a loop of several waits: it alone is a machine
+            // with `at_wait`. A loop of one wait is one clocked
+            // block, whose run already agrees with its netlist
+            // under the reset, outputs and all.
+            (TokenTree::Ident(id), Some(TokenTree::Group(g)))
+                if id.to_string() == "loop"
+                    && g.delimiter() == Delimiter::Brace
+                    && seq::waits_in(&stmts_of(
+                        &g.stream().into_iter().collect::<Vec<_>>(),
+                    )) > 1 =>
+            {
+                // `restart_on_reset(async { .. }).await;`
+                let mut arg: TokenStream = "async".parse().unwrap();
+                arg.extend([TokenTree::Group(g.clone())]);
+                let mut turn: TokenStream =
+                    "::txhdl::comp::restart_on_reset".parse().unwrap();
+                turn.extend([TokenTree::Group(Group::new(
+                    Delimiter::Parenthesis,
+                    arg,
+                ))]);
+                turn.extend(".await;".parse::<TokenStream>().unwrap());
+                let mut ng = Group::new(Delimiter::Brace, turn);
+                ng.set_span(g.span());
+                out.push(ts[i].clone());
+                out.push(TokenTree::Group(ng));
+                i += 2;
+                continue;
+            }
+            // Any other loop is a process of its own; it is not
+            // searched for loops inside it, as `find_loops` does not.
+            (TokenTree::Ident(id), Some(TokenTree::Group(g)))
+                if id.to_string() == "loop"
+                    && g.delimiter() == Delimiter::Brace =>
+            {
+                out.push(ts[i].clone());
+                out.push(TokenTree::Group(g.clone()));
+                i += 2;
+                continue;
+            }
+            (TokenTree::Group(g), _) => {
+                let inner = restarting(g.stream().into_iter().collect());
+                let mut ng =
+                    Group::new(g.delimiter(), inner.into_iter().collect());
+                ng.set_span(g.span());
+                out.push(TokenTree::Group(ng));
+            }
+            (t, _) => out.push(t.clone()),
+        }
+        i += 1;
+    }
     out
 }
 

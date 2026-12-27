@@ -774,6 +774,38 @@ pub fn refuse_named_like_elements<F: Fields>(unit: &str) {
     }
 }
 
+/// Refuse a unit whose process, a function of it, is not what the attribute
+/// read: each is a module and a text. The attribute finds the function by
+/// name in the unit's file, where one of another type of that name may
+/// stand, or one that a `cfg` leaves out. And it places the body in `run`,
+/// so a constant or a function that the body names is the one of the unit's
+/// module, where Rust takes that of the function's. In either case the
+/// netlist would not be what the run is (issue 2237).
+#[doc(hidden)]
+pub fn same_process(
+    unit: &str,
+    name: &str,
+    compiled: (&str, &str),
+    read: (&str, &str),
+) {
+    assert!(
+        compiled.1 == read.1,
+        "`{unit}`: the process `{name}` that `#[lower]` read in this file is \
+         not the one that Rust compiled, so the netlist would not be what \
+         runs: is there another type of the unit's name in the file, or is \
+         the unit's own `impl` written by a macro? Give one of the two types \
+         another name (issue 2237)"
+    );
+    assert!(
+        compiled.0 == read.0,
+        "`{unit}`: the process `{name}` stands in the module `{}` and the \
+         unit's `run` in `{}`, where a name in its body may mean something \
+         else: write them in one module (issue 2237)",
+        compiled.0,
+        read.0
+    );
+}
+
 /// Close the frame [`inlined_begin`] opened and give its wires.
 #[doc(hidden)]
 pub fn inlined_end() -> Vec<(String, Expr)> {
