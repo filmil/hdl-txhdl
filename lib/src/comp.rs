@@ -709,6 +709,12 @@ impl<T: Transaction, C: Clock> Rx<T, C> {
     pub fn peek(&self) -> Option<T> {
         self.0.front()
     }
+    /// Whether a transaction is offered at this step, taking nothing:
+    /// `peek().is_some()` as a `Bit`, and the counterpart of the
+    /// sender's [`Tx::ready`] (issue 2211).
+    pub fn valid(&self) -> Bit {
+        Bit::from_bool(self.0.front().is_some())
+    }
     /// Wait for a transaction: the next edge of the channel's clock at
     /// which the channel holds one, and take it. An event, like
     /// `C::rising()` and `until`; state is read after it.
