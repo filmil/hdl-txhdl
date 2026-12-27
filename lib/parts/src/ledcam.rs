@@ -1,0 +1,1153 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Four LEDs as four serial lines that a camera can read (issue 2247).
+//!
+//! A board with no working cable still has its LEDs, and a phone films
+//! them. Each LED here is a line of its own: bytes go in on a channel,
+//! and the LED sends them in frames slow enough for a video, two
+//! pictures a symbol at 30 pictures a second when `SYM` is a fifteenth
+//! of a second in cycles.
+//!
+//! The line code is NRZ with stuffing. After five equal bits the sender
+//! puts in one opposite bit, which the reader takes out, so the LED
+//! changes at least every six symbols and a reader with no clock of its
+//! own keeps the phase. A frame is the flag `01111110`, which stuffed
+//! data never holds, then a header byte with the sequence number in its
+//! low four bits and the length in its high four, then the payload,
+//! then a CRC-8 of polynomial 0x07 over the header and the payload.
+//! Every byte goes low bit first. A closing flag is the next frame's
+//! opening flag, and a line with nothing to send sends flags.
+//!
+//! A frame holds at most `MAX` bytes, 13 at the highest, since the CRC
+//! finds every error of up to three bits only in up to 119 bits of
+//! checked data. A frame shorter than that leaves when its first byte
+//! has waited `WAIT` symbols. The bytes of the next frame wait in the
+//! channel while one is sent.
+//!
+//! `LedCam` holds the four lines and the calibration. Once after reset,
+//! and then every `EVERY` symbols, it asks every line to stop at the end
+//! of its flag, waits for the last of them, and shows a pattern: all
+//! four LEDs on for ten symbols, all off for ten, then each alone for
+//! two, in order. A run of ten is longer than anything a line sends, so
+//! a reader finds the pattern without a flag, and learns from it where
+//! each LED is and how bright it is when on and when off.
+//!
+//! `POL` is a bit per LED that inverts it at the pin, for a board that
+//! lights an LED on a low output. `take` is a bit per LED that gives it
+//! to this part; an LED not taken shows the design's own value, `own`,
+//! where a one is lit, before `POL` inverts it. A line whose LED is not
+//! taken still takes its bytes and sends them, to nobody: they are
+//! gone, so a design that gives an LED back stops sending on its line.
+//!
+//! The reader is `//tools/ledcam`, and `read` below is the half of it
+//! that turns symbols back into frames, so that the tests here and the
+//! tool decode alike.
+use txhdl::comp::{
+    mux, signal, Clock, DefaultClock, In, Mem, Out, Reg, Rx, Unit,
+};
+use txhdl::types::{Bit, U};
+use txhdl::{join, lower, with, Trace};
+
+/// The flag, in the order it is sent.
+pub const FLAG: [bool; 8] = [false, true, true, true, true, true, true, false];
+
+/// The most bytes a frame can hold with every three-bit error found.
+pub const MAX_PAYLOAD: usize = 13;
+
+/// How many symbols each part of the calibration lasts: all on, all
+/// off, then each LED alone.
+pub const CAL_ON: usize = 10;
+/// All off, after all on.
+pub const CAL_OFF: usize = 10;
+/// Each LED alone, in order, after all off.
+pub const CAL_EACH: usize = 2;
+/// The whole pattern, in symbols.
+pub const CAL_LEN: usize = CAL_ON + CAL_OFF + 4 * CAL_EACH;
+/// The fewest symbols from one calibration asked for to the next. The
+/// count runs while the lines finish their frames, up to 166 symbols,
+/// and while the pattern shows; a period shorter than both would ask
+/// again as soon as it ends, and no line would ever send.
+pub const MIN_EVERY: usize = 256;
+
+/// One step of the CRC-8, x^8 + x^2 + x + 1, on one bit.
+#[lower]
+pub fn crc8_step(crc: U<8>, bit: Bit) -> U<8> {
+    let inv = bit ^ crc.bit(7);
+    (crc << 1u32) ^ mux(inv, U::<8>::from(0x07u8), U::<8>::from(0u8))
+}
+
+// begin{line}
+/// One LED as a serial line.
+///
+/// `SYM` is the symbol time in cycles, `MAX` the most bytes a frame
+/// holds (1 to 13), and `WAIT` how many symbols the first byte of a
+/// short frame waits before the frame leaves. A `SYM` of zero, or a
+/// `MAX` outside 1 to 13, is refused when the line is built.
+#[derive(Trace)]
+pub struct CamLine<const SYM: usize, const MAX: usize, const WAIT: usize> {
+    /// Cycles into the symbol.
+    pub tick: Reg<U<32>>,
+    /// 0 sends a flag, 1 sends a frame, 3 shows the last bit of the
+    /// flag before stopping for calibration, 2 is stopped.
+    pub phase: Reg<U<2>>,
+    /// The bit within the flag or the byte.
+    pub bitn: Reg<U<3>>,
+    /// The byte within the frame: 0 the header, then the payload, then
+    /// the CRC.
+    pub idx: Reg<U<4>>,
+    /// The bytes held for the next frame, which is its length.
+    pub cnt: Reg<U<4>>,
+    /// Symbols the first held byte has waited, up to `WAIT`.
+    pub waited: Reg<U<32>>,
+    /// The sequence number of the next frame.
+    pub seq: Reg<U<4>>,
+    /// The CRC so far.
+    pub crc: Reg<U<8>>,
+    /// The byte being sent, shifted right a bit a symbol.
+    pub sh: Reg<U<8>>,
+    /// The last bit sent.
+    pub last: Reg<Bit>,
+    /// How many equal bits in a row have been sent, where they count;
+    /// zero inside a flag.
+    pub run: Reg<U<3>>,
+    /// The LED, as the line drives it. The port is `led`.
+    pub lit: Reg<Bit>,
+    /// The payload of the next frame.
+    pub mem: Mem<U<8>, 16>,
+}
+
+impl<const SYM: usize, const MAX: usize, const WAIT: usize>
+    CamLine<SYM, MAX, WAIT>
+{
+    /// The parameters the documents allow, checked where a line is
+    /// built, so that a wrong one is an error of the compiler.
+    const CHECKED: () = {
+        assert!(SYM >= 1, "a symbol is at least one cycle");
+        assert!(SYM <= u32::MAX as usize, "a symbol fits 32 bits of cycles");
+        assert!(WAIT <= u32::MAX as usize, "a wait fits 32 bits");
+        assert!(
+            MAX >= 1 && MAX <= MAX_PAYLOAD,
+            "a frame holds 1 to 13 bytes"
+        );
+    };
+}
+
+impl<const SYM: usize, const MAX: usize, const WAIT: usize> Default
+    for CamLine<SYM, MAX, WAIT>
+{
+    fn default() -> Self {
+        let () = Self::CHECKED;
+        CamLine {
+            tick: Reg::default(),
+            phase: Reg::default(),
+            bitn: Reg::default(),
+            idx: Reg::default(),
+            cnt: Reg::default(),
+            waited: Reg::default(),
+            seq: Reg::default(),
+            crc: Reg::default(),
+            sh: Reg::default(),
+            last: Reg::default(),
+            run: Reg::default(),
+            lit: Reg::default(),
+            mem: Mem::default(),
+        }
+    }
+}
+
+#[lower]
+impl<const SYM: usize, const MAX: usize, const WAIT: usize> Unit
+    for CamLine<SYM, MAX, WAIT>
+{
+    async fn run(
+        &mut self,
+        (bytes, hold): (Rx<U<8>>, In<Bit>),
+        (led, held): (Out<Bit>, Out<Bit>),
+    ) {
+        loop {
+            DefaultClock::rising().await;
+            let tick = self.tick.get();
+            let phase = self.phase.get();
+            let bitn = self.bitn.get();
+            let idx = self.idx.get();
+            let cnt = self.cnt.get();
+            let waited = self.waited.get();
+            let seq = self.seq.get();
+            let crc = self.crc.get();
+            let sh = self.sh.get();
+            let last = self.last.get();
+            let run = self.run.get();
+            let stop = hold.get();
+            let step = Bit::from(tick == U::<32>::from((SYM - 1) as u32));
+            let flag = Bit::from(phase == 0);
+            let frame = Bit::from(phase == 1);
+            let parked = Bit::from(phase == 2);
+            let parking = Bit::from(phase == 3);
+            let quiet = parked | parking;
+            let first = Bit::from(bitn == 0);
+            let bit_end = Bit::from(bitn == 7);
+            let flag_end = flag & bit_end;
+            let in_crc = Bit::from(idx == cnt + 1);
+            // Bytes are taken while no frame is under way, up to `MAX`,
+            // and not in the step that starts a frame, so that the
+            // header's length is the count the frame sends.
+            let full = Bit::from(cnt == U::<4>::from(MAX as u8));
+            let room = !frame & !full & !(step & flag_end);
+            let take = room & bytes.peek().is_some();
+            let byte = bytes.recv_if(room).unwrap_or_default();
+            let held_some = Bit::from(cnt != 0);
+            let patient = Bit::from(waited != U::<32>::from(WAIT as u32));
+            let due = full | (held_some & !patient);
+            let counting = held_some & !frame & patient;
+            // The bit this symbol: a stuffed bit after five equal ones
+            // in a frame or before a flag, else the frame's next bit or
+            // the flag's.
+            let stuff = Bit::from(run == 5) & (frame | (flag & first));
+            let fbit = !(first | bit_end);
+            let bit = mux(stuff, !last, mux(frame, sh.bit(0), fbit));
+            let same = !(bit ^ last);
+            let counted = mux(same, run + 1, U::<3>::from(1u8));
+            let run_n = mux(
+                stuff | frame | first,
+                counted,
+                mux(bit_end, U::<3>::from(1u8), U::<3>::from(0u8)),
+            );
+            let adv = step & !stuff & !quiet;
+            let byte_end = frame & bit_end;
+            let crc_n = crc8_step(crc, sh.bit(0));
+            let next = mux(Bit::from(idx == cnt), crc_n, self.mem.read(idx));
+            let header = cnt.concat::<4, 8>(seq);
+            with!(self <= {
+                tick: mux(step, U::<32>::from(0u32), tick + 1),
+                take ? mem.at(cnt): byte,
+                take ? cnt: cnt + 1,
+                step & counting ? waited: waited + 1,
+                step & !quiet ? { lit: bit, last: bit, run: run_n },
+                adv ? bitn: bitn + 1,
+                adv & frame ? sh: sh >> 1u32,
+                adv & frame & !in_crc ? crc: crc_n,
+                adv & byte_end & !in_crc ? { idx: idx + 1, sh: next },
+                adv & byte_end & in_crc ? {
+                    phase: 0,
+                    cnt: 0,
+                    idx: 0,
+                    seq: seq + 1,
+                },
+                // The flag's last zero is shown for a whole symbol
+                // before the line reports that it has stopped.
+                adv & flag_end & stop ? phase: 3,
+                step & parking ? phase: 2,
+                adv & flag_end & !stop & due ? {
+                    phase: 1,
+                    idx: 0,
+                    sh: header,
+                    crc: 0,
+                    waited: 0,
+                },
+                // Back from the calibration, a symbol starts afresh.
+                parked & !stop ? { phase: 0, bitn: 0, tick: 0 },
+            });
+            led.set(self.lit.get());
+            held.set(parked);
+        }
+    }
+}
+// end{line}
+
+// begin{cal}
+/// The calibration, and the pins: stops the four lines, shows the
+/// pattern, and passes each LED its line's value, or the design's own
+/// where it is not taken, inverted where `POL` says. A `SYM` of zero,
+/// an `EVERY` under `MIN_EVERY`, or a `POL` of more than four bits is
+/// refused when it is built.
+#[derive(Trace)]
+pub struct CamCal<const SYM: usize, const EVERY: usize, const POL: usize> {
+    /// Cycles into the symbol.
+    pub tick: Reg<U<32>>,
+    /// Symbols since the last calibration was asked for, up to `EVERY`;
+    /// it counts while the pattern waits and shows too, so that one
+    /// is asked for every `EVERY` symbols.
+    pub timer: Reg<U<32>>,
+    /// 0 lets the lines run, 1 waits for them to stop, 2 shows the
+    /// pattern.
+    pub state: Reg<U<2>>,
+    /// The symbol within the pattern.
+    pub pos: Reg<U<5>>,
+    /// The first calibration after reset has been asked for.
+    pub begun: Reg<Bit>,
+}
+
+impl<const SYM: usize, const EVERY: usize, const POL: usize>
+    CamCal<SYM, EVERY, POL>
+{
+    /// The parameters the documents allow, checked where the
+    /// calibration is built.
+    const CHECKED: () = {
+        assert!(SYM >= 1, "a symbol is at least one cycle");
+        assert!(SYM <= u32::MAX as usize, "a symbol fits 32 bits of cycles");
+        assert!(
+            EVERY >= MIN_EVERY && EVERY <= u32::MAX as usize,
+            "calibrations at least MIN_EVERY symbols apart"
+        );
+        assert!(POL < 16, "a bit per LED, four LEDs");
+    };
+}
+
+impl<const SYM: usize, const EVERY: usize, const POL: usize> Default
+    for CamCal<SYM, EVERY, POL>
+{
+    fn default() -> Self {
+        let () = Self::CHECKED;
+        CamCal {
+            tick: Reg::default(),
+            timer: Reg::default(),
+            state: Reg::default(),
+            pos: Reg::default(),
+            begun: Reg::default(),
+        }
+    }
+}
+
+#[lower]
+impl<const SYM: usize, const EVERY: usize, const POL: usize> Unit
+    for CamCal<SYM, EVERY, POL>
+{
+    async fn run(
+        &mut self,
+        (h0, h1, h2, h3, l0, l1, l2, l3, own, take): (
+            In<Bit>,
+            In<Bit>,
+            In<Bit>,
+            In<Bit>,
+            In<Bit>,
+            In<Bit>,
+            In<Bit>,
+            In<Bit>,
+            In<U<4>>,
+            In<U<4>>,
+        ),
+        (s0, s1, s2, s3, pins): (
+            Out<Bit>,
+            Out<Bit>,
+            Out<Bit>,
+            Out<Bit>,
+            Out<U<4>>,
+        ),
+    ) {
+        loop {
+            DefaultClock::rising().await;
+            let tick = self.tick.get();
+            let timer = self.timer.get();
+            let state = self.state.get();
+            let pos = self.pos.get();
+            let step = Bit::from(tick == U::<32>::from((SYM - 1) as u32));
+            let running = Bit::from(state == 0);
+            let waiting = Bit::from(state == 1);
+            let showing = Bit::from(state == 2);
+            let ripe = Bit::from(timer == U::<32>::from(EVERY as u32));
+            let ask = running & (!self.begun.get() | ripe);
+            let all = h0.get() & h1.get() & h2.get() & h3.get();
+            let done = Bit::from(pos == U::<5>::from((CAL_LEN - 1) as u8));
+            // The pattern at `pos`: all on, all off, then each alone.
+            let on = Bit::from(pos < U::<5>::from(CAL_ON as u8));
+            let one = Bit::from(pos >= U::<5>::from((CAL_ON + CAL_OFF) as u8));
+            let k = (pos - U::<5>::from((CAL_ON + CAL_OFF) as u8)) >> 1u32;
+            let kk = k.slice::<0, 2>();
+            let solo = mux(
+                Bit::from(kk == 0),
+                U::<4>::from(1u8),
+                mux(
+                    Bit::from(kk == 1),
+                    U::<4>::from(2u8),
+                    mux(
+                        Bit::from(kk == 2),
+                        U::<4>::from(4u8),
+                        U::<4>::from(8u8),
+                    ),
+                ),
+            );
+            let pattern =
+                mux(on, U::<4>::from(15u8), mux(one, solo, U::<4>::from(0u8)));
+            let lines = l3
+                .get()
+                .zext::<1>()
+                .concat::<1, 2>(l2.get().zext::<1>())
+                .concat::<1, 3>(l1.get().zext::<1>())
+                .concat::<1, 4>(l0.get().zext::<1>());
+            let mine = mux(showing, pattern, lines);
+            let t = take.get();
+            let shown = (t & mine) | (!t & own.get());
+            with!(self <= {
+                tick: mux(step, U::<32>::from(0u32), tick + 1),
+                step & !ripe ? timer: timer + 1,
+                ask ? { state: 1, timer: 0, begun: Bit::One },
+                waiting & all ? { state: 2, pos: 0, tick: 0 },
+                step & showing ? pos: pos + 1,
+                step & showing & done ? state: 0,
+            });
+            let stop = !running;
+            s0.set(stop);
+            s1.set(stop);
+            s2.set(stop);
+            s3.set(stop);
+            pins.set(shown ^ U::<4>::from(POL as u8));
+        }
+    }
+}
+// end{cal}
+
+// begin{top}
+/// Four LEDs as four serial lines, with the calibration.
+///
+/// `SYM`, `MAX` and `WAIT` are each line's, as in [`CamLine`]; `EVERY`
+/// is the symbols from one calibration asked for to the next, and `POL`
+/// a bit per LED that inverts it at the pin.
+#[derive(Trace, Default)]
+pub struct LedCam<
+    const SYM: usize,
+    const MAX: usize,
+    const WAIT: usize,
+    const EVERY: usize,
+    const POL: usize,
+> {
+    /// The line on LED 0.
+    pub line0: CamLine<SYM, MAX, WAIT>,
+    /// The line on LED 1.
+    pub line1: CamLine<SYM, MAX, WAIT>,
+    /// The line on LED 2.
+    pub line2: CamLine<SYM, MAX, WAIT>,
+    /// The line on LED 3.
+    pub line3: CamLine<SYM, MAX, WAIT>,
+    /// The calibration and the pins.
+    pub cal: CamCal<SYM, EVERY, POL>,
+}
+
+#[lower]
+impl<
+        const SYM: usize,
+        const MAX: usize,
+        const WAIT: usize,
+        const EVERY: usize,
+        const POL: usize,
+    > Unit for LedCam<SYM, MAX, WAIT, EVERY, POL>
+{
+    async fn run(
+        &mut self,
+        (b0, b1, b2, b3, own, take): (
+            Rx<U<8>>,
+            Rx<U<8>>,
+            Rx<U<8>>,
+            Rx<U<8>>,
+            In<U<4>>,
+            In<U<4>>,
+        ),
+        pins: Out<U<4>>,
+    ) {
+        let (stop0_out, stop0) = signal::<Bit, DefaultClock>();
+        let (stop1_out, stop1) = signal::<Bit, DefaultClock>();
+        let (stop2_out, stop2) = signal::<Bit, DefaultClock>();
+        let (stop3_out, stop3) = signal::<Bit, DefaultClock>();
+        let (held0_out, held0) = signal::<Bit, DefaultClock>();
+        let (held1_out, held1) = signal::<Bit, DefaultClock>();
+        let (held2_out, held2) = signal::<Bit, DefaultClock>();
+        let (held3_out, held3) = signal::<Bit, DefaultClock>();
+        let (led0_out, led0) = signal::<Bit, DefaultClock>();
+        let (led1_out, led1) = signal::<Bit, DefaultClock>();
+        let (led2_out, led2) = signal::<Bit, DefaultClock>();
+        let (led3_out, led3) = signal::<Bit, DefaultClock>();
+        join!(
+            self.line0.run((b0, stop0), (led0_out, held0_out)),
+            self.line1.run((b1, stop1), (led1_out, held1_out)),
+            self.line2.run((b2, stop2), (led2_out, held2_out)),
+            self.line3.run((b3, stop3), (led3_out, held3_out)),
+            self.cal.run(
+                (
+                    held0, held1, held2, held3, led0, led1, led2, led3, own,
+                    take
+                ),
+                (stop0_out, stop1_out, stop2_out, stop3_out, pins),
+            ),
+        )
+        .await;
+    }
+}
+// end{top}
+
+/// The reader's half that needs no pictures: symbols in, frames out.
+///
+/// A symbol is a bool, true for a lit LED. The reader of pictures finds
+/// the symbols in time; this finds the flags in them, takes the stuffed
+/// bits out, and checks each frame.
+pub mod read {
+    use super::FLAG;
+
+    /// One step of the CRC-8 over one bit, as the line computes it.
+    pub fn crc8_step(crc: u8, bit: bool) -> u8 {
+        let inv = bit ^ (crc & 0x80 != 0);
+        (crc << 1) ^ if inv { 0x07 } else { 0 }
+    }
+
+    /// The CRC-8 of bytes sent low bit first.
+    pub fn crc8(bytes: &[u8]) -> u8 {
+        let mut crc = 0u8;
+        for b in bytes {
+            for i in 0..8 {
+                crc = crc8_step(crc, (b >> i) & 1 != 0);
+            }
+        }
+        crc
+    }
+
+    /// What the reader made of one stretch between two flags.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Event {
+        /// A frame whose length and CRC were right.
+        Frame {
+            /// Its sequence number, 0 to 15.
+            seq: u8,
+            /// Its payload.
+            payload: Vec<u8>,
+        },
+        /// Bits between two flags that were not a frame: a wrong CRC, a
+        /// wrong length, a run of six zeros, or a count of bits that is
+        /// not whole bytes.
+        Bad,
+    }
+
+    /// The most raw symbols a frame of `MAX_PAYLOAD` bytes can take,
+    /// and its flag, and a margin: a reader that sees more without a
+    /// flag has lost the line. A stuffed bit starts a run of one, so at
+    /// worst one bit in four is stuffed after the first five.
+    const RAW_MAX: usize = 8 * (super::MAX_PAYLOAD + 2) * 5 / 4 + 16;
+
+    /// Frames from symbols, one symbol at a time.
+    #[derive(Default)]
+    pub struct Deframer {
+        /// The last eight symbols, oldest in the high bit.
+        window: u8,
+        /// How many symbols the window holds, up to eight.
+        filled: u8,
+        /// Whether a flag has been seen, so that a frame can start.
+        synced: bool,
+        /// The raw symbols since the last flag, stuffing still in.
+        raw: Vec<bool>,
+    }
+
+    impl Deframer {
+        /// A reader that has seen nothing.
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        /// Forget everything: after a calibration, or a gap in the
+        /// pictures too long to bridge.
+        pub fn reset(&mut self) {
+            *self = Self::default();
+        }
+
+        /// Takes one symbol, and gives back an event when it ends a
+        /// flag that closes some bits. Two flags with nothing between
+        /// them, as an idle line sends, give nothing.
+        pub fn push(&mut self, s: bool) -> Option<Event> {
+            self.window = (self.window << 1) | s as u8;
+            self.filled = (self.filled + 1).min(8);
+            self.raw.push(s);
+            let flag_byte = FLAG.iter().fold(0u8, |a, &b| (a << 1) | b as u8);
+            if self.filled == 8 && self.window == flag_byte {
+                // The flag is the last eight raw symbols; what came
+                // before it is the frame, stuffing and all. The window
+                // outlives a clearing of `raw`, so a flag can complete
+                // with fewer than eight raw symbols, two flags sharing
+                // a zero or a clearing inside a flag; it is a flag all
+                // the same, and closes nothing.
+                let ev = if self.synced && self.raw.len() > 8 {
+                    Some(frame(&self.raw[..self.raw.len() - 8]))
+                } else {
+                    None
+                };
+                self.synced = true;
+                self.raw.clear();
+                return ev;
+            }
+            if self.raw.len() > RAW_MAX {
+                // No flag for longer than any frame: a calibration, or
+                // a constant LED. Wait for the next flag.
+                self.synced = false;
+                self.raw.clear();
+            }
+            None
+        }
+    }
+
+    /// The bits of raw symbols between two flags, stuffing taken out:
+    /// after five equal symbols the next must differ, and is dropped.
+    /// The run starts as the flag left it, one zero. `None` where the
+    /// sixth symbol does not differ.
+    fn destuff(raw: &[bool]) -> Option<Vec<bool>> {
+        let mut bits = Vec::with_capacity(raw.len());
+        let (mut last, mut run) = (false, 1u8);
+        for &s in raw {
+            if run == 5 {
+                if s == last {
+                    return None;
+                }
+                last = s;
+                run = 1;
+                continue;
+            }
+            bits.push(s);
+            run = if s == last { run + 1 } else { 1 };
+            last = s;
+        }
+        // A sender stuffs after five equal bits even before a flag, so
+        // a frame never ends on a run of five.
+        (run < 5).then_some(bits)
+    }
+
+    /// The raw symbols between two flags, as a frame or not.
+    fn frame(raw: &[bool]) -> Event {
+        let Some(bits) = destuff(raw) else {
+            return Event::Bad;
+        };
+        if bits.len() % 8 != 0 || bits.len() < 24 {
+            return Event::Bad;
+        }
+        let bytes: Vec<u8> = bits
+            .chunks(8)
+            .map(|c| c.iter().rev().fold(0u8, |a, &b| (a << 1) | b as u8))
+            .collect();
+        let (head, rest) = bytes.split_first().expect("three bytes");
+        let (crc, payload) = rest.split_last().expect("two bytes");
+        let len = (head >> 4) as usize;
+        if len == 0 || len > super::MAX_PAYLOAD || payload.len() != len {
+            return Event::Bad;
+        }
+        if crc8(&bytes[..bytes.len() - 1]) != *crc {
+            return Event::Bad;
+        }
+        Event::Frame {
+            seq: head & 15,
+            payload: payload.to_vec(),
+        }
+    }
+
+    /// The symbols a line sends for one frame, flag first, stuffing in:
+    /// the model of the sender the tests check the unit against, and
+    /// that the reader's tests start from.
+    pub fn encode(seq: u8, payload: &[u8], run: &mut (bool, u8)) -> Vec<bool> {
+        assert!(
+            (1..=super::MAX_PAYLOAD).contains(&payload.len()),
+            "a frame holds 1 to 13 bytes"
+        );
+        let mut out = Vec::new();
+        let put = |b: bool, run: &mut (bool, u8), out: &mut Vec<bool>| {
+            if run.1 == 5 {
+                out.push(!run.0);
+                *run = (!run.0, 1);
+            }
+            out.push(b);
+            *run = if b == run.0 { (b, run.1 + 1) } else { (b, 1) };
+        };
+        // The flag's first bit counts with what came before; its ones
+        // do not count, and its last zero starts a run.
+        put(false, run, &mut out);
+        out.extend_from_slice(&FLAG[1..]);
+        *run = (false, 1);
+        let mut bytes = vec![(payload.len() as u8) << 4 | (seq & 15)];
+        bytes.extend_from_slice(payload);
+        bytes.push(crc8(&bytes));
+        for b in bytes {
+            for i in 0..8 {
+                put((b >> i) & 1 != 0, run, &mut out);
+            }
+        }
+        out
+    }
+
+    /// One flag alone, as an idle line sends it.
+    pub fn idle(run: &mut (bool, u8)) -> Vec<bool> {
+        let mut out = Vec::new();
+        if run.1 == 5 {
+            out.push(!run.0);
+        }
+        out.extend_from_slice(&FLAG);
+        *run = (false, 1);
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::read::{encode, idle, Deframer, Event};
+    use super::*;
+    use txhdl::comp::{chan, signal, Running};
+
+    /// A small random source with a fixed seed, splitmix64.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+    }
+
+    /// Every event the reader gives for some symbols.
+    fn events(syms: &[bool]) -> Vec<Event> {
+        let mut d = Deframer::new();
+        syms.iter().filter_map(|&s| d.push(s)).collect()
+    }
+
+    fn frame_of(seq: u8, payload: &[u8]) -> Event {
+        Event::Frame {
+            seq: seq & 15,
+            payload: payload.to_vec(),
+        }
+    }
+
+    /// Frames come back from their own symbols, exactly, with nothing
+    /// for idle flags, wherever the reader starts.
+    #[test]
+    fn deframer_reads_encoded_frames() {
+        let mut run = (false, 0u8);
+        let mut syms = idle(&mut run);
+        let frames: Vec<Vec<u8>> = vec![
+            vec![0xff; 13],
+            vec![0x00; 13],
+            vec![0x7e, 0x7e, 0x3f],
+            vec![0xf0],
+            (0..8u8).collect(),
+        ];
+        for (k, f) in frames.iter().enumerate() {
+            syms.extend(encode(k as u8, f, &mut run));
+            for _ in 0..k {
+                syms.extend(idle(&mut run));
+            }
+        }
+        syms.extend(idle(&mut run));
+        let all: Vec<Event> = frames
+            .iter()
+            .enumerate()
+            .map(|(k, f)| frame_of(k as u8, f))
+            .collect();
+        // The first frame's flag starts at symbol 8; a reader that
+        // starts after that joins at the second frame.
+        for start in 0..20 {
+            let want = if start <= 8 { &all[..] } else { &all[1..] };
+            assert_eq!(events(&syms[start..]), want, "start {start}");
+        }
+    }
+
+    /// Ten thousand random frames of random lengths, with random idle
+    /// flags between them, come back exactly.
+    #[test]
+    fn deframer_reads_random_frames() {
+        let mut rng = Rng(2247);
+        let mut run = (false, 0u8);
+        let mut syms = idle(&mut run);
+        let mut want = Vec::new();
+        for k in 0..10_000u32 {
+            let len = 1 + (rng.next() % MAX_PAYLOAD as u64) as usize;
+            let p: Vec<u8> = (0..len).map(|_| rng.next() as u8).collect();
+            syms.extend(encode(k as u8, &p, &mut run));
+            want.push(frame_of(k as u8, &p));
+            for _ in 0..rng.next() % 3 {
+                syms.extend(idle(&mut run));
+            }
+        }
+        syms.extend(idle(&mut run));
+        assert_eq!(events(&syms), want);
+    }
+
+    /// Each symbol of a frame flipped in turn, for fifty random frames:
+    /// the next frame is always whole, and a wrong payload comes out
+    /// under once in a hundred flips. A flip that adds or takes away a
+    /// stuffed bit moves the rest of the frame, and the CRC then passes
+    /// it about once in 256, which is the rate the design states.
+    #[test]
+    fn deframer_flips_one_symbol_at_a_time() {
+        let mut rng = Rng(2248);
+        let b: Vec<u8> = vec![1, 2, 3];
+        let (mut flips, mut wrong) = (0usize, 0usize);
+        for _ in 0..50 {
+            let a: Vec<u8> = (0..8).map(|_| rng.next() as u8).collect();
+            let mut run = (false, 0u8);
+            let mut syms = idle(&mut run);
+            let from = syms.len() + 8;
+            syms.extend(encode(0, &a, &mut run));
+            let to = syms.len();
+            syms.extend(encode(1, &b, &mut run));
+            syms.extend(idle(&mut run));
+            for i in from..to {
+                let mut bad = syms.clone();
+                bad[i] = !bad[i];
+                let got = events(&bad);
+                flips += 1;
+                if got.iter().any(|e| {
+                    !matches!(e, Event::Bad)
+                        && *e != frame_of(0, &a)
+                        && *e != frame_of(1, &b)
+                }) {
+                    wrong += 1;
+                }
+                assert_eq!(got.last(), Some(&frame_of(1, &b)), "symbol {i}");
+            }
+        }
+        assert!(wrong * 100 < flips, "{wrong} wrong in {flips} flips");
+    }
+
+    /// Two flags that share a zero, which one wrong symbol before a
+    /// flag makes: a flag each, and no panic.
+    #[test]
+    fn deframer_two_flags_share_a_zero() {
+        let mut syms: Vec<bool> = FLAG.to_vec();
+        syms.extend_from_slice(&FLAG[1..]);
+        let mut run = (false, 1u8);
+        syms.extend(encode(5, &[1, 2], &mut run));
+        syms.extend(idle(&mut run));
+        assert_eq!(events(&syms), vec![frame_of(5, &[1, 2])]);
+    }
+
+    /// A lit LED of every length around where the reader gives up on
+    /// the line, then a flag, a frame and a flag: read every time.
+    #[test]
+    fn deframer_after_every_length_of_light() {
+        for n in 150..=330 {
+            let mut syms = vec![true; n];
+            let mut run = (false, 0u8);
+            syms.extend(idle(&mut run));
+            syms.extend(encode(7, &[0x42, 0x24], &mut run));
+            syms.extend(idle(&mut run));
+            let got = events(&syms);
+            assert_eq!(got.last(), Some(&frame_of(7, &[0x42, 0x24])), "{n}");
+        }
+    }
+
+    /// A constant LED, for longer than a frame, is no frame and no
+    /// panic, and the reader finds the line again after it.
+    #[test]
+    fn deframer_survives_a_constant_led() {
+        let mut run = (false, 0u8);
+        let mut syms = idle(&mut run);
+        syms.extend(vec![true; 100_000]);
+        syms.extend(vec![false; 100]);
+        let mut run = (false, 0u8);
+        syms.extend(idle(&mut run));
+        syms.extend(encode(3, &[9, 8, 7], &mut run));
+        syms.extend(idle(&mut run));
+        assert_eq!(events(&syms), vec![frame_of(3, &[9, 8, 7])]);
+    }
+
+    /// The CRC of the line is the reader's.
+    #[test]
+    fn crc_agrees() {
+        let mut hw = U::<8>::from(0u8);
+        let bytes = [0x35u8, 0x00, 0xff, 0x80];
+        for b in bytes {
+            for i in 0..8 {
+                hw = crc8_step(hw, Bit::from((b >> i) & 1 != 0));
+            }
+        }
+        assert_eq!(hw.raw() as u8, read::crc8(&bytes));
+    }
+
+    /// One line run with bytes always ready: its symbols are the
+    /// model's, `encode` of each frame in turn, sampled in the middle of
+    /// each of the line's own symbols.
+    fn line_symbols<const MAX: usize>(
+        sent: &[u8],
+        symbols: usize,
+    ) -> Vec<bool> {
+        const SYM: usize = 3;
+        let (tx, rx) = chan::<U<8>, DefaultClock>();
+        let (_hold_o, hold) = signal::<Bit, DefaultClock>();
+        let (led_o, led) = signal::<Bit, DefaultClock>();
+        let (held_o, held) = signal::<Bit, DefaultClock>();
+        let mut line = CamLine::<SYM, MAX, 1000>::default();
+        let tick = line.tick;
+        let mut sim = Running::new(line.run((rx, hold), (led_o, held_o)));
+        let mut next = 0;
+        let mut out = Vec::new();
+        // The first symbol starts after the first step.
+        let mut started = false;
+        while out.len() < symbols {
+            if next < sent.len() && tx.ready().to_bool() {
+                tx.send(U::from(sent[next]));
+                next += 1;
+            }
+            sim.cycle();
+            assert_eq!(held.get(), Bit::Zero);
+            let t = tick.get().raw() as usize;
+            if t == 0 {
+                started = true;
+            }
+            if started && t == SYM / 2 {
+                out.push(led.get().to_bool());
+            }
+        }
+        out
+    }
+
+    /// The line sends exactly what the model sends: frames of `MAX`
+    /// bytes, the worst bytes for stuffing among them, and a sequence
+    /// number that wraps past 15.
+    #[test]
+    fn line_matches_the_model() {
+        let sent: Vec<u8> =
+            vec![0x00, 0xff, 0x7e, 0xf0, 0x0f, 0xaa, 0x55, 0x81, 0x7f, 0xfe];
+        let mut run = (false, 0u8);
+        let mut want = Vec::new();
+        for (k, f) in sent.chunks(5).enumerate() {
+            want.extend(encode(k as u8, f, &mut run));
+        }
+        // Then an idle flag, with a stuffed bit first if the frame ended
+        // on five equal bits.
+        let tail = idle(&mut run.clone());
+        let got = line_symbols::<5>(&sent, want.len() + tail.len());
+        assert_eq!(&got[..want.len()], &want[..]);
+        assert_eq!(&got[want.len()..], &tail[..]);
+        let sent: Vec<u8> = (0..20u8).collect();
+        let mut run = (false, 0u8);
+        let mut want = Vec::new();
+        for (k, f) in sent.chunks(1).enumerate() {
+            want.extend(encode(k as u8, f, &mut run));
+        }
+        let got = line_symbols::<1>(&sent, want.len());
+        assert_eq!(got, want);
+    }
+
+    /// One line with a short frame: bytes that stop coming leave after
+    /// `WAIT` symbols, and the line stops at a flag's end when told to,
+    /// showing that flag's last zero for a whole symbol first.
+    #[test]
+    fn line_waits_and_stops() {
+        const SYM: usize = 3;
+        let (tx, rx) = chan::<U<8>, DefaultClock>();
+        let (hold_o, hold) = signal::<Bit, DefaultClock>();
+        let (led_o, led) = signal::<Bit, DefaultClock>();
+        let (held_o, held) = signal::<Bit, DefaultClock>();
+        let mut line = CamLine::<SYM, 5, 40>::default();
+        let mut sim = Running::new(line.run((rx, hold), (led_o, held_o)));
+        let sent: Vec<u8> = (0..23u8).map(|i| i.wrapping_mul(37)).collect();
+        let mut next = 0;
+        let mut d = Deframer::new();
+        let mut got = Vec::new();
+        for t in 0..SYM * 4000 {
+            if next < sent.len() && tx.ready().to_bool() {
+                tx.send(U::from(sent[next]));
+                next += 1;
+            }
+            hold_o.set(Bit::Zero);
+            sim.cycle();
+            if t % SYM == SYM / 2 {
+                if let Some(Event::Frame { payload, .. }) =
+                    d.push(led.get().to_bool())
+                {
+                    assert!(payload.len() <= 5);
+                    got.extend(payload);
+                }
+            }
+        }
+        assert_eq!(got, sent);
+        // Told to stop, it stops within a flag and a symbol, and the LED
+        // has been dark for at least a symbol when it says so.
+        let mut dark = 0;
+        let mut stopped_at = None;
+        for t in 0..SYM * 40 {
+            hold_o.set(Bit::One);
+            sim.cycle();
+            dark = if led.get().to_bool() { 0 } else { dark + 1 };
+            if held.get().to_bool() {
+                stopped_at = Some(t);
+                break;
+            }
+        }
+        assert!(stopped_at.is_some_and(|t| t <= SYM * 10), "{stopped_at:?}");
+        assert!(dark >= SYM, "dark for {dark} cycles");
+    }
+
+    /// The whole part, run long enough for calibrations to fall in the
+    /// middle of the traffic: every line's bytes come back, each
+    /// pattern is ten on, ten off and each LED alone, and `POL` inverts
+    /// the pins it names.
+    #[test]
+    fn four_lines_and_the_pattern() {
+        const SYM: usize = 3;
+        const POL: usize = 0b0101;
+        let (tx0, rx0) = chan::<U<8>, DefaultClock>();
+        let (tx1, rx1) = chan::<U<8>, DefaultClock>();
+        let (tx2, rx2) = chan::<U<8>, DefaultClock>();
+        let (tx3, rx3) = chan::<U<8>, DefaultClock>();
+        let (own_o, own) = signal::<U<4>, DefaultClock>();
+        let (take_o, take) = signal::<U<4>, DefaultClock>();
+        let (pins_o, pins) = signal::<U<4>, DefaultClock>();
+        let mut cam = LedCam::<SYM, 8, 20, 300, POL>::default();
+        let ticks = [
+            cam.line0.tick,
+            cam.line1.tick,
+            cam.line2.tick,
+            cam.line3.tick,
+        ];
+        let (cal_tick, cal_state) = (cam.cal.tick, cam.cal.state);
+        let mut sim =
+            Running::new(cam.run((rx0, rx1, rx2, rx3, own, take), pins_o));
+        let txs = [tx0, tx1, tx2, tx3];
+        let sent: Vec<Vec<u8>> = (0..4u8)
+            .map(|k| (0..60u8).map(|i| i.wrapping_mul(29) ^ (k << 6)).collect())
+            .collect();
+        let mut next = [0usize; 4];
+        let mut decks: Vec<Deframer> =
+            (0..4).map(|_| Deframer::new()).collect();
+        let mut got: Vec<Vec<u8>> = vec![Vec::new(); 4];
+        let mut patterns: Vec<Vec<u8>> = Vec::new();
+        let mut showing = false;
+        own_o.set(U::from(0u8));
+        take_o.set(U::from(15u8));
+        for _ in 0..SYM * 4000 {
+            for k in 0..4 {
+                if next[k] < sent[k].len() && txs[k].ready().to_bool() {
+                    txs[k].send(U::from(sent[k][next[k]]));
+                    next[k] += 1;
+                }
+            }
+            sim.cycle();
+            let p = pins.get().raw() as u8 ^ POL as u8;
+            let now = cal_state.get().raw() == 2;
+            if now && !showing {
+                patterns.push(Vec::new());
+            }
+            showing = now;
+            if showing && cal_tick.get().raw() as usize == SYM / 2 {
+                patterns.last_mut().expect("begun").push(p);
+            }
+            for k in 0..4 {
+                if !showing && ticks[k].get().raw() as usize == SYM / 2 {
+                    if let Some(Event::Frame { payload, .. }) =
+                        decks[k].push(p >> k & 1 != 0)
+                    {
+                        got[k].extend(payload);
+                    }
+                }
+            }
+        }
+        for k in 0..4 {
+            assert_eq!(got[k], sent[k], "line {k}");
+        }
+        let mut want = vec![15u8; CAL_ON];
+        want.extend(vec![0u8; CAL_OFF]);
+        for k in 0..4 {
+            want.extend(vec![1u8 << k; CAL_EACH]);
+        }
+        assert!(patterns.len() >= 3, "{} calibrations", patterns.len());
+        for (i, pat) in patterns.iter().enumerate() {
+            assert_eq!(pat, &want, "calibration {i}");
+        }
+    }
+
+    /// An LED not taken shows the design's own value, before `POL`.
+    #[test]
+    fn own_and_take() {
+        let (_tx0, rx0) = chan::<U<8>, DefaultClock>();
+        let (_tx1, rx1) = chan::<U<8>, DefaultClock>();
+        let (_tx2, rx2) = chan::<U<8>, DefaultClock>();
+        let (_tx3, rx3) = chan::<U<8>, DefaultClock>();
+        let (own_o, own) = signal::<U<4>, DefaultClock>();
+        let (take_o, take) = signal::<U<4>, DefaultClock>();
+        let (pins_o, pins) = signal::<U<4>, DefaultClock>();
+        let mut cam = LedCam::<2, 8, 20, 300, 0b1000>::default();
+        let mut sim =
+            Running::new(cam.run((rx0, rx1, rx2, rx3, own, take), pins_o));
+        take_o.set(U::from(0b0111u8));
+        for t in 0..400u32 {
+            let mine = (t / 7 % 2) as u8;
+            own_o.set(U::from(mine << 3));
+            sim.cycle();
+            let p = pins.get().raw() as u8;
+            if t > 2 {
+                let was = ((t - 1) / 7 % 2) as u8;
+                let seen = p >> 3 & 1;
+                assert!(seen == 1 - mine || seen == 1 - was, "cycle {t}");
+            }
+        }
+    }
+
+    /// The reader's rejections, one by one, and its reset.
+    #[test]
+    fn deframer_rejects() {
+        // Bytes sent low bit first with stuffing, between two flags,
+        // whatever they say.
+        fn raw(bytes: &[u8]) -> Vec<bool> {
+            let mut out = FLAG.to_vec();
+            let (mut last, mut run) = (false, 1u8);
+            for b in bytes {
+                for i in 0..8 {
+                    let s = (b >> i) & 1 != 0;
+                    if run == 5 {
+                        out.push(!last);
+                        last = !last;
+                        run = 1;
+                    }
+                    out.push(s);
+                    run = if s == last { run + 1 } else { 1 };
+                    last = s;
+                }
+            }
+            if run == 5 {
+                out.push(!last);
+            }
+            out.extend_from_slice(&FLAG);
+            out
+        }
+        let ok = |len: u8, p: &[u8]| {
+            let mut v = vec![len << 4 | 3];
+            v.extend_from_slice(p);
+            v.push(read::crc8(&v));
+            v
+        };
+        assert_eq!(events(&raw(&ok(2, &[5, 6]))), vec![frame_of(3, &[5, 6])]);
+        let mut wrong_crc = ok(2, &[5, 6]);
+        wrong_crc[3] ^= 1;
+        assert_eq!(events(&raw(&wrong_crc)), vec![Event::Bad]);
+        assert_eq!(events(&raw(&ok(3, &[5, 6]))), vec![Event::Bad]);
+        assert_eq!(events(&raw(&ok(0, &[]))), vec![Event::Bad]);
+        let long: Vec<u8> = vec![1; 14];
+        let mut v = vec![14u8 << 4];
+        v.extend_from_slice(&long);
+        v.push(read::crc8(&v));
+        assert_eq!(events(&raw(&v)), vec![Event::Bad]);
+        assert_eq!(events(&raw(&[0x10, 0x01])), vec![Event::Bad]);
+        // Six zeros in a row, and a count of bits that is not bytes.
+        let mut six = FLAG.to_vec();
+        six.extend([true, false, false, false, false, false, false, true]);
+        six.extend_from_slice(&FLAG);
+        assert_eq!(events(&six), vec![Event::Bad]);
+        let mut odd = FLAG.to_vec();
+        odd.extend(std::iter::repeat_n([true, false], 13).flatten());
+        odd.extend_from_slice(&FLAG);
+        assert_eq!(events(&odd), vec![Event::Bad]);
+        // A reset forgets the flag it had seen.
+        let mut d = Deframer::new();
+        let good = raw(&ok(1, &[9]));
+        let (head, tail) = good.split_at(12);
+        for &s in head {
+            d.push(s);
+        }
+        d.reset();
+        let after: Vec<Event> =
+            tail.iter().filter_map(|&s| d.push(s)).collect();
+        assert!(after.is_empty(), "{after:?}");
+    }
+
+    /// The part lowers, with an instance per line.
+    #[test]
+    fn lowers() {
+        let net = LedCam::<4, 8, 40, 600, 15>::lowered("ledcam");
+        let v = net.verilog();
+        assert!(v.contains("module ledcam"));
+        for k in 0..4 {
+            assert!(v.contains(&format!("line{k}")), "line{k}");
+        }
+    }
+}

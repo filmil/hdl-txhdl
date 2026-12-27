@@ -43,6 +43,7 @@ rust_library(
         "src/gpio.rs",
         "src/hdmi.rs",
         "src/i2c.rs",
+        "src/ledcam.rs",
         "src/mdio.rs",
         "src/mmu.rs",
         "src/mmu/tests.rs",

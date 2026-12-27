@@ -31,6 +31,7 @@ pub mod flashwin;
 pub mod gpio;
 pub mod hdmi;
 pub mod i2c;
+pub mod ledcam;
 #[cfg(test)]
 mod lowering;
 pub mod mdio;
