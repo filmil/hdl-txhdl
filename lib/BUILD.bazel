@@ -441,8 +441,8 @@ rust_test(
     deps = [":txhdl"],
 )
 
-# A wire and a register have one driver: two processes on one, and a channel
-# used twice in a turn, are refused (issues 2183 and 2186).
+# A wire, a register and a memory have one driver: two processes on one, and
+# a channel used twice in a turn, are refused (issues 2183, 2186 and 2198).
 rust_test(
     name = "two_drivers_test",
     srcs = ["tests/two_drivers.rs"],
