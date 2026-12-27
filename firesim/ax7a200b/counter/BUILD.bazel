@@ -9,8 +9,14 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("@rules_verilator//verilator:defs.bzl", "verilator_cc_library")
 load("@rules_verilog//verilog:defs.bzl", "verilog_library")
 
-# The simulation is for this package alone; the board takes :box_sources.
+# The simulation is for this package alone; the board takes :box_sources, and
+# its host the test and the header.
 package(default_visibility = ["//visibility:private"])
+
+exports_files(
+    ["test_counter.cc"],
+    visibility = ["//firesim/ax7a200b:__pkg__"],
+)
 
 # The counter's Verilog, and the script of what a host does and must see.
 rust_binary(
@@ -107,6 +113,7 @@ cc_library(
     name = "const",
     hdrs = ["gen/FireSim-generated.const.h"],
     includes = ["gen"],
+    visibility = ["//firesim/ax7a200b:__pkg__"],
 )
 
 # The simulator with the counter in it, for the board as for a simulation.

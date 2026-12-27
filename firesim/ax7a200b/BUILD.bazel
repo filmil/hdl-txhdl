@@ -12,6 +12,7 @@ load(
     "@rules_vivado//build/vivado:rules.bzl",
     "vivado_ip",
     "vivado_program_device",
+    "vivado_repl",
 )
 load("//tools/vivado:defs.bzl", "vivado_place_and_route2", "vivado_synthesis2")
 
@@ -154,6 +155,51 @@ vivado_place_and_route2(
     tags = ["manual"],
 )
 
+# The same board and host link with TxHDL's counter in GCD's place, behind
+# FireSim's clock gate (issue 2229). The simulator's ports are GCD's, so the
+# top and the constraints are too. Manual:
+#
+#   bazel build //firesim/ax7a200b:counter_eth_pnr
+vivado_synthesis2(
+    name = "counter_eth_synth",
+    srcs = [
+        ":hostlink_v",
+        "//eth:mac_v",
+        "//eth:eth_rgmii",
+        "//firesim/ax7a200b/counter:box_sources",
+        "//lib/board:chan_cdc",
+        "firesim_eth_top.v",
+    ],
+    part = "xc7a200tfbg484-2",
+    top = "firesim_eth_top",
+    xdcs = [":xdc"],
+    tags = ["manual"],
+)
+
+vivado_place_and_route2(
+    name = "counter_eth_pnr",
+    synthesis = ":counter_eth_synth",
+    xdcs = [":xdc"],
+    tags = ["manual"],
+)
+
+# What each module of a routed simulator takes, its pins, and its timing across
+# FireSim's clock gate, on standard output, from the checkpoint that place and
+# route keeps. Manual, as the builds under them are.
+[
+    vivado_repl(
+        name = name + "_eth_area",
+        data = [":" + name + "_eth_pnr"],
+        script = "area.tcl",
+        use_terminal = False,
+        tags = ["manual"],
+    )
+    for name in [
+        "counter",
+        "rocket",
+    ]
+]
+
 # FireSim's Rocket design on the board (issue 1988): the prebuilt
 # design from bazel_rules_firesim, the host link with the stream port,
 # and the target's DRAM on the MIG. Manual:
@@ -283,10 +329,38 @@ cc_binary(
     ],
 )
 
+# The counter's host (issue 2229): the test that the simulation runs, with
+# this platform file. It does the script that it is given, such as
+# //firesim/ax7a200b/counter:long_script.txt. `+fresh` is for the first run
+# after the bitstream is loaded:
+#
+#   counter_eth_driver +iface=<interface> +script=long_script.txt +fresh
+cc_binary(
+    name = "counter_eth_driver",
+    srcs = [
+        "simif_ax7a200b_eth.cc",
+        "//firesim/ax7a200b/counter:test_counter.cc",
+        "@firesim_target//:sim/midas/src/main/cc/entry.cc",
+        "@firesim_target//:sim/midas/src/main/cc/main.cc",
+        "@firesim_target//:sim/src/main/cc/midasexamples/TestHarness.cc",
+    ],
+    copts = [
+        "-std=c++20",
+        "-DFIRESIM",
+        "-Wno-unused-variable",
+    ],
+    deps = [
+        ":eth_frame",
+        "//firesim/ax7a200b/counter:const",
+        "@firesim_target//:examples_driver_hdrs",
+        "@firesim_target//:midas_bridges",
+    ],
+)
+
 # The sources by name, for the documents' listings.
 filegroup(
     name = "sources",
-    srcs = glob(["*.v", "*.xdc", "*.rs", "*.cc", "*.h"]),
+    srcs = glob(["*.v", "*.xdc", "*.rs", "*.cc", "*.h", "*.tcl"]),
 )
 
 # The host for the Rocket design (issue 1988): FireSim's main and entry,
