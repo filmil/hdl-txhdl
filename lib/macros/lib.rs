@@ -1259,6 +1259,8 @@ use reserved::{escaped, reserved_by};
 mod seq;
 // The arguments of a `macro_rules!` that a macro here reads (issue 2189).
 mod groups;
+
+mod outside;
 // `#[named_type_params]`: type parameters given by name (#1899).
 mod named;
 
@@ -8847,6 +8849,8 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
             }
             Err(e) => return e,
         }
+    } else if let Err(e) = outside::check(&ft) {
+        return e;
     }
     // `let` names that became wires of the netlist, with what drives
     // each; a name bound twice gets a numbered second wire.

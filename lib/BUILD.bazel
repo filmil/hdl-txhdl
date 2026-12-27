@@ -14,6 +14,7 @@ rust_proc_macro(
     srcs = [
         "macros/lib.rs",
         "macros/groups.rs",
+        "macros/outside.rs",
         "macros/regmap.rs",
         # A process of several waits, lowered to a state machine (issue 501).
         "macros/seq.rs",
@@ -195,6 +196,7 @@ filegroup(
         "macros/lib.rs",
         "macros/named.rs",
         "macros/groups.rs",
+        "macros/outside.rs",
         "macros/regmap.rs",
         "macros/seq.rs",
         "src/comp.rs",
@@ -229,6 +231,7 @@ exports_files([
     "src/reserved.rs",
     "macros/lib.rs",
     "macros/groups.rs",
+    "macros/outside.rs",
     "macros/regmap.rs",
     "macros/seq.rs",
     # For a document built outside the tree to quote (#1892).
@@ -436,6 +439,16 @@ rust_test(
 rust_test(
     name = "literal_order_test",
     srcs = ["tests/literal_order.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
+# What a `run` with loops may hold outside of them: joins, and a name for
+# `self` (issue 2197). What is refused there has probes.
+rust_test(
+    name = "outside_loops_test",
+    srcs = ["tests/outside_loops.rs"],
     edition = "2021",
     proc_macro_deps = [":txhdl_macros"],
     deps = [":txhdl"],

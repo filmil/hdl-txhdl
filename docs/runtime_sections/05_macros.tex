@@ -270,6 +270,13 @@ station of \code{N} inputs as text, a line struct, the station's
 struct and its lowered \code{run}, every wire of the step named for
 what it is, and \code{TXHDL\_MACRO\_DUMP} writes the text out for
 reading; the attribute in its output expands as any does.
+A \code{run} with loops is one process per loop. Outside of them it may
+hold the \code{join2(..).await} of the \code{async} or \code{async move}
+blocks they stand in, one join in another, and \code{let this = \&*self;}
+or \code{\&self}. A loop may have a label and the attributes of a lint,
+\code{allow}, \code{expect}, \code{warn} and \code{deny}. Anything else
+there, a child's \code{run} or a register set before the loop, is refused
+where it stands, since no process of the netlist would do it (issue 2197).
 A \code{run} with no loop is a unit of units, and \code{\#[lower]}
 reads it as the hierarchy example writes it for the simulation: a
 \code{let (tx, rx) = chan::<T, C>()} or \code{let (out, inp) =
