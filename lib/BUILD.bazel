@@ -481,6 +481,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# The names the netlist makes from a port's, a memory's or for a wait give
+# way to the unit's, or a `let` to them (issue 2222).
+rust_test(
+    name = "made_names_test",
+    srcs = ["tests/made_names.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # The wires `sl<n>` that the netlist makes take no name that the unit
 # uses (issue 2222).
 rust_test(

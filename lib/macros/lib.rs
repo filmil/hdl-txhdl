@@ -5645,6 +5645,9 @@ fn pattern_cond(
 /// the clock and its edge, and the drives hoisted out of `if` arms.
 struct Cx<'a> {
     pnames: &'a [String],
+    /// The names the netlist makes from the ports' and for the waits,
+    /// `rx_data` and `at_wait`, which no `let` may have (issue 2222).
+    made: &'a [String],
     /// Each port's clock, as the type of its port names it, so a loop
     /// whose only wait is a channel's waits on that channel's clock
     /// (issue 881).
@@ -6588,8 +6591,11 @@ fn lower_stmts(
                 // is chosen by a constant below, which the compiler
                 // evaluates for every type the unit is lowered at.
                 let taken = |w: &str, cx: &Cx| {
-                    cx.pnames.iter().any(|p| p == w || escaped(p) == w)
-                        || cx.wires.iter().any(|(x, _)| x == w)
+                    // In capitals or not, since VHDL reads both as one.
+                    let same = |x: &str| x.eq_ignore_ascii_case(w);
+                    cx.pnames.iter().any(|p| same(p) || same(&escaped(p)))
+                        || cx.made.iter().any(|m| same(m))
+                        || cx.wires.iter().any(|(x, _)| same(x))
                         || reserved_by(w).is_some()
                 };
                 let mut w = name.clone();
@@ -8862,10 +8868,45 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut hidden: Vec<(String, String, Span, seq::Hidden)> = Vec::new();
     // The `#[axi]` ports put on so far, one process each (#1871).
     let mut axi_put: Vec<String> = Vec::new();
+    // What the netlist will declare besides the names of the unit: the
+    // three nets of a channel, of a struct of ports as well, whose kinds
+    // this attribute cannot see; and, where a loop waits more than once,
+    // its register and those that hold the outputs. A `let` of such a
+    // name takes another, as one of a port's name does (issue 2222).
+    // The reset the netlist adds is one of them; a clock's name is refused
+    // with a message of its own (issue 367).
+    let mut made: Vec<String> = Vec::new();
+    if !own_rst {
+        made.push("rst".to_string());
+    }
+    for (p, kind) in &pkinds {
+        if matches!(kind.as_str(), "Tx" | "Rx" | "Ports") {
+            for end in ["data", "valid", "ready"] {
+                made.push(format!("{p}_{end}"));
+            }
+        }
+    }
+    let several = loops
+        .iter()
+        .filter(|l| {
+            let ts: Vec<TokenTree> = l.stream().into_iter().collect();
+            seq::waits_in(&stmts_of(&ts)) > 1
+        })
+        .count();
+    made.extend((1..=several).map(seq::reg_name));
+    if several > 0 {
+        made.extend(pnames.iter().map(|p| format!("{p}_held")));
+        // The counters of the counted loops, `for0` and on: no more than
+        // the body has the word.
+        let text = fbody.stream().to_string();
+        let fors = text.split_whitespace().filter(|w| *w == "for").count();
+        made.extend((0..fors).map(|k| format!("for{k}")));
+    }
     for lbody in &loops {
         let toks: Vec<TokenTree> = lbody.stream().into_iter().collect();
         let mut cx = Cx {
             pnames: &pnames,
+            made: &made,
             pclocks: &pclocks,
             chan_clock: String::new(),
             wires: &mut wires,
