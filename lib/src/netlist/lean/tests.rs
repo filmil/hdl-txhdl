@@ -1125,6 +1125,107 @@ fn a_number_past_an_extension_keeps_its_bits_in_the_verilog() {
     assert_eq!(v, "({{6{1'b0}}, s} == 9'h100)");
 }
 
+/// A slice of a name as an operand (issue 2112, `slice_operands`): a join
+/// of two slices of one name, the low half first, so that the order shows;
+/// a join of a name and a slice; and a slice on either side of a
+/// comparison: at the top of its name, in the middle of it, against a name
+/// of its own width and against a narrower one, and against a literal.
+fn g_slice_operands() -> Lowered {
+    let slice = |x: &str, lo, len| Expr::Slice(Box::new(n(x)), lo, len);
+    let cat = |a: Expr, b: Expr| Expr::Cat(Box::new(a), Box::new(b));
+    unit(
+        "slice_operands",
+        &[("r", 8)],
+        &[("p", 16), ("px", 24), ("b", 8), ("c", 4)],
+        &[
+            ("swapped", 16),
+            ("mixed", 12),
+            ("top", 1),
+            ("narrow", 1),
+            ("lit", 1),
+            ("middle", 1),
+            ("less_b", 1),
+            ("eq_b", 1),
+            ("num", 1),
+            ("two", 1),
+        ],
+        Vec::new(),
+        vec![
+            drive("r", n("b")),
+            drive("swapped", cat(slice("p", 0, 8), slice("p", 8, 8))),
+            drive("mixed", cat(n("c"), slice("b", 0, 8))),
+            drive("top", bin(">", slice("px", 16, 8), n("b"))),
+            drive("narrow", bin("<", slice("px", 8, 8), n("c"))),
+            drive(
+                "lit",
+                bin("==", slice("p", 0, 1), Expr::Bits(1, "1".into())),
+            ),
+            drive("middle", bin("==", n("b"), slice("px", 4, 8))),
+            // Narrower than the other side: on the left and on the right.
+            drive("less_b", bin("<", slice("p", 0, 4), n("b"))),
+            drive("eq_b", bin("==", n("b"), slice("p", 0, 4))),
+            // Against a number, which takes the width of the slice.
+            drive("num", bin("==", slice("p", 4, 8), num(0x5a))),
+            // Against a slice of another width.
+            drive("two", bin("<", slice("p", 0, 4), slice("px", 8, 8))),
+        ],
+    )
+}
+
+/// The model of `slice_operands` with a run replayed in it, for edges
+/// whose expected outputs are computed here, from the inputs, in Rust
+/// integers: each slice is shifted and masked, and each comparison is of
+/// numbers. Lean states that the model gives these outputs, so a slice
+/// the model takes from another place, a join in the other order or a
+/// comparison at the wrong width makes a statement false (issue 2112).
+fn slice_operands_replay() -> String {
+    let net = g_slice_operands();
+    let bits = |v: u128, lo: u32, len: u32| (v >> lo) & ((1u128 << len) - 1);
+    let edge = |p: u128, px: u128, b: u128, c: u128| Cycle {
+        inputs: vec![("p", p), ("px", px), ("b", b), ("c", c)],
+        reset: false,
+        state: vec![("r", b)],
+        words: vec![],
+        outputs: vec![
+            ("swapped", bits(p, 0, 8) << 8 | bits(p, 8, 8)),
+            ("mixed", c << 8 | bits(b, 0, 8)),
+            ("top", u128::from(bits(px, 16, 8) > b)),
+            ("narrow", u128::from(bits(px, 8, 8) < c)),
+            ("lit", bits(p, 0, 1)),
+            ("middle", u128::from(b == bits(px, 4, 8))),
+            ("less_b", u128::from(bits(p, 0, 4) < b)),
+            ("eq_b", u128::from(b == bits(p, 0, 4))),
+            ("num", u128::from(bits(p, 4, 8) == 0x5a)),
+            ("two", u128::from(bits(p, 0, 4) < bits(px, 8, 8))),
+        ],
+    };
+    let cycles = [
+        edge(0xa5c3, 0x5ab34f, 0x34, 0x9),
+        edge(0x05a5, 0x00_03_40, 0xf0, 0x2),
+        edge(0x0007, 0x07_07_07, 0x07, 0x0),
+        edge(0xffff, 0x12_ff_ff, 0x0f, 0xf),
+        edge(0x1234, 0x01_02_03, 0x23, 0x4),
+    ];
+    let init = [("r", 0)];
+    format!("{}{}", lean(&net), lean_replay(&net, &init, &[], &cycles))
+}
+
+/// The replay is the one checked in under `lib/lean/`, which
+/// `//lib:lean_models_test` elaborates, and which Lean's `decide` proves
+/// for these edges; `//lib:slice_operands_replay_test` also holds that
+/// two planted copies of it are rejected.
+#[test]
+fn the_slice_operands_replay_is_the_one_checked_in() {
+    let got = slice_operands_replay();
+    if let Ok(d) = std::env::var("TEST_UNDECLARED_OUTPUTS_DIR") {
+        let _ = std::fs::write(format!("{d}/slice_operands_replay.lean"), &got);
+    }
+    assert!(
+        got == include_str!("../../../lean/slice_operands_replay.lean"),
+        "the replay of the slice operands is now other"
+    );
+}
+
 /// A choice as an operand of a bitwise operator (issue 2112,
 /// `bitwise_cond`): on comparisons, one inside another; on a name, as
 /// the left operand; and driven into a wider output.
@@ -1441,6 +1542,11 @@ const GOLDENS: &[(&str, fn() -> Lowered, &str)] = &[
         "bitwise_cond",
         g_bitwise_cond,
         include_str!("../../../lean/bitwise_cond.lean"),
+    ),
+    (
+        "slice_operands",
+        g_slice_operands,
+        include_str!("../../../lean/slice_operands.lean"),
     ),
 ];
 
@@ -4069,6 +4175,95 @@ refused!(
     "a slice of",
     drives_count(Expr::Slice(Box::new(n("step")), 1, 2))
 );
+/// A slice as an operand of a comparison or of a join is read by the rule
+/// of a slice read: inside its name, of at least one bit, and of a name.
+fn slice_driving_q(x: Expr, wide: bool) -> Lowered {
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 8, "clk"));
+        let e = if wide {
+            Expr::Cat(Box::new(x), Box::new(n("count")))
+        } else {
+            bin("<", x, n("count"))
+        };
+        push(u, drive("q", e))
+    })
+}
+refused!(
+    a_slice_past_the_top_in_a_comparison,
+    "or past the top, as an operand",
+    slice_driving_q(Expr::Slice(Box::new(n("step")), 1, 2), false)
+);
+refused!(
+    a_slice_past_the_top_in_a_join,
+    "or past the top, as an operand",
+    slice_driving_q(Expr::Slice(Box::new(n("count")), 6, 3), true)
+);
+refused!(
+    a_slice_of_no_bits_in_a_join,
+    "or past the top, as an operand",
+    slice_driving_q(Expr::Slice(Box::new(n("count")), 0, 0), true)
+);
+// The netlist hoists a computed value into a wire before the gate looks
+// at what is sliced, so a slice of one is refused for the wire.
+refused!(
+    a_slice_of_a_computed_value_in_a_comparison,
+    "hoists into a temporary",
+    slice_driving_q(
+        Expr::Slice(Box::new(bin("+", n("count"), num(1))), 0, 4),
+        false
+    )
+);
+refused!(
+    a_slice_past_the_top_on_the_right_of_a_comparison,
+    "or past the top, as an operand",
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 1, "clk"));
+        let e = bin("<", n("count"), Expr::Slice(Box::new(n("step")), 1, 2));
+        push(u, drive("q", e))
+    })
+);
+refused!(
+    a_slice_past_the_top_as_the_second_of_a_join,
+    "or past the top, as an operand",
+    with(|u| {
+        u.ports.push(("q".to_string(), Kind::Out, 8, "clk"));
+        let e = Expr::Cat(
+            Box::new(n("count")),
+            Box::new(Expr::Slice(Box::new(n("count")), 2, 3)),
+        );
+        push(u, drive("q", e))
+    })
+);
+refused!(
+    a_slice_of_no_bits_in_a_comparison,
+    "or past the top, as an operand",
+    slice_driving_q(Expr::Slice(Box::new(n("count")), 0, 0), false)
+);
+refused!(
+    a_slice_of_a_name_the_unit_does_not_have,
+    "which is no register, input or wire",
+    slice_driving_q(Expr::Slice(Box::new(n("nowhere")), 0, 1), false)
+);
+refused!(
+    a_slice_whose_end_overflows,
+    "or past the top, as an operand",
+    slice_driving_q(Expr::Slice(Box::new(n("count")), usize::MAX, 1), false)
+);
+/// A join of two slices has the order of the Verilog: the first operand
+/// is the upper part, in the Verilog's braces and in Lean's `++`, so a
+/// model that swapped the halves would not print the Verilog's text.
+#[test]
+fn a_join_of_slices_has_the_order_of_the_verilog() {
+    let slice = |lo, len| Expr::Slice(Box::new(n("p")), lo, len);
+    let e = Expr::Cat(Box::new(slice(0, 8)), Box::new(slice(8, 8)));
+    let u = g_slice_operands();
+    assert_eq!(super::super::vexpr(&e, &u), "{p[7:0], p[15:8]}");
+    let m = lean(&u);
+    assert!(
+        m.contains("((«p».extractLsb' 0 8) ++ («p».extractLsb' 8 8))"),
+        "the low half is not first in\n{m}"
+    );
+}
 refused!(
     an_extension_that_narrows,
     "does not widen",

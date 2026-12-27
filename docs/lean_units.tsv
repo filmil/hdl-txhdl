@@ -18,7 +18,7 @@ ex_cheat	counter	admitted	replayed; a reset that keeps the count
 ex_fn	gray	an expression form outside the table	the name n as an operand of a nested bitwise operator, which takes one bit
 ex_formal	digit	admitted	replayed; three planted copies, and the proofs
 ex_frame	framer	admitted	replayed; its bits sent from the top, or its parity without the top bit
-ex_helpers	coder	an expression form outside the table	a slice where a name is required, in the wire q
+ex_helpers	coder	an expression form outside the table	the name a as an operand of a nested bitwise operator, which takes one bit
 ex_hold	hold	admitted	replayed; phase_held set to 2 instead of 1
 ex_if	pulser	admitted	replayed; the chain cut at its second arm or its third, the third arm before the second, or a negation dropped
 ex_imm	decoder	an expression form outside the table	an extension of a slice that does not widen it, in the wire imm_i
@@ -55,7 +55,7 @@ ex_mesh	mesh_nodes_5	admitted	same model as mesh_nodes_0, checked; replayed insi
 ex_mesh	mesh_nodes_5_req	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mesh	mesh_nodes_5_rsp	admitted	same model as mesh_nodes_0_req, checked; replayed through it
 ex_mul	mac	an expression form outside the table	an extension of a zero extension that does not widen it, in the wire product
-ex_names	names	an expression form outside the table	a slice where a name is required
+ex_names	names	admitted	replayed; the odd output read from bit 1 of buffer_w, not bit 0
 ex_ops	ops	a value hoisted into a temporary	a value the netlist hoists into a temporary
 ex_ownrst	fetch	admitted	replayed; a reset vector one off
 ex_ports	ports	admitted	model elaborated; replayed over a run of its own, where a swap of its two data joins into the child, the subtrahend's valid taken from the minuend's input, and the sink's ready fixed at 1 are rejected; its child is replayed alone
@@ -82,7 +82,7 @@ ex_subfield	subfield	admitted	replayed; a field one bit off its place
 ex_tie	stepped_acc	admitted	replayed alone; a sum without its step
 ex_tie	stepped	admitted	replayed with its child; the constant tied to the step changed, or the child's sum without its step
 ex_valif	choose	admitted	replayed; its exclusive or, or its and, read as an or
-ex_value_arrays	bright	an expression form outside the table	a slice where a name is required, in the wire more_l1
+ex_value_arrays	bright	an expression form outside the table	a slice as a choice's branch, in the wire b_l2
 ex_wide	acc	admitted	replayed; a sum differing only above bit 128
 ex_wire	divider	a field neither a register nor a memory	a field wrap that is neither a register nor a memory
 ex_with	tally	admitted	replayed; a reset that keeps the registers
