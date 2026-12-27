@@ -58,6 +58,21 @@ if {[catch {
     part "pins" { puts [report_io -return_string] }
     part "timing" { puts [report_timing_summary -max_paths 1 -return_string] }
 
+    # The host's bytes cross between the simulator's clock and the PHY's. The
+    # first report says whether the constraints set the two apart; the second
+    # looks at each path between clocks, and a critical entry is a crossing
+    # without a synchronizer that Vivado knows.
+    part "clocks against each other" {
+      puts [report_clock_interaction -return_string]
+    }
+    part "clock crossings" {
+      set crossings [report_cdc -details -return_string]
+      puts $crossings
+      if {[regexp -line {^.*\mCritical\M.*$} $crossings line]} {
+        error "a critical crossing: [string trim $line]"
+      }
+    }
+
     # FireSim's clock gate is a buffer, so the gated clock has the name of the
     # simulator's own, and a slack for each clock does not tell them apart.
     # These are the worst paths between the registers behind a gate and those
