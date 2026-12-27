@@ -5,7 +5,7 @@
 //! and each register's next value is what the Rust run gives it. So is
 //! what a `send` under an `if` sends, which was the variable's last value
 //! and not the one it had there (issue 2170).
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use txhdl::comp::trace::stop;
 use txhdl::comp::{
     chan, signal, until, Clock, DefaultClock, In, Out, Reg, Running, Tx, Unit,
@@ -779,4 +779,414 @@ fn each_send_is_as_the_rust_run_has_it_in_more_places() {
     for (p, n) in PORTS.iter().zip(sends) {
         assert!(n > 0 && n < 1 << 11, "`{p}` sends {n} times");
     }
+}
+
+/// A `let mut` and an unrolled `for` in a body of three waits (issue 2163):
+/// a value carried round a loop into a register and into an output, in one
+/// state and, by the same name, in the next; an output driven between two
+/// assignments; and a state under an `if` that waits, with its own.
+#[derive(Trace, Default)]
+pub struct Waits {
+    pub first: Reg<U<4>>,
+    pub second: Reg<U<4>>,
+    pub third: Reg<U<4>>,
+    pub inner: Reg<U<4>>,
+    pub turns: Reg<U<4>>,
+}
+
+#[allow(clippy::assign_op_pattern)]
+#[lower]
+impl Unit for Waits {
+    async fn run(
+        &mut self,
+        (d, e, c): (In<U<4>>, In<U<4>>, In<Bit>),
+        (q, p): (Out<U<4>>, Out<U<4>>),
+    ) {
+        loop {
+            DefaultClock::rising().await;
+            // How many bits of `d` are set.
+            let mut a = U::<4>::from(0u8);
+            for i in 0..4 {
+                if d.get().bit(i) == Bit::One {
+                    a = a + 1;
+                }
+            }
+            self.first.set(a);
+            q.set(a);
+            a = a + 2;
+            p.set(a);
+            a = a + 1;
+            self.turns.set(self.turns.get() + a);
+            DefaultClock::rising().await;
+            let mut a = e.get();
+            if c.get() == Bit::One {
+                a = a + d.get();
+            }
+            q.set(a);
+            a = a + 5;
+            self.second.set(a);
+            if c.get() == Bit::One {
+                let mut b = d.get();
+                b = b + 3;
+                self.inner.set(b);
+                p.set(b);
+                b = b + 1;
+                q.set(b);
+                DefaultClock::rising().await;
+                let mut b = e.get();
+                for i in 0..2 {
+                    b = b + i;
+                }
+                self.inner.set(b);
+            }
+            DefaultClock::rising().await;
+            let mut z = self.first.get();
+            z = z + self.second.get();
+            self.third.set(z);
+        }
+    }
+}
+
+/// The netlist run edge by edge beside the Rust run, with inputs that
+/// change at each edge: every register, and what each output shows.
+#[test]
+fn a_body_of_several_waits_is_as_the_rust_run_has_it() {
+    let regs = ["first", "second", "third", "inner", "turns"];
+    for seed in 0..64u32 {
+        let (d_out, d_in) = signal::<U<4>, DefaultClock>();
+        let (e_out, e_in) = signal::<U<4>, DefaultClock>();
+        let (c_out, c_in) = signal::<Bit, DefaultClock>();
+        let (q_out, q) = signal::<U<4>, DefaultClock>();
+        let (p_out, p) = signal::<U<4>, DefaultClock>();
+        let mut unit = Waits::default();
+        let held =
+            [unit.first, unit.second, unit.third, unit.inner, unit.turns];
+        let mut sim =
+            Running::new(unit.run((d_in, e_in, c_in), (q_out, p_out)));
+        let l = Waits::lowered("waits");
+        let mut net = Net {
+            now: HashMap::new(),
+            l,
+        };
+        for (f, kind, w, _) in &net.l.fields {
+            if kind.is_some() {
+                net.now.insert(f.to_string(), (0, *w));
+            }
+        }
+        let mut x = seed.wrapping_mul(0x9e37_79b9) | 1;
+        for edge in 0..12 {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            let (d, e, c) = (x & 15, (x >> 4) & 15, (x >> 8) & 1);
+            d_out.set(U::from(d));
+            e_out.set(U::from(e));
+            c_out.set(Bit::from(c == 1));
+            net.now.insert("d".into(), (u128::from(d), 4));
+            net.now.insert("e".into(), (u128::from(e), 4));
+            net.now.insert("c".into(), (u128::from(c), 1));
+            sim.cycle();
+            let mut next = HashMap::new();
+            for pr in &net.l.procs {
+                net.run(&pr.body, &mut next);
+            }
+            let at = format!("seed {seed}, edge {edge}");
+            for (r, reg) in regs.iter().zip(held) {
+                let was = net.now[*r].0;
+                let got = next.get(*r).copied().unwrap_or(was);
+                assert_eq!(got, reg.get().raw(), "`{r}` at {at}");
+            }
+            assert_eq!(next["q"], q.get().raw(), "`q` at {at}");
+            assert_eq!(next["p"], p.get().raw(), "`p` at {at}");
+            for (n, v) in next {
+                if let Some(old) = net.now.get_mut(&n) {
+                    old.0 = v;
+                }
+            }
+        }
+        stop();
+    }
+}
+
+/// The other places of a body that waits: `let mut`s in the statements after
+/// an `if` that waits, which more states than one share; in the body of a
+/// loop that waits; and sent on a channel from two states, each time before
+/// an assignment.
+#[derive(Trace, Default)]
+pub struct Carried {
+    pub arm: Reg<U<4>>,
+    pub joined: Reg<U<4>>,
+    pub sum: Reg<U<4>>,
+    pub last: Reg<U<4>>,
+}
+
+#[allow(clippy::assign_op_pattern)]
+#[lower]
+impl Unit for Carried {
+    async fn run(
+        &mut self,
+        (d, e, c): (In<U<4>>, In<U<4>>, In<Bit>),
+        (q, tx): (Out<U<4>>, Tx<U<4>>),
+    ) {
+        loop {
+            DefaultClock::rising().await;
+            if c.get() == Bit::One {
+                let mut b = d.get();
+                b = b + 1;
+                self.arm.set(b);
+                b = b + 1;
+                if tx.ready().to_bool() {
+                    tx.send(b);
+                }
+                b = b + 1;
+                q.set(b);
+                DefaultClock::rising().await;
+            }
+            let mut t = e.get();
+            for i in 0..3 {
+                if d.get().bit(i) == Bit::One {
+                    t = t + i;
+                }
+            }
+            self.joined.set(t);
+            t = t + 2;
+            q.set(t);
+            for _ in 0..3 {
+                DefaultClock::rising().await;
+                let mut k = self.sum.get();
+                k = k + d.get();
+                self.sum.set(k);
+                k = k + 1;
+                q.set(k);
+            }
+            DefaultClock::rising().await;
+            let mut w = self.joined.get();
+            w = w + self.sum.get();
+            if tx.ready().to_bool() {
+                tx.send(w);
+            }
+            w = w + 1;
+            self.last.set(w);
+        }
+    }
+}
+
+#[test]
+fn a_let_mut_in_each_place_of_a_body_that_waits() {
+    let regs = ["arm", "joined", "sum", "last"];
+    let (d_out, d_in) = signal::<U<4>, DefaultClock>();
+    let (e_out, e_in) = signal::<U<4>, DefaultClock>();
+    let (c_out, c_in) = signal::<Bit, DefaultClock>();
+    let (q_out, q) = signal::<U<4>, DefaultClock>();
+    let (tx, rx) = chan::<U<4>, DefaultClock>();
+    let mut unit = Carried::default();
+    let held = [unit.arm, unit.joined, unit.sum, unit.last];
+    let mut sim = Running::new(unit.run((d_in, e_in, c_in), (q_out, tx)));
+    let mut net = Net {
+        now: HashMap::new(),
+        l: Carried::lowered("carried"),
+    };
+    for (f, _, w, _) in &net.l.fields {
+        net.now.insert(f.to_string(), (0, *w));
+    }
+    let mut x = 1u32;
+    let mut sent = [0; 2];
+    // What is in the channel, which has room for two, and how often a state
+    // that sends found none.
+    let mut inside = VecDeque::new();
+    let mut full = [0; 2];
+    // A take below is made after the edge, so the next edge finds its place
+    // still taken.
+    let mut ready = true;
+    for edge in 0..8192 {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        let (d, e, c) = ((x >> 8) & 15, (x >> 12) & 15, (x >> 16) & 1);
+        d_out.set(U::from(d));
+        e_out.set(U::from(e));
+        c_out.set(Bit::from(c == 1));
+        net.now.insert("d".into(), (u128::from(d), 4));
+        net.now.insert("e".into(), (u128::from(e), 4));
+        net.now.insert("c".into(), (u128::from(c), 1));
+        net.now.insert("tx_ready".into(), (u128::from(ready), 1));
+        let state = net.now["at_wait"].0;
+        sim.cycle();
+        let mut next = HashMap::new();
+        for p in &net.l.procs {
+            net.run(&p.body, &mut next);
+        }
+        let at = format!("edge {edge}, state {state}, d {d}, e {e}, c {c}");
+        for (r, reg) in regs.iter().zip(held) {
+            let got = next.get(*r).copied().unwrap_or(net.now[*r].0);
+            assert_eq!(got, reg.get().raw(), "`{r}` at {at}");
+        }
+        assert_eq!(next["q"], q.get().raw(), "`q` at {at}");
+        let valid = next["tx_valid"] != 0;
+        assert!(ready || !valid, "`tx` offers with no room at {at}");
+        if valid {
+            inside.push_back(next["tx_data"]);
+            sent[usize::from(state != 0)] += 1;
+        }
+        if !ready {
+            full[usize::from(state != 0)] += 1;
+        }
+        ready = inside.len() < 2;
+        // The other end takes at one edge in eight.
+        if (x >> 20) & 7 == 0 {
+            let got = rx.recv().map(|v| v.raw());
+            assert_eq!(inside.pop_front(), got, "`tx` at {at}");
+        }
+        for (n, v) in next {
+            if let Some(old) = net.now.get_mut(&n) {
+                old.0 = v;
+            }
+        }
+    }
+    stop();
+    assert!(sent.iter().all(|n| *n > 100), "sends by state: {sent:?}");
+    assert!(full.iter().all(|n| *n > 100), "no room by state: {full:?}");
+}
+
+/// What the condition of an `if` that waits reads (issue 2196): a `let mut`
+/// that a state inside binds again, a `let` whose wire is not of its name,
+/// one bound after an `if` that waits, an outer name in an `else`, and one
+/// with a port's name. Behind each `if` is a statement for both ways past it.
+#[derive(Trace, Default)]
+pub struct Decides {
+    pub hit: Reg<U<4>>,
+    pub in_state: Reg<U<4>>,
+    pub past: Reg<U<4>>,
+    pub first: Reg<U<4>>,
+    pub again: Reg<U<4>>,
+    pub deep: Reg<U<4>>,
+    pub arm: Reg<U<4>>,
+    pub other: Reg<U<4>>,
+    pub renamed: Reg<U<4>>,
+}
+
+#[allow(clippy::assign_op_pattern)]
+#[lower]
+impl Unit for Decides {
+    async fn run(
+        &mut self,
+        (d, e, c): (In<U<4>>, In<U<4>>, In<Bit>),
+        q: Out<U<4>>,
+    ) {
+        loop {
+            DefaultClock::rising().await;
+            let mut a = d.get();
+            a = a + 1;
+            if a < e.get() {
+                self.hit.set(a);
+                DefaultClock::rising().await;
+                let mut a = e.get();
+                a = a + 2;
+                self.in_state.set(a);
+            }
+            self.past.set(self.past.get() + d.get());
+            q.set(self.past.get());
+            DefaultClock::rising().await;
+            let k = d.get() + 1;
+            if k < 9 {
+                DefaultClock::rising().await;
+            }
+            self.first.set(self.first.get() + e.get());
+            DefaultClock::rising().await;
+            let k = e.get() + 3;
+            if k < 9 {
+                DefaultClock::rising().await;
+            }
+            self.again.set(self.again.get() + d.get());
+            let mut w = self.again.get();
+            w = w + e.get();
+            if w < 7 {
+                self.deep.set(d.get());
+                DefaultClock::rising().await;
+            }
+            self.deep.set(self.deep.get() + 1);
+            DefaultClock::rising().await;
+            let b = d.get();
+            if c.get() == Bit::One {
+                let b = e.get();
+                self.arm.set(b);
+                DefaultClock::rising().await;
+            } else {
+                self.other.set(b);
+            }
+            DefaultClock::rising().await;
+            let d = e.get();
+            if d < 6 {
+                DefaultClock::rising().await;
+            }
+            self.renamed.set(self.renamed.get() + 1);
+        }
+    }
+}
+
+#[test]
+fn a_condition_of_an_if_that_waits_reads_what_stands_there() {
+    let regs = [
+        "hit", "in_state", "past", "first", "again", "deep", "arm", "other",
+        "renamed",
+    ];
+    let (d_out, d_in) = signal::<U<4>, DefaultClock>();
+    let (e_out, e_in) = signal::<U<4>, DefaultClock>();
+    let (c_out, c_in) = signal::<Bit, DefaultClock>();
+    let (q_out, q) = signal::<U<4>, DefaultClock>();
+    let mut unit = Decides::default();
+    let held = [
+        unit.hit,
+        unit.in_state,
+        unit.past,
+        unit.first,
+        unit.again,
+        unit.deep,
+        unit.arm,
+        unit.other,
+        unit.renamed,
+    ];
+    let mut sim = Running::new(unit.run((d_in, e_in, c_in), q_out));
+    let mut net = Net {
+        now: HashMap::new(),
+        l: Decides::lowered("decides"),
+    };
+    for (f, _, w, _) in &net.l.fields {
+        net.now.insert(f.to_string(), (0, *w));
+    }
+    let mut x = 1u32;
+    // The edges in each state, of which there are eleven.
+    let mut seen = [0; 11];
+    for edge in 0..8192 {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        let (d, e, c) = ((x >> 8) & 15, (x >> 12) & 15, (x >> 16) & 1);
+        d_out.set(U::from(d));
+        e_out.set(U::from(e));
+        c_out.set(Bit::from(c == 1));
+        net.now.insert("d".into(), (u128::from(d), 4));
+        net.now.insert("e".into(), (u128::from(e), 4));
+        net.now.insert("c".into(), (u128::from(c), 1));
+        let state = net.now["at_wait"].0;
+        seen[state as usize] += 1;
+        sim.cycle();
+        let mut next = HashMap::new();
+        for p in &net.l.procs {
+            net.run(&p.body, &mut next);
+        }
+        let at = format!("edge {edge}, state {state}, d {d}, e {e}, c {c}");
+        for (r, reg) in regs.iter().zip(held) {
+            let got = next.get(*r).copied().unwrap_or(net.now[*r].0);
+            assert_eq!(got, reg.get().raw(), "`{r}` at {at}");
+        }
+        assert_eq!(next["q"], q.get().raw(), "`q` at {at}");
+        for (n, v) in next {
+            if let Some(old) = net.now.get_mut(&n) {
+                old.0 = v;
+            }
+        }
+    }
+    stop();
+    assert!(seen.iter().all(|n| *n > 100), "edges by state: {seen:?}");
 }

@@ -6722,7 +6722,7 @@ fn lower_stmts(
             // after it, and a condition is read in its arm, in the arms
             // below it, and in the netlist's own `if`. So here each is a
             // value taken before the first arm (issue 2167).
-            let assigns = assigns_rust_var(&ts, &cx.subst);
+            let assigns = assigned_var(&ts, &cx.subst).is_some();
             let mut i = 0;
             loop {
                 let Some(b) = ts[i + 1..].iter().position(brace) else {
@@ -9597,31 +9597,41 @@ fn reads_rust_var(ts: &[TokenTree], subst: &[(String, String)]) -> bool {
     })
 }
 
-/// Whether a statement in `ts`, at any depth, is `x = e` of a `let mut`
-/// from outside of `ts`: one that a block of `ts` binds is that block's.
-fn assigns_rust_var(ts: &[TokenTree], subst: &[(String, String)]) -> bool {
-    ts.iter().any(|t| {
-        let TokenTree::Group(g) = t else { return false };
+/// The first name that a statement in `ts`, at any depth, assigns to,
+/// `x = e`, of the `let mut`s from outside of `ts`, and where: one that a
+/// block of `ts` binds is that block's.
+fn assigned_var(
+    ts: &[TokenTree],
+    subst: &[(String, String)],
+) -> Option<(String, Span)> {
+    let assigned = |st: &[TokenTree], seen: &[(String, String)]| match st {
+        [x @ TokenTree::Ident(_), TokenTree::Punct(eq), ..]
+            if eq.as_char() == '='
+                && eq.spacing() == Spacing::Alone
+                && reads_rust_var(std::slice::from_ref(x), seen) =>
+        {
+            Some((x.to_string(), x.span()))
+        }
+        _ => None,
+    };
+    if let Some(found) = assigned(ts, subst) {
+        return Some(found);
+    }
+    ts.iter().find_map(|t| {
+        let TokenTree::Group(g) = t else { return None };
         let inner: Vec<TokenTree> = g.stream().into_iter().collect();
         if g.delimiter() != Delimiter::Brace {
-            return assigns_rust_var(&inner, subst);
+            return assigned_var(&inner, subst);
         }
         let mut seen = subst.to_vec();
-        stmts_of(&inner).iter().any(|st| match st.as_slice() {
-            [x @ TokenTree::Ident(_), TokenTree::Punct(eq), ..]
-                if eq.as_char() == '='
-                    && eq.spacing() == Spacing::Alone
-                    && reads_rust_var(std::slice::from_ref(x), &seen) =>
-            {
-                true
-            }
+        stmts_of(&inner).iter().find_map(|st| match st.as_slice() {
             [l, m, TokenTree::Ident(x), ..]
                 if is_ident(l, "let") && is_ident(m, "mut") =>
             {
                 seen.retain(|(n, _)| *n != x.to_string());
-                false
+                None
             }
-            st => assigns_rust_var(st, &seen),
+            st => assigned_var(st, &seen),
         })
     })
 }

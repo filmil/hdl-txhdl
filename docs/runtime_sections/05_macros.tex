@@ -214,7 +214,17 @@ the loop, one drive a turn, where elsewhere it is hoisted to the end
 of the process. What any \code{send} under an \code{if}, in a loop or
 not, reads of a \code{let mut}, in its value or in its condition, is
 read where the \code{send} stands, into a variable of its own
-(issue~2170). An array may be one port among others in a tuple,
+(issue~2170). In a body of several waits the statements of a state that
+has such a variable or a \code{for} are built by running them, in the
+scope of the process, before the statements of the states are put
+together, and what an output or a channel reads of the variable is read
+where it is set (issue~2163). The condition of an \code{if} with a wait
+inside reads its names where that \code{if} stands, also for what follows
+the \code{if} (issue~2196). A \code{let mut} from before such an
+\code{if} is not assigned or bound again under it, and after it the
+name is not known any more; that is refused, and so is an output or a
+\code{send} in an unrolled \code{for} (issues~2174 and~2175). An array
+may be one port among others in a tuple,
 and a unit of units passes an array port its ends as
 \code{[a, b, c]}, joined in order to \code{x\_0} to \code{x\_2}. An
 index is a number where \code{lowered} runs, so a constant may use

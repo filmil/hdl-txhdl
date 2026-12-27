@@ -3540,7 +3540,7 @@ impl<
                                         // third: the sum over 255, and the
                                         // mask. A pixel that only tests
                                         // depth needs neither.
-                                        if son.to_bool() {
+                                        if self.son.get().to_bool() {
                                             let s = self.srcq.get();
                                             let d = self.dcol.get();
                                             let f = self.fsq.get();

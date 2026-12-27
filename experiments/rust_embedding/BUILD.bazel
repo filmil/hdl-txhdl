@@ -123,6 +123,13 @@ rust_binary(
         "probe_pipeline_latency",      # the macro's own message (#1888)
         "probe_hidden_for",            # the macro's own message (#1888)
         "probe_hidden_held",           # the macro's own message (#1888)
+        "probe_let_self_wait",         # the macro's own message (#2179)
+        "probe_mut_wait_if",           # the macro's own message (#2174)
+        "probe_for_output",            # the macro's own message (#2175)
+        "probe_for_send",              # the macro's own message (#2175)
+        "probe_let_mut_self_wait",     # the macro's own message (#2179)
+        "probe_cond_old_let",          # the macro's own message (#2196)
+        "probe_until_old_let",         # the macro's own message (#2196)
         "probe_local_bound",           # the macro's own message (#2158)
     ]
 ]
