@@ -71,9 +71,13 @@ comes first, at the width it needs, and \code{.raw()} last:
 
 A number shifted by a value, \code{1 << i.raw()}, has no width either. It
 takes one from what it is driven into, or from the integer it masks,
-\code{x.raw() \& (1 << i.raw())}. Anywhere else it is refused, and so is a
-number shifted right, and a mask, \code{(1 << i.raw()) - 1}. A typed number
-says the width, and the mask is then computed at it:
+\code{x.raw() \& (1 << i.raw())}. So does what \code{+}, \code{-},
+\code{*}, \code{\&}, \code{|}, \code{\^{}}, \code{!} and \code{<<} compute
+from it and numbers alone, such as the mask \code{(1 << i.raw()) - 1}: their
+low bits are the same at any width (issue~2159). Anywhere else, in a
+comparison, a division, an index or a \code{let}, it is refused, and so is a
+number shifted right, and a mask beside a typed value or into one bit, which
+VHDL does not shift. A typed number says the width there:
 \code{(U::<8>::from(1u8) << (i.raw() as usize)) - 1}.
 
 \lstinputlisting[caption={\code{lib/src/netlist.rs}.},label={lst:r-netlist}]{lib/src/netlist.rs}

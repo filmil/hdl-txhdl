@@ -2186,6 +2186,16 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# A mask, and what else is computed from a shifted number (issue 2159):
+#   bazel run //lib/examples:ex_mask
+rust_binary(
+    name = "ex_mask",
+    srcs = ["ex_mask.rs"],
+    edition = "2021",
+    deps = ["//lib:txhdl"],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # An address map as a trait constant:  bazel run //lib/examples:ex_map
 rust_binary(
     name = "ex_map",
@@ -2911,6 +2921,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_const_mux.rs",
         "ex_raw.rs",
         "ex_index_past.rs",
+        "ex_mask.rs",
 ]
 
 filegroup(

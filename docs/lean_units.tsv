@@ -32,6 +32,7 @@ ex_litfn	crc7	an expression form outside the table	<< as an operand of a nested 
 ex_loop	merge5	admitted	replayed between sources and a sink; output data changed where it offers
 ex_loop	merge	admitted	replayed between sources and a sink; output data changed where it offers
 ex_map	decode	an expression form outside the table	& where a name is required, in the wire hit_l0
+ex_mask	mask	an expression form outside the table	<< as an operand of arithmetic
 ex_mem	scratch	admitted	replayed; four planted copies
 ex_mems	ways	a synchroniser or an array of registers	a synchroniser's registers or an array of registers
 ex_mesh	mesh	admitted	replayed whole, its nodes' channels not compared; a node's column or a node's row changed in the call of its node, or two data joins of node 0's request switch or of its response switch swapped (two ways)
