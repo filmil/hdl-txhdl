@@ -21,8 +21,7 @@
 //! formal tool can prove for every input.
 use txhdl::comp::trace::{stop, Wave};
 use txhdl::comp::{
-    mux, now, set_reset, signal, Clock, DefaultClock, In, Out, Reg, Running,
-    Unit,
+    now, set_reset, signal, Clock, DefaultClock, In, Out, Reg, Running, Unit,
 };
 use txhdl::formal::covered;
 use txhdl::netlist::lean::{lean, lean_replay, Cycle};
@@ -52,12 +51,12 @@ impl Unit for Digit {
             cover!(count == 9, "the count reaches nine");
             let sum = count + step.zext::<4>();
             let over = sum > 9;
-            let next = mux(over, sum - 10, sum);
+            let next = if over { sum - 10 } else { sum };
             if over {
                 check!(next <= 1, "a wrap lands on nought or one");
             }
             with!(self <= {
-                Bit::One ? count: next,
+                count: next,
             });
             value.set(count);
             wrap.set(over);
