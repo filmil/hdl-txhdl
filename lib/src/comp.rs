@@ -1676,6 +1676,35 @@ pub async fn join_all<F: Future<Output = ()>>(fs: impl IntoIterator<Item = F>) {
     .await
 }
 
+/// One process, as it is: what [`join!`](crate::join) makes of its last
+/// argument, so that each is a future of nothing, as [`join2`]'s are.
+#[doc(hidden)]
+pub fn join1<A: Future<Output = ()>>(a: A) -> A {
+    a
+}
+
+/// `join!(a, b, c, ..).await`: any number of processes at once, one or
+/// more, each with its own edges (issue 2236). `join!(a, b, c)` is
+/// `join2(a, join2(b, c))`, in the Rust run and in the netlist, and
+/// `join!(a)` is `a`. It calls itself once per process, so the compiler's
+/// default limit on that, `recursion_limit`, ends it at about 128.
+///
+/// `parallel!` is the one for several waits of one process.
+#[macro_export]
+macro_rules! join {
+    () => {
+        ::core::compile_error!(
+            "`join!` joins nothing: give it one process or more"
+        )
+    };
+    ($a:expr $(,)?) => {
+        $crate::comp::join1($a)
+    };
+    ($a:expr, $($rest:expr),+ $(,)?) => {
+        $crate::comp::join2($a, $crate::join!($($rest),+))
+    };
+}
+
 /// Several waits at once. `parallel!(a, b, ..)` takes two to six
 /// futures, polls every one each step and completes when all have,
 /// with their outputs as a tuple. Two
@@ -1685,8 +1714,8 @@ pub async fn join_all<F: Future<Output = ()>>(fs: impl IntoIterator<Item = F>) {
 /// two edges, because every `.await` is a cycle boundary and a group is
 /// the one way to say that two are not.
 ///
-/// `join2` and `join_all` are the process-level counterpart: they give
-/// each child its own process. `parallel!` stays in one.
+/// `join!`, `join2` and `join_all` are the process-level counterpart: they
+/// give each child its own process. `parallel!` stays in one.
 #[macro_export]
 macro_rules! parallel {
     ($($f:expr),+ $(,)?) => {

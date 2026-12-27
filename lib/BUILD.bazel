@@ -456,6 +456,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# `join!` is the nested `join2` it stands for, in the run and in the
+# netlist (issue 2236).
+rust_test(
+    name = "join_macro_test",
+    srcs = ["tests/join_macro.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # A wire, a register and a memory have one driver: two processes on one, and
 # a channel used twice in a turn, are refused (issues 2183, 2186 and 2198).
 rust_test(

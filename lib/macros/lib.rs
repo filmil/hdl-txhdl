@@ -7757,6 +7757,7 @@ fn lower_structural(
             continue;
         }
         // A join of the children: every `self.FIELD.run(ins, outs)`.
+        outside::join_of_children(&ts)?;
         let mut calls: Vec<(String, Group, Span)> = Vec::new();
         find_runs(&ts, &mut calls);
         let mut arrays: Vec<(String, String, Group, Span)> = Vec::new();
@@ -8335,7 +8336,7 @@ fn lower_structural(
     if instances.is_empty() {
         return Err(err(
             body.span(),
-            "run must be a `loop`, or `join2` of loops, or a join of the \
+            "run must be a `loop`, or `join!` of loops, or a join of the \
              children's `run`",
         ));
     }
@@ -8391,7 +8392,7 @@ fn find_runs(ts: &[TokenTree], out: &mut Vec<(String, Group, Span)>) {
 /// or a loop of several
 /// waits, some of them under `if`, which lowers to a state machine with
 /// a state per wait (a loop whose only wait is under `if` is refused);
-/// or a `join2` of such loops, or of the children's
+/// or a `join!` or `join2` of such loops, or of the children's
 /// `run`, for a unit of units. A `for` over a fixed range is unrolled,
 /// and one whose body waits is a counted loop. Inside, `let` names a
 /// wire, `with!`, `when!`, `case!` and Rust's `if` and `match` choose
@@ -8844,7 +8845,7 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     }
     // Every `loop` in run's body is a process: one, or several under
-    // `join2(async { loop .. }, async { loop .. })`.
+    // `join!(async { loop .. }, async { loop .. })` or `join2(..)`.
     fn find_loops(ts: &[TokenTree], out: &mut Vec<Group>) {
         let mut i = 0;
         while i < ts.len() {
@@ -8887,6 +8888,12 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
         }
     } else if let Err(e) = outside::check(&ft) {
         return e;
+    }
+    for l in &loops {
+        let ts: Vec<TokenTree> = l.stream().into_iter().collect();
+        if let Err(e) = outside::no_join_in(&ts) {
+            return e;
+        }
     }
     // `let` names that became wires of the netlist, with what drives
     // each; a name bound twice gets a numbered second wire.
@@ -9566,7 +9573,7 @@ fn answering_reset(toks: &[TokenTree]) -> Vec<TokenTree> {
 /// `::txhdl::comp::restart_on_reset`, so a reset sends the process back
 /// to its first wait, as the netlist's `at_wait` does (issue 1883). The
 /// loops are the ones `find_loops` reads for the netlist, every `loop`
-/// in `run` under `join2` or not, and of those the ones the lowering
+/// in `run` under a join or not, and of those the ones the lowering
 /// makes a state machine.
 fn restarting_on_reset(toks: &[TokenTree]) -> Vec<TokenTree> {
     fn wrap(ts: Vec<TokenTree>) -> Vec<TokenTree> {
@@ -9856,6 +9863,13 @@ fn find_array_runs(
 
 /// `self.F.iter_mut().enumerate().map(|(i, c)| c.run(ARGS))`, read.
 fn array_run(ts: &[TokenTree]) -> Option<(String, String, Group, Span)> {
+    // The commas rustfmt writes when it breaks the line, after the argument
+    // of `join_all` and after the closure below: with one of them the
+    // children were left out of the netlist, unsaid (issue 2236).
+    let ts = match ts {
+        [rest @ .., TokenTree::Punct(p)] if p.as_char() == ',' => rest,
+        _ => ts,
+    };
     let dot = |k: usize| punct_at(ts, k, '.');
     let empty = |k: usize| {
         matches!(ts.get(k), Some(TokenTree::Group(g))
@@ -9882,6 +9896,9 @@ fn array_run(ts: &[TokenTree]) -> Option<(String, String, Group, Span)> {
         return None;
     };
     let mut c: Vec<TokenTree> = m.stream().into_iter().collect();
+    if c.len() > 1 && punct_at(&c, c.len() - 1, ',') {
+        c.pop();
+    }
     // `| (i, v) | v . run (ARGS)`, or the call in braces, as rustfmt
     // writes a closure whose call runs over a line.
     if let [a, b, d, TokenTree::Group(body)] = c.as_slice() {

@@ -243,6 +243,14 @@ Those expected to fail are tagged `manual`.
 | `probe_loop_cfg` | May a loop have a `#[cfg(..)]`? | **Refused:** the same message. The attributes of a lint, `#[allow(..)]` and its like, are taken |
 | `probe_join_no_await` | May a join of loops go without its `.await`? | **Refused:** ``has no `.await`, so the Rust run would not run it`` |
 | `probe_join_no_block` | May an argument of a join be something else than an `async` block? | **Refused:** ``stands beside a loop in a join, and is no `async` block with a loop of its own`` |
+| `probe_join_macro_nothing` | Does `join!()` join nothing? | **Refused:** `` `join!` joins nothing: give it one process or more`` (issue 2236) |
+| `probe_join_macro_no_await` | May a `join!` of loops go without its `.await`? | **Refused:** ``has no `.await`, so the Rust run would not run it`` |
+| `probe_join_macro_kids` | And a `join!` of children? | **Refused:** the same message. With `join2` it is not refused yet (issue 2238) |
+| `probe_join_macro_beside` | May something else than a child stand beside one, `join2(self.a.run(d, q), join!(count()))`? | **Refused:** `` `count()` stands in a join of children and is none: the netlist would not have it`` |
+| `probe_join_macro_block` | May a `join!` of children stand in a block? | **Refused:** `` `join!` stands inside something else: in a unit of units it is a statement of `run` ``, or an argument of another join. Its `.await` would not be looked for |
+| `probe_join_macro_child` | May a child's `run` stand beside a loop in a `join!`? | **Refused:** `` `self.kid.run(..)` stands beside a loop``, as with `join2` |
+| `probe_join_macro_method` | May a method that is a process in the Rust run stand there? | **Refused:** ``stands beside a loop in a join, and is no `async` block with a loop of its own`` |
+| `probe_join_macro_in_loop` | May a `join!` stand in the body of a loop? | **Refused:** `` `join!` stands in a loop, and a loop is one process of the netlist``. It would be left out of the netlist, as `println!` is |
 | `probe_wide` | Is a `U<200>`, wider than the `u128` it is kept in, refused? | **Yes**: `error[E0080]: evaluation panicked: a U<N> is at most 128 bits wide`, where such a value is made, or a struct holding one is laid out |
 | `probe_macro_in_macro` | Does `#[lower]` written by a macro's output expand, and does a port's field, `p.tag`, lower? | **Yes** to both: the unit lowers, and the field is the slice of the port's data the value's layout gives it |
 | `probe_reserved_field` | Is a field named for a target's reserved word, a register called `next`, refused? | **Yes**, at the field: ``error: field `next` is a reserved word of VHDL: the netlist names it as written and would not analyse, so rename it (see issue 77)`` |
