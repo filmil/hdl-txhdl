@@ -989,6 +989,18 @@ impl<C: Clock> Reg<Bit, C> {
         self.get().to_bool()
     }
 }
+// Each of them as the condition of an `if` under `#[lower]` (issue 2212).
+macro_rules! conditions {
+    ($($t:ident),*) => { $(
+        impl<C: Clock> crate::types::Condition for $t<Bit, C> {
+            #[inline(always)]
+            fn holds(&self) -> bool {
+                self.get().to_bool()
+            }
+        }
+    )* };
+}
+conditions!(Reg, In, Wire);
 // A truth value on the left of a register of a bit: `ok & self.busy`.
 macro_rules! bool_reg_ops {
     ($($tr:ident $f:ident),*) => { $(

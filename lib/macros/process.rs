@@ -20,7 +20,8 @@ use super::outside::{
     bare, is_group, is_lint, join_at, names_self, shown, word,
 };
 use super::{
-    err, fn_run, is_ident, named, punct_at, restarting, split_commas, text_of,
+    condition, err, fn_run, is_ident, named, punct_at, restarting,
+    split_commas, text_of,
 };
 use proc_macro::{Delimiter, Group, Literal, Span, TokenStream, TokenTree};
 
@@ -35,6 +36,8 @@ struct ProcessFn {
     /// Why it cannot be read as a process, if it cannot.
     fault: Option<String>,
     params: Vec<String>,
+    /// Whether it is a `const fn`.
+    of_const: bool,
     body: Vec<TokenTree>,
     /// The parameters and the body as text with no spaces.
     text: String,
@@ -168,7 +171,25 @@ pub(crate) fn lower_impl(toks: &[TokenTree]) -> TokenStream {
     }
     let mut out: Vec<TokenTree> = toks[..toks.len() - 1].to_vec();
     out.push(braces(bt.into_iter().collect(), body.span()));
-    out.into_iter().collect()
+    with_conditions(out).into_iter().collect()
+}
+
+/// The tokens of an `impl` with a `Bit` taken by each `if` in the bodies of
+/// its functions (issue 2212), but for a `const fn`.
+pub(crate) fn with_conditions(mut toks: Vec<TokenTree>) -> Vec<TokenTree> {
+    let Some(TokenTree::Group(body)) = toks.last().cloned() else {
+        return toks;
+    };
+    let mut bt: Vec<TokenTree> = body.stream().into_iter().collect();
+    for f in functions(&bt, "", true) {
+        if !f.of_const {
+            let ts = condition::wrapped(f.body.into_iter().collect());
+            bt[f.at] = braces(ts, bt[f.at].span());
+        }
+    }
+    toks.pop();
+    toks.push(braces(bt.into_iter().collect(), body.span()));
+    toks
 }
 
 impl Reader<'_> {
@@ -781,6 +802,7 @@ fn functions(ts: &[TokenTree], ty: &str, marked: bool) -> Vec<ProcessFn> {
             marked,
             fault,
             params,
+            of_const: ts[from..k].iter().any(|t| is_ident(t, "const")),
             body: body.stream().into_iter().collect(),
             text,
             at,

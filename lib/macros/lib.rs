@@ -1260,6 +1260,7 @@ mod seq;
 // The arguments of a `macro_rules!` that a macro here reads (issue 2189).
 mod groups;
 
+mod condition;
 mod outside;
 mod process;
 // `#[named_type_params]`: type parameters given by name (#1899).
@@ -8406,6 +8407,11 @@ fn find_runs(ts: &[TokenTree], out: &mut Vec<(String, Group, Span)>) {
 /// same file in an `impl` of the unit's own under `#[lower]`, which makes
 /// its loops restart on a reset as those in `run` do (issue 2237).
 ///
+/// The condition of an `if` in what stands under the attribute may be a
+/// `Bit`, `if a & b { .. }`, or a register, a wire or an input of one, as
+/// well as a `bool` (issue 2212). In code outside of it, a test bench say, an `if` is
+/// Rust's own and takes a `bool`: `if x.to_bool() { .. }`.
+///
 /// On a function, `#[lower]` makes it one the lowering inlines at every
 /// call. Constants of the configuration are evaluated when `lowered`
 /// runs, so a generic unit lowers once per build.
@@ -8424,7 +8430,9 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
         _ => None,
     });
     if first.as_deref() == Some("fn") {
-        let mut out = item.clone();
+        // The function that Rust compiles takes a `Bit` in an `if` (issue
+        // 2212); its lowering is read from it as it is written.
+        let mut out = condition::in_fn(item.clone());
         if let Some(c) = companion(&item) {
             if let Ok(ts) = c.parse::<TokenStream>() {
                 out.extend(ts);
@@ -9382,6 +9390,11 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
     // `#[unregistered]` is read above, for the netlist; the Rust that
     // runs makes the channel with `chan_unregistered` (issue 1293).
     let item = unregistered_rust(item);
+    // An `if` takes a `Bit` in what Rust compiles (issue 2212). Last, since
+    // the reset's rewrite counts the waits in the code as it is written.
+    let item: Vec<TokenTree> = item.into_iter().collect();
+    let item: TokenStream =
+        process::with_conditions(item).into_iter().collect();
     let toks: Vec<TokenTree> = item.clone().into_iter().collect();
     // `impl Unit for X`, the ports named once, in `run`: the header
     // takes them from there.
