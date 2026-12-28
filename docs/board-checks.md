@@ -83,7 +83,10 @@ It uploads `//tools/boards`, the table and the bitstream into a directory of the
 It then runs OpenOCD once: the cable opened by that number, the FPGA's DNA read, compared with the table, and the bitstream loaded only if it agrees.
 The DNA is read by FUSE_DNA, `110010`, which UG470 (v1.17), AMD's 7 Series configuration guide, lists in Table 10-2 as "Read 64-bit Device DNA value", and whose 64 bits, bit 0 first, chapter 5 describes under "JTAG Access to Device DNA and Identifier": bits 63 to 7 are the 57-bit Device DNA.
 It is not XSC_DNA, `010111`, which the guide says needs ISC_ENABLE first, and ISC_ENABLE "stops an FPGA design": a check that found the wrong board would already have stopped what runs on it.
-The guide does not say whether FUSE_DNA needs ISC_ENABLE; it is sent without, and the first read on the board shows whether that gives a word.
+The guide does not say whether FUSE_DNA needs ISC_ENABLE; it is sent without.
+On a200t-1 that gives a word, the same in three reads, not all zeros or ones, and the third read was made while the counter design ran: the run went on through it.
+Its count of cycles shows that the design was not restarted, and that it still answered shows that it was not halted for good; a short halt would show in neither, and it was this one design on this one board.
+That the word differs from board to board has not been shown: the second board's read will show it, and an equal word there would mean that this check does not tell boards apart.
 The table keeps the 64-bit FUSE_DNA word, as `boards` prints it, which is not the word OpenOCD's own `fpga/xilinx-dna.cfg` prints from XSC_DNA.
 A board whose DNA is `unknown` in the table is not loaded at all.
 Its DNA is read, with the server owner's go, by
@@ -94,8 +97,8 @@ bazel run //tools/boards:dna -- --board=NAME
 
 which opens the cable by its serial number, reads the word and prints it for the table, and loads nothing.
 A word of all zeros or all ones is what a scan gives when nothing was read, so `dna` says no DNA was read, the table refuses such a word, and a load that reads one stops.
-The first read of a board is made three times before its word goes into the table: twice, which must give the same word, and once more while a design runs whose LED blinks or whose counter counts on the serial port, which must go on through the read.
-That shows both that the word is the board's and that FUSE_DNA, sent without ISC_ENABLE, does not stop the design.
+The first read of each new board is made three times before its word goes into the table: twice, which must give the same word, and once more while a design runs whose LED blinks or whose counter counts on the serial port or over Ethernet, which must give the same word again and go on through the read.
+That shows that the read repeats, and that this design went on through it.
 
 Every programming target then takes the same two arguments, kept in an array so the device pattern reaches Vivado unexpanded:
 

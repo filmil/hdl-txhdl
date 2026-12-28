@@ -37,8 +37,10 @@
 //! XSC_DNA, `010111`, which needs ISC_ENABLE first, and ISC_ENABLE
 //! "stops an FPGA design": a check that finds the wrong board must not
 //! have stopped what runs on it. The guide does not say whether FUSE_DNA
-//! needs ISC_ENABLE; the first read on the board shows it. The table
-//! keeps the 64-bit word as this read prints it.
+//! needs ISC_ENABLE. On a200t-1 it gives a word without it, the same in
+//! three reads, and a counter design went on through the third
+//! (docs/board-checks.md). The table keeps the 64-bit word as this read
+//! prints it.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
