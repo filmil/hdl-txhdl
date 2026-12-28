@@ -259,6 +259,10 @@ impl<const I: usize> Unit for Timer<I> {
                 // zero would fire at once (issue 419).
                 rst ? mtimecmp: U::<64>::from(u64::MAX),
                 rst ? mtimecmp1: U::<64>::from(u64::MAX),
+                // The reset empties the bus's channels, so the beat of a
+                // write taken before it never comes, and nobody waits for
+                // the rest of a refused read (issue 2289).
+                rst ? { pend: U::<1>::from(0u8), rleft: U::<8>::from(0u8) },
             });
             // A read's first beat as it is taken, or a refused burst's
             // next: never both, since a burst being refused takes no
@@ -293,9 +297,9 @@ impl<const I: usize> Unit for Timer<I> {
 #[cfg(test)]
 mod tests {
     use super::Timer;
-    use txhdl::comp::{chan, signal, DefaultClock, Running, Unit};
+    use txhdl::comp::{chan, set_reset, signal, DefaultClock, Running, Unit};
     use txhdl::types::{Bit, U};
-    use txhdl_parts::bus::axi::{PerPort, PerReq, W};
+    use txhdl_parts::bus::axi::{PerPort, PerReq, Resp, W};
 
     /// Write `data` at `off` in the timer's window, then read `off`:
     /// what the read answered, and `msip` after both.
@@ -384,6 +388,110 @@ mod tests {
             (0xc004, 0x0000_002a),
         ] {
             assert_eq!(write_then_read_both(off, v), (v, false, false));
+        }
+    }
+
+    /// What the timer answers after a reset that begins at step `from` and
+    /// lasts `len` steps: each answer's identifier, and a read's word if it
+    /// was not refused. Before the reset the timer gets a write of hart 0's
+    /// compare, whose beat comes two steps after its address, or a read burst
+    /// of four, which it refuses beat by beat. After the reset it gets a read
+    /// of the count as 2, a write of the compare as 3 and a read of that as 0.
+    fn after_a_reset(
+        burst: bool,
+        from: usize,
+        len: usize,
+    ) -> Vec<(u8, Option<u32>)> {
+        const COMPARE: u32 = 0x0200_4000;
+        const COUNT: u32 = 0x0200_bff8;
+        let mut t = Timer::<2>::default();
+        let (req_tx, req) = chan::<PerReq![ADDR = 32, ID = 2], DefaultClock>();
+        let (w_tx, w) = chan();
+        let (ans, ans_rx) = chan();
+        let (r, r_rx) = chan();
+        let (rst_out, rst) = signal::<Bit, DefaultClock>();
+        let (tirq, _tirq) = signal::<Bit, DefaultClock>();
+        let (sirq, _sirq) = signal::<Bit, DefaultClock>();
+        let (time, _time) = signal::<U<64>, DefaultClock>();
+        let (tirq1, _tirq1) = signal::<Bit, DefaultClock>();
+        let (sirq1, _sirq1) = signal::<Bit, DefaultClock>();
+        let port = PerPort { req, w, ans, r };
+        let mut sim =
+            Running::new(t.run(port, (rst, tirq, sirq, time, tirq1, sirq1)));
+        let ask = |read, id: u8, addr: u32, len: u8| PerReq {
+            read: Bit::from_bool(read),
+            id: U::from(id),
+            addr: U::from(addr),
+            len: U::from(len),
+            size: U::from(2u8),
+            ..PerReq::default()
+        };
+        let beat = |data: u32| W {
+            data: U::from(data),
+            strb: U::from(0xfu8),
+            last: Bit::One,
+        };
+        for step in 0..from {
+            match step {
+                2 if burst => req_tx.send(ask(true, 1, COUNT, 3)),
+                2 => req_tx.send(ask(false, 1, COMPARE, 0)),
+                4 if !burst => w_tx.send(beat(5)),
+                _ => {}
+            }
+            sim.cycle();
+            let _ = (ans_rx.recv(), r_rx.recv());
+        }
+        // The line and the run's own reset, which empties the channels, as
+        // the one line does in the netlist.
+        rst_out.set(Bit::One);
+        set_reset(true);
+        for _ in 0..len {
+            sim.cycle();
+        }
+        rst_out.set(Bit::Zero);
+        set_reset(false);
+        let mut got = Vec::new();
+        for step in 0..40 {
+            match step {
+                10 => req_tx.send(ask(true, 2, COUNT, 0)),
+                20 => {
+                    req_tx.send(ask(false, 3, COMPARE, 0));
+                    w_tx.send(beat(7));
+                }
+                30 => req_tx.send(ask(true, 0, COMPARE, 0)),
+                _ => {}
+            }
+            sim.cycle();
+            if let Some(a) = ans_rx.recv() {
+                assert!(a.resp == Resp::Okay, "the write was refused");
+                got.push((a.id.raw() as u8, None));
+            }
+            if let Some(b) = r_rx.recv() {
+                let word = (b.resp == Resp::Okay).then(|| b.data.raw() as u32);
+                got.push((b.id.raw() as u8, word));
+            }
+        }
+        got
+    }
+
+    /// A reset leaves nothing waiting in the timer, wherever it meets a
+    /// write or a refused read burst, and however long it is (issue 2289): a
+    /// write that waited for its beat waited for ever, and no read was
+    /// taken after it.
+    #[test]
+    fn a_reset_leaves_nothing_waiting() {
+        for (burst, len, from) in [false, true]
+            .into_iter()
+            .flat_map(|b| [1, 2, 1000].map(|len| (b, len)))
+            .flat_map(|(b, len)| (0..12).map(move |from| (b, len, from)))
+        {
+            let got = after_a_reset(burst, from, len);
+            let at = format!("burst {burst}, {len} steps from {from}: {got:?}");
+            // The count began again with the reset.
+            assert!(
+                matches!(got[..], [(2, Some(0..20)), (3, None), (0, Some(7))]),
+                "{at}"
+            );
         }
     }
 }
