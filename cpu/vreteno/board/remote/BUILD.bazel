@@ -63,6 +63,8 @@ sh_binary(
     name = "serial",
     srcs = ["serial.sh"],
     data = [
+        "//tools/boards",
+        "//tools/boards:boards.txt",
         ":serial_bin",
         "@bazel_tools//tools/bash/runfiles",
     ],
@@ -100,6 +102,8 @@ sh_binary(
     name = "load",
     srcs = ["load.sh"],
     data = [
+        "//tools/boards",
+        "//tools/boards:boards.txt",
         ":load_bin",
         "@bazel_tools//tools/bash/runfiles",
     ],
@@ -115,6 +119,8 @@ sh_binary(
     name = "demos",
     srcs = ["demos.sh"],
     data = [
+        "//tools/boards",
+        "//tools/boards:boards.txt",
         ":load",
         "//docs:demos.tsv",
         "@bazel_tools//tools/bash/runfiles",
@@ -134,6 +140,8 @@ sh_binary(
     name = "nightly",
     srcs = ["nightly.sh"],
     data = [
+        "//tools/boards",
+        "//tools/boards:boards.txt",
         "nightly_lib.sh",
         ":demos",
         ":load",
@@ -141,6 +149,15 @@ sh_binary(
         "@bazel_tools//tools/bash/runfiles",
     ],
     tags = ["manual"],
+)
+
+# --board and --port of the serial script against a table of two, with
+# a false ssh (HDL/txhdl#2254).
+sh_test(
+    name = "board_args_test",
+    srcs = ["board_args_test.sh"],
+    data = [":serial"],
+    env = {"SERIAL": "$(rootpath :serial)"},
 )
 
 # The nightly's readers and its diff, on logs a board session kept.

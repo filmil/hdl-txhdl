@@ -1,0 +1,81 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# The boards on the board server, and a load that checks it reaches the
+# board it means (HDL/txhdl#2254). boards.txt is the one table; the
+# board scripts ask `boards get` for a board's fields, and `boards load`
+# opens a board's JTAG cable by its serial number and loads only after
+# the FPGA's DNA agrees with the table.
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+package(default_visibility = ["//visibility:public"])
+
+exports_files(["boards.txt"])
+
+rust_binary(
+    name = "boards",
+    srcs = [
+        "main.rs",
+        "tests.rs",
+    ],
+    compile_data = ["boards.txt"],
+    edition = "2021",
+)
+
+# The table, the rule of no default once there are two, and the load
+# against a false OpenOCD and a false sysfs: a DNA that agrees, one that
+# does not, a missing cable, two cables with one serial number, a board
+# whose DNA is unknown, and the first read of a DNA; and the script
+# itself run by the pinned OpenOCD's Tcl, with the commands that would
+# reach a cable logged instead.
+rust_test(
+    name = "boards_test",
+    compile_data = ["boards.txt"],
+    crate = ":boards",
+    data = ["//third_party/openocd"],
+    edition = "2021",
+    env = {"OPENOCD": "$(rootpath //third_party/openocd)"},
+)
+
+# The checked load on the board server: `boards`, the table and the
+# bitstream uploaded, and `boards load` run there. Needs the board token
+# and the server owner's go, as every load.
+#
+#   bazel run //tools/boards:load -- --board=NAME --bit=FILE
+sh_binary(
+    name = "load",
+    srcs = ["load.sh"],
+    data = [
+        ":boards",
+        "boards.txt",
+        "@bazel_tools//tools/bash/runfiles",
+    ],
+    tags = ["manual"],
+)
+
+# The first read of a board's DNA, for the table: the same upload, and
+# `boards dna` in place of the load. Needs the server owner's go.
+#
+#   bazel run //tools/boards:dna -- --board=NAME
+sh_binary(
+    name = "dna",
+    srcs = ["load.sh"],
+    args = ["--dna"],
+    data = [
+        ":boards",
+        "boards.txt",
+        "@bazel_tools//tools/bash/runfiles",
+    ],
+    tags = ["manual"],
+)
+
+# The remote load against a false server, whose ssh and scp run here:
+# a directory of each call's own, nothing left behind, and no upload
+# when the table has two boards and no --board is given.
+sh_test(
+    name = "load_test",
+    srcs = ["load_test.sh"],
+    data = [":load"],
+    env = {"LOAD": "$(rootpath :load)"},
+)

@@ -14,7 +14,26 @@
 set hostport [expr {[info exists ::env(HOSTPORT)] ? $::env(HOSTPORT) : "localhost:3122"}]
 open_hw_manager
 connect_hw_server -url $hostport
-current_hw_target [get_hw_targets */xilinx_tcf/Digilent/*]
+# The cable: the one whose serial number JTAG_SERIAL gives (`bazel run
+# //tools/boards -- --table=... get --board=NAME jtag_serial`), or the
+# only Digilent cable there is. Never one of two (HDL/txhdl#2254).
+set want "*"
+if {[info exists ::env(JTAG_SERIAL)]} {
+    # An empty number, from a command that failed, would match every
+    # cable: it is refused.
+    if {[string trim $::env(JTAG_SERIAL)] eq ""} {
+        puts "jtag: JTAG_SERIAL is empty"
+        exit 1
+    }
+    set want "$::env(JTAG_SERIAL)*"
+}
+set targets [get_hw_targets -quiet */xilinx_tcf/Digilent/$want]
+if {[llength $targets] != 1} {
+    puts "jtag: [llength $targets] cables match */xilinx_tcf/Digilent/$want;\
+          set JTAG_SERIAL to the board's cable"
+    exit 1
+}
+current_hw_target $targets
 open_hw_target
 set dev [lindex [get_hw_devices] 0]
 current_hw_device $dev

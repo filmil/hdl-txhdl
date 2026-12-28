@@ -52,11 +52,60 @@ Every target below reaches it over ssh, so the only thing to start by hand is th
 bazel run //cpu/vreteno/board/remote:hw_server     # leave it running
 ```
 
+### Which board
+
+The boards on the server are listed in one file, `tools/boards/boards.txt`: for each, its name, its FPGA's device DNA, the serial number of its JTAG cable, its serial port by `/dev/serial/by-id`, and the network interface of its Ethernet port (#2254).
+`//tools/boards` reads it.
+These ask it for a board: `//cpu/vreteno/board/remote:serial`, `:load`, `:demos` and `:nightly`, and `//tools/boards:load` and `:dna`; each takes `--board=NAME`.
+`serial` and `load` take `--port=PATH` as well, which needs no table alone, and must be the named board's port with `--board`.
+The JTAG probes `board/jtag/probe.tcl` and `dm_probe.tcl`, and `tools/openocd/ax7a200.cfg`, do not read the table: they take the cable's serial number as `JTAG_SERIAL`, below.
+`demos` and `nightly` reach the board's Ethernet port at 192.168.1.50, which the server routes through `fpga-a200t-eth0`, so they refuse a board on any other interface until a second board has addresses of its own.
+With one board in the table it may be left out; with two it must be given, and a script without it stops and prints the names, since with two cables and two serial ports on one server nothing may be guessed.
+One field is printed by
+
+```sh
+bazel run //tools/boards -- --table=$PWD/tools/boards/boards.txt get --board=NAME jtag_serial
+```
+
+Vivado names a Digilent cable's target by the cable's serial number, so the programming targets of `rules_vivado`, which take `--device` as a pattern for `get_hw_targets`, reach one cable by that number.
+They do not read the DNA, so for them the cable's number is the only check.
+`board/jtag/probe.tcl` and `dm_probe.tcl` take the number from `JTAG_SERIAL` in the environment, refuse it empty, and stop unless exactly one cable matches.
+`tools/openocd/ax7a200.cfg` takes it as `-c "set JTAG_SERIAL <number>"` before `-f`, and refuses to run without it or with it empty.
+
+The load that checks it has the right board is
+
+```sh
+bazel run //tools/boards:load -- --board=NAME --bit=FILE
+```
+
+It uploads `//tools/boards`, the table and the bitstream into a directory of the call's own on the server, so that two loads at once cannot swap their bitstreams, runs `boards load` there, and removes the directory.
+`boards load` finds the board's cable among the attached USB devices by its serial number, and refuses when none has it or when two attached cables share one, since OpenOCD could then open either.
+It then runs OpenOCD once: the cable opened by that number, the FPGA's DNA read, compared with the table, and the bitstream loaded only if it agrees.
+The DNA is read by FUSE_DNA, `110010`, which UG470 (v1.17), AMD's 7 Series configuration guide, lists in Table 10-2 as "Read 64-bit Device DNA value", and whose 64 bits, bit 0 first, chapter 5 describes under "JTAG Access to Device DNA and Identifier": bits 63 to 7 are the 57-bit Device DNA.
+It is not XSC_DNA, `010111`, which the guide says needs ISC_ENABLE first, and ISC_ENABLE "stops an FPGA design": a check that found the wrong board would already have stopped what runs on it.
+The guide does not say whether FUSE_DNA needs ISC_ENABLE; it is sent without, and the first read on the board shows whether that gives a word.
+The table keeps the 64-bit FUSE_DNA word, as `boards` prints it, which is not the word OpenOCD's own `fpga/xilinx-dna.cfg` prints from XSC_DNA.
+A board whose DNA is `unknown` in the table is not loaded at all.
+Its DNA is read, with the server owner's go, by
+
+```sh
+bazel run //tools/boards:dna -- --board=NAME
+```
+
+which opens the cable by its serial number, reads the word and prints it for the table, and loads nothing.
+A word of all zeros or all ones is what a scan gives when nothing was read, so `dna` says no DNA was read, the table refuses such a word, and a load that reads one stops.
+The first read of a board is made three times before its word goes into the table: twice, which must give the same word, and once more while a design runs whose LED blinks or whose counter counts on the serial port, which must go on through the read.
+That shows both that the word is the board's and that FUSE_DNA, sent without ISC_ENABLE, does not stop the design.
+
 Every programming target then takes the same two arguments, kept in an array so the device pattern reaches Vivado unexpanded:
 
 ```sh
-PROG=(--hostport localhost:3122 --device '*/xilinx_tcf/Digilent/*')
+SERIAL=$(bazel run //tools/boards -- --table=$PWD/tools/boards/boards.txt get jtag_serial)
+PROG=(--hostport localhost:3122 --device "*/xilinx_tcf/Digilent/${SERIAL:?}*")
 ```
+
+With two boards, `get --board=NAME jtag_serial`; the OpenOCD commands below take the same `$SERIAL`.
+`${SERIAL:?}` stops the line when `SERIAL` is empty, as it is when the command before it failed, since an empty number would match every cable.
 
 The serial line is watched with `bazel run //cpu/vreteno/board/remote:serial -- --seconds=60`.
 A program is sent down it with `bazel run //cpu/vreteno/board/remote:load -- --image=$PWD/<image> --seconds=<n>`, which prints what the board answers for that long.
@@ -101,7 +150,7 @@ It names the cable `Digilent USB Device`, as this board's FT232H enumerates; the
 bazel run //cpu/vreteno:vreteno_board_boot_prog -- "${PROG[@]}"
 ssh $TXHDL_BOARD_SERVER "pkill -f 'bin/[h]w_server -stcp'"
 scp tools/openocd/ax7a200.cfg $TXHDL_BOARD_SERVER:/tmp/txhdl-ax7a200.cfg
-ssh $TXHDL_BOARD_SERVER openocd -f /tmp/txhdl-ax7a200.cfg -c "'\
+ssh $TXHDL_BOARD_SERVER openocd -c "'set JTAG_SERIAL ${SERIAL:?}'" -f /tmp/txhdl-ax7a200.cfg -c "'\
   init; halt; \
   echo \"state [xc7.cpu curstate]\"; echo [capture {reg pc}]; \
   echo [capture {mdw 0x1000 4}]; step; echo \"stepped [capture {reg pc}]\"; \
@@ -121,7 +170,7 @@ OpenOCD binds its gdb port to the server's own loopback, so only the forward rea
 In one terminal, OpenOCD on the server with the forward, left running:
 
 ```sh
-ssh -L 3333:localhost:3333 $TXHDL_BOARD_SERVER openocd -f /tmp/txhdl-ax7a200.cfg -c "'\
+ssh -L 3333:localhost:3333 $TXHDL_BOARD_SERVER openocd -c "'set JTAG_SERIAL ${SERIAL:?}'" -f /tmp/txhdl-ax7a200.cfg -c "'\
   bindto 127.0.0.1; gdb_port 3333; init'" 2>&1 | tee board-872-openocd.log
 ```
 
@@ -542,7 +591,7 @@ Stop the serial watcher by its pid on the server, then stop `hw_server` as in se
 ```sh
 ssh $TXHDL_BOARD_SERVER "pkill -f 'bin/[h]w_server -stcp'"
 scp tools/openocd/ax7a200.cfg $TXHDL_BOARD_SERVER:/tmp/txhdl-ax7a200.cfg
-ssh $TXHDL_BOARD_SERVER openocd -f /tmp/txhdl-ax7a200.cfg -c "'\
+ssh $TXHDL_BOARD_SERVER openocd -c "'set JTAG_SERIAL ${SERIAL:?}'" -f /tmp/txhdl-ax7a200.cfg -c "'\
   riscv set_command_timeout_sec 10; init; halt 5000; \
   echo \"state [xc7.cpu curstate]\"; echo [capture {reg pc}]; \
   echo [capture {reg mepc}]; echo [capture {reg mcause}]; \

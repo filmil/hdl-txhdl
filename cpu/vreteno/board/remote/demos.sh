@@ -6,7 +6,7 @@
 # demos are for, holding the board token:
 #
 #   bazel run //cpu/vreteno/board/remote:demos -- [--out=DIR] [--dry-run]
-#       [--bit=FILE]
+#       [--bit=FILE] [--board=NAME]
 #
 # It builds the flagship and every image at this commit, programs the
 # flagship, or with --bit the bitstream given, checked against its own
@@ -47,9 +47,11 @@ dry=""
 # A bitstream to program as it is, rather than the flagship built at
 # this commit: the nightly's (issue 1854).
 given=""
+board=""
 for a in "$@"; do
   case "$a" in
     --server=*) server="${a#*=}" ;;
+    --board=*) board="${a#*=}" ;;
     --out=*) out="${a#*=}" ;;
     # Relative to where `bazel run` was called, not the runfiles.
     --bit=*)
@@ -72,7 +74,27 @@ load="$(rlocation txhdl/cpu/vreteno/board/remote/load)"
   echo "demos: load is not in the runfiles" >&2
   exit 1
 }
-port=/dev/ttyUSB0
+# The board, from //tools/boards: the one named by --board, or the only
+# one of the table; with two boards and no --board this stops, with the
+# names (HDL/txhdl#2254). TXHDL_BOARDS_TABLE names another table, for
+# the tests.
+boards_bin="$(rlocation txhdl/tools/boards/boards)"
+boards_txt="${TXHDL_BOARDS_TABLE:-$(rlocation txhdl/tools/boards/boards.txt)}"
+board_get() {
+  "$boards_bin" --table="$boards_txt" get ${board:+"--board=$board"} "$1"
+}
+board="$(board_get name)"
+# The Ethernet steps reach the board at 192.168.1.50, which the server
+# routes through fpga-a200t-eth0. A board on another interface is not
+# reached there, so it is refused until the second board has addresses
+# of its own (step 5 of HDL/txhdl#2254).
+if [[ "$(board_get ethernet)" != fpga-a200t-eth0 ]]; then
+  echo "$board is on $(board_get ethernet); this script reaches only the board on fpga-a200t-eth0" >&2
+  exit 2
+fi
+port="$(board_get uart)"
+# Vivado names a Digilent cable's target by its serial number.
+device="*/xilinx_tcf/Digilent/$(board_get jtag_serial)*"
 fbdir='~/txhdl_fastboot'
 lock=/data/cache/vivado-install/vivado.lock
 
@@ -151,10 +173,10 @@ program() {
     # The given file, checked against its own sum before it goes in.
     flock -o -w 5400 "$lock" bazel run //flagship:flagship_prog_given -- \
       --bitfile="$bit" --sha256="$(sha256sum "$bit" | cut -c1-64)" \
-      --hostport localhost:3122 --device "*/xilinx_tcf/Digilent/*"
+      --hostport localhost:3122 --device "$device"
   else
     flock -o -w 5400 "$lock" bazel run //flagship:flagship_prog -- \
-      --hostport localhost:3122 --device "*/xilinx_tcf/Digilent/*"
+      --hostport localhost:3122 --device "$device"
   fi
 }
 
@@ -176,7 +198,7 @@ for d in "${demos[@]}"; do
   # (--stamp), so a stall between there and here does not count as the
   # demo's time (#2046, #2058).
   if [[ "$how" == serial ]]; then
-    "$load" --server="$server" --reset --stamp --image="$image" \
+    "$load" --server="$server" --board="$board" --reset --stamp --image="$image" \
       --seconds="$seconds" </dev/null >"$log" 2>&1 || true
     start="$(grep -am1 ' ok 40000000' "$log" | cut -c1-13 || true)"
     after_fastboot=""
@@ -188,7 +210,7 @@ for d in "${demos[@]}"; do
     ssh -n -o BatchMode=yes "$server" \
       "mkdir -p $fbdir/demos && rm -f $fbdir/demos/$name.bin"
     scp -q -o BatchMode=yes "$image" "$server:$fbdir/demos/$name.bin"
-    ( "$load" --server="$server" --reset --stamp --image="$fastboot_bin" \
+    ( "$load" --server="$server" --board="$board" --reset --stamp --image="$fastboot_bin" \
         --seconds=$((seconds + 120)) </dev/null >"$log" 2>&1 ) &
     reader=$!
     for _ in $(seq 1 150); do
