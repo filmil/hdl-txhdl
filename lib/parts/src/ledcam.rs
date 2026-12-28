@@ -1256,7 +1256,15 @@ mod tests {
             assert_eq!(state.get().raw(), 0, "asked at {t} with held high");
         }
         assert_eq!(kept, [Some(Bit::Zero); 4], "let go");
-        set(false);
+        // Three lines leave, one stays: still nothing is asked for.
+        for h in &helds[..3] {
+            h.set(Bit::Zero);
+        }
+        for t in 0..10 {
+            step!();
+            assert_eq!(state.get().raw(), 0, "asked at {t} with one held");
+        }
+        helds[3].set(Bit::Zero);
         let mut asked = None;
         for t in 0..4 {
             step!();
@@ -1269,6 +1277,111 @@ mod tests {
         step!();
         step!();
         assert_eq!(kept, [Some(Bit::One); 4], "told to stop again");
+    }
+
+    /// The order of the stop, held to by `CamCal` itself: the pattern
+    /// does not start before the stop has been sent, even with every
+    /// `held` already high; and after the pattern, with the period up
+    /// and no line stopped, the next request waits while the channels
+    /// are full. A channel holds two: here the lines take nothing, so
+    /// the stop and the lift fill it, and the request waits until they
+    /// are taken. Every change is delivered, in order, and the check on
+    /// room never fails.
+    #[test]
+    fn the_gates_keep_the_order() {
+        let (h0o, h0) = signal::<Bit, DefaultClock>();
+        let (h1o, h1) = signal::<Bit, DefaultClock>();
+        let (h2o, h2) = signal::<Bit, DefaultClock>();
+        let (h3o, h3) = signal::<Bit, DefaultClock>();
+        let (_l0o, l0) = signal::<Bit, DefaultClock>();
+        let (_l1o, l1) = signal::<Bit, DefaultClock>();
+        let (_l2o, l2) = signal::<Bit, DefaultClock>();
+        let (_l3o, l3) = signal::<Bit, DefaultClock>();
+        let (s0, r0) = chan::<Bit, DefaultClock>();
+        let (s1, r1) = chan::<Bit, DefaultClock>();
+        let (s2, r2) = chan::<Bit, DefaultClock>();
+        let (s3, r3) = chan::<Bit, DefaultClock>();
+        let (own_o, own) = signal::<U<4>, DefaultClock>();
+        let (take_o, take) = signal::<U<4>, DefaultClock>();
+        let (pins_o, _pins) = signal::<U<4>, DefaultClock>();
+        let mut cal = CamCal::<1, MIN_EVERY, 0>::default();
+        let state = cal.state;
+        let mut sim = Running::new(cal.run(
+            (h0, h1, h2, h3, l0, l1, l2, l3, own, take),
+            (s0, s1, s2, s3, pins_o),
+        ));
+        let helds = [h0o, h1o, h2o, h3o];
+        let stops = [r0, r1, r2, r3];
+        own_o.set(U::from(0u8));
+        take_o.set(U::from(15u8));
+        let set = |v: bool| {
+            for h in &helds {
+                h.set(Bit::from_bool(v));
+            }
+        };
+        // Everything each line was sent, in order; the lines take what
+        // is offered only while `take_now` is set, and not at first.
+        let mut got: [Vec<Bit>; 4] = Default::default();
+        let mut take_now = false;
+        macro_rules! step {
+            () => {
+                sim.cycle();
+                if take_now {
+                    for (k, rx) in stops.iter().enumerate() {
+                        if let Some(v) = rx.recv() {
+                            got[k].push(v);
+                        }
+                    }
+                }
+            };
+        }
+        set(false);
+        step!();
+        assert_eq!(state.get().raw(), 1, "asked at once");
+        // Every line says at once that it is stopped, before the stop
+        // has gone out: the pattern still waits for the stop.
+        set(true);
+        step!();
+        assert_eq!(state.get().raw(), 1, "shown before the stop was sent");
+        step!();
+        assert_eq!(state.get().raw(), 2, "the pattern once the stop is sent");
+        // The lines leave while the pattern shows, so once the period
+        // is up nothing but the gates holds the next request.
+        set(false);
+        let mut t = 0;
+        while state.get().raw() != 0 {
+            step!();
+            t += 1;
+            assert!(t < 2 * CAL_LEN, "the pattern did not end");
+        }
+        // Run on until the period is up: the stop and the lift fill the
+        // channels, and nothing is asked for.
+        for t in 0..MIN_EVERY {
+            step!();
+            assert_eq!(state.get().raw(), 0, "asked at {t} with no room");
+        }
+        // The lines take the stop and the lift: the next request comes,
+        // and its stop.
+        take_now = true;
+        let mut asked = None;
+        for t in 0..6 {
+            step!();
+            if state.get().raw() == 1 {
+                asked = Some(t);
+                break;
+            }
+        }
+        assert!(asked.is_some(), "no request once the lines took both");
+        for _ in 0..3 {
+            step!();
+        }
+        for (k, g) in got.iter().enumerate() {
+            assert_eq!(
+                g,
+                &vec![Bit::One, Bit::Zero, Bit::One],
+                "what line {k} was sent"
+            );
+        }
     }
 
     /// An LED not taken shows the design's own value, before `POL`.
