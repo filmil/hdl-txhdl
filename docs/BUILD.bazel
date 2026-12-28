@@ -2469,6 +2469,20 @@ waveform(
 )
 
 waveform(
+    name = "ledcam",
+    example = "//lib/examples:ex_ledcam",
+    lowered = ("ledcam", "ledcam"),
+    signals = [
+        "//clocks/clk=>clk",
+        "//ledcam/cal/state=>cal",
+        "//ledcam/line0/phase=>phase0",
+        "//pins=>pins",
+    ],
+    from_tick = 0,
+    until = 640,
+)
+
+waveform(
     name = "pwm",
     example = "//lib/examples:ex_pwm",
     lowered = ("pwm", "pwm"),

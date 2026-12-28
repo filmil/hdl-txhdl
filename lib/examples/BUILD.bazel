@@ -783,6 +783,18 @@ rust_binary(
 )
 
 
+# Four LEDs as serial lines a camera can read:  bazel run //lib/examples:ex_ledcam
+rust_binary(
+    name = "ex_ledcam",
+    srcs = ["ex_ledcam.rs"],
+    edition = "2021",
+    deps = [
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # Four pulse width modulated outputs:  bazel run //lib/examples:ex_pwm
 rust_binary(
     name = "ex_pwm",
@@ -2851,6 +2863,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_cfgflash.rs",
         "ex_flashwin.rs",
         "ex_pwm.rs",
+        "ex_ledcam.rs",
         "ex_bundle.rs",
         "ex_hostlink.rs",
         "ex_stream.rs",
