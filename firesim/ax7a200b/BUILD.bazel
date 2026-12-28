@@ -8,6 +8,8 @@
 # driver for GCD with a platform file that speaks frames instead of PCIe.
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("@rules_verilator//verilator:defs.bzl", "verilator_cc_library")
+load("@rules_verilog//verilog:defs.bzl", "verilog_library")
 load(
     "@rules_vivado//build/vivado:rules.bzl",
     "vivado_ip",
@@ -22,6 +24,7 @@ package(default_visibility = ["//visibility:public"])
 exports_files([
     "firesim_eth_top.v",
     "rocket_eth_top.v",
+    "rocket_resets.v",
 ])
 
 # The Verilog of `host_bridge`, with HostLink and LiteMaster inside.
@@ -226,6 +229,7 @@ vivado_synthesis2(
         "//eth:eth_rgmii",
         "//lib/board:chan_cdc",
         "rocket_eth_top.v",
+        "rocket_resets.v",
     ],
     part = "xc7a200tfbg484-2",
     top = "rocket_eth_top",
@@ -235,6 +239,34 @@ vivado_synthesis2(
         ":rocket_mig",
     ],
     tags = ["manual"],
+)
+
+# The resets of that top, with a model of the MIG whose clock stops under
+# reset, under the hermetic Verilator.
+verilog_library(
+    name = "rocket_resets_tb_v",
+    srcs = [
+        "rocket_resets.v",
+        "rocket_resets_tb.v",
+    ],
+    top_module = "rocket_resets_tb",
+)
+
+verilator_cc_library(
+    name = "rocket_resets_tb_verilated",
+    module = ":rocket_resets_tb_v",
+    copts = ["-Wno-sign-compare"],
+    timing = True,
+    vopts = [
+        "--main",
+        "-Wno-fatal",
+    ],
+)
+
+cc_test(
+    name = "rocket_resets_test",
+    srcs = ["//tools/vlcheck:main.cc"],
+    deps = [":rocket_resets_tb_verilated"],
 )
 
 vivado_place_and_route2(

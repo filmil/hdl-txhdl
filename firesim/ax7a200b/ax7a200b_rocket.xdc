@@ -11,10 +11,10 @@ set_clock_groups -asynchronous \
   -group [get_clocks -of_objects [get_pins mmcm/CLKOUT1]] \
   -group [get_clocks -of_objects [get_pins mmcm/CLKOUT0]]
 
-# The memory's calibration and reset reach the simulator's reset through
-# two flip-flops on the 50 MHz clock; the first of them is the crossing.
-set_false_path -to [get_cells {sim_rst_sync_reg[0]}]
+# Whether the memory is ready reaches the simulator's reset through two
+# flip-flops on the 50 MHz clock; the first of them is the crossing.
+set_false_path -to [get_cells {resets/sim_rst_sync_reg[0]}]
 
 # The reset frame's request, held seventeen cycles of the simulator's
 # clock, into the board's (issue 2007).
-set_false_path -to [get_cells {soft_sync_reg[0]}]
+set_false_path -to [get_cells {resets/hold_sync_reg[0]}]
