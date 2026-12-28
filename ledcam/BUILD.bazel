@@ -1,0 +1,125 @@
+# SPDX-License-Identifier: Apache-2.0
+# The four LEDs of the AX7A200B as serial lines a phone can film (issue
+# 2247): `LedBoard`, the part and a text on each line, on the board.
+#
+#   bazel build //ledcam:ledcam_pnr       the bitstream, ledcam_pnr.bit
+#   bazel test //tools/ledcam:ledcam_test the design filmed and read
+#
+# FILMING.md says how the film becomes pictures and what the reader
+# makes of them.
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("//docs:waveform.bzl", "waveform")
+load("//tools/vivado:defs.bzl", "vivado_place_and_route2", "vivado_synthesis2")
+
+package(default_visibility = ["//visibility:public"])
+
+# The design run with a short symbol and read back at its pins; the
+# replay below simulates its netlist against the run.
+rust_binary(
+    name = "replay",
+    srcs = ["replay.rs"],
+    edition = "2021",
+    deps = [
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
+
+waveform(
+    name = "ledboard",
+    example = ":replay",
+    lowered = ("ledboard", "ledboard"),
+    signals = [
+        "//clocks/clk=>clk",
+        "//ledboard/cam/cal/state=>cal",
+        "//pins=>pins",
+    ],
+    from_tick = 0,
+    until = 640,
+)
+
+# The Verilog of `ledcam_board` at the board's symbol.
+rust_binary(
+    name = "netlist",
+    srcs = ["netlist.rs"],
+    edition = "2021",
+    deps = ["//lib/parts:txhdl_parts"],
+)
+
+genrule(
+    name = "board_v",
+    outs = ["ledcam_board.v"],
+    cmd = "$(location :netlist) > $@",
+    tools = [":netlist"],
+)
+
+filegroup(
+    name = "ledcam_xdc",
+    srcs = ["board/ax7a200_ledcam.xdc"],
+)
+
+vivado_synthesis2(
+    name = "ledcam_synth",
+    srcs = [
+        ":board_v",
+        "board/ledcam_top.v",
+    ],
+    part = "xc7a200tfbg484-2",
+    tags = ["manual"],
+    top = "ledcam_top",
+    xdcs = [":ledcam_xdc"],
+)
+
+# After routing, before the bitstream: the placed I/O report into the
+# log, and a failure if the design has a port other than the six, a
+# port off its pin or its I/O standard, anything on W5, other than two
+# inputs and four outputs, or a configuration other than the .xdc's.
+PINS = {
+    "sys_clk_p": ("R4", "DIFF_SSTL15"),
+    "sys_clk_n": ("T4", "DIFF_SSTL15"),
+    "led1": ("L13", "LVCMOS33"),
+    "led2": ("M13", "LVCMOS33"),
+    "led3": ("K14", "LVCMOS33"),
+    "led4": ("K13", "LVCMOS33"),
+}
+
+vivado_place_and_route2(
+    name = "ledcam_pnr",
+    post_route_design = [
+        "puts \"LEDCAM-IO-BEGIN\"",
+        "puts [report_io -return_string]",
+        "puts \"LEDCAM-IO-END\"",
+        "set ledcam_ports [lsort [get_property NAME [get_ports]]]",
+        "if {$ledcam_ports ne [lsort {%s}]} { error \"the ports are $ledcam_ports\" }" % " ".join(PINS.keys()),
+    ] + [
+        "if {[get_property PACKAGE_PIN [get_ports %s]] ne {%s} || [get_property IOSTANDARD [get_ports %s]] ne {%s}} { error \"%s is not on %s as %s\" }" % (p, pin, p, std, p, pin, std)
+        for p, (pin, std) in PINS.items()
+    ] + [
+        "if {[llength [get_ports -quiet -filter {PACKAGE_PIN == W5}]] != 0} { error \"a port is on W5\" }",
+        "if {[llength [get_ports -filter {DIRECTION == IN}]] != 2 || [llength [get_ports -filter {DIRECTION == OUT}]] != 4} { error \"not two inputs and four outputs\" }",
+        # A pull on an unused pin is a signal to whatever the board has
+        # there (the .xdc, issue 232), so the setting is held here too.
+        "set ledcam_unused [get_property BITSTREAM.CONFIG.UNUSEDPIN [current_design]]",
+        "if {![string equal -nocase $ledcam_unused PULLNONE]} { error \"unused pins are $ledcam_unused, not PULLNONE\" }",
+        "set ledcam_cv [get_property CONFIG_VOLTAGE [current_design]]",
+        "if {$ledcam_cv != 3.3} { error \"CONFIG_VOLTAGE is $ledcam_cv, not 3.3\" }",
+        "set ledcam_cfgbvs [get_property CFGBVS [current_design]]",
+        "if {![string equal -nocase $ledcam_cfgbvs VCCO]} { error \"CFGBVS is $ledcam_cfgbvs, not VCCO\" }",
+        "foreach p [get_ports] { puts \"LEDCAM-PIN [get_property NAME $p] [get_property PACKAGE_PIN $p] [get_property IOSTANDARD $p] [get_property DIRECTION $p]\" }",
+    ],
+    synthesis = ":ledcam_synth",
+    tags = ["manual"],
+    xdcs = [":ledcam_xdc"],
+)
+
+# A phone's video into pictures and times, and the reader on them:
+#   bazel run //ledcam:video -- VIDEO WORKDIR
+sh_binary(
+    name = "video",
+    srcs = ["video.sh"],
+    args = ["$(rootpath //tools/ledcam:ledcam)"],
+    data = ["//tools/ledcam:ledcam"],
+)
+
+exports_files(["FILMING.md"])

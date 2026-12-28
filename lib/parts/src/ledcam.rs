@@ -510,6 +510,9 @@ impl<
 }
 // end{top}
 
+/// The part on the AX7A200B, with a text on each line.
+pub mod board;
+
 /// The reader's half that needs no pictures: symbols in, frames out.
 ///
 /// A symbol is a bool, true for a lit LED. The reader of pictures finds
