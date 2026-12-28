@@ -7,7 +7,7 @@
 # (//lib/parts, remote::host), lowered; and Golden Gate's FPGATop for GCD at 50 MHz. The host: FireSim's
 # driver for GCD with a platform file that speaks frames instead of PCIe.
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
-load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("@rules_verilator//verilator:defs.bzl", "verilator_cc_library")
 load("@rules_verilog//verilog:defs.bzl", "verilog_library")
 load(
@@ -27,12 +27,36 @@ exports_files([
     "rocket_resets.v",
 ])
 
-# The Verilog of `host_bridge`, with HostLink and LiteMaster inside.
+# The board's own registers, which the host reads as it reads the
+# simulator's: the frames lost on the board, and the PHY's clock (issue
+# 2259).
+rust_library(
+    name = "board_regs",
+    srcs = ["board_regs.rs"],
+    edition = "2021",
+    proc_macro_deps = ["//lib:txhdl_macros"],
+    deps = [
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
+
+rust_test(
+    name = "board_regs_test",
+    crate = ":board_regs",
+    edition = "2021",
+)
+
+# The Verilog of `host_bridge`, with HostLink, LiteMaster and the board's
+# registers inside.
 rust_binary(
     name = "netlist",
     srcs = ["netlist.rs"],
     edition = "2021",
-    deps = ["//lib/parts:txhdl_parts"],
+    deps = [
+        ":board_regs",
+        "//lib:txhdl",
+    ],
 )
 
 genrule(
@@ -50,6 +74,7 @@ rust_binary(
     edition = "2021",
     proc_macro_deps = ["//lib:txhdl_macros"],
     deps = [
+        ":board_regs",
         "//lib:txhdl",
         "//lib/parts:txhdl_parts",
     ],
@@ -319,9 +344,17 @@ cc_library(
 cc_library(
     name = "eth_frame",
     hdrs = [
+        "board_counts.h",
         "eth_frame.h",
         "eth_window.h",
     ],
+)
+
+cc_test(
+    name = "board_counts_test",
+    size = "small",
+    srcs = ["board_counts_test.cc"],
+    deps = [":eth_frame"],
 )
 
 cc_test(

@@ -74,6 +74,8 @@ module eth_rgmii #(
   output [7:0] rxd,
   output rx_dv,
   output rx_er,
+  // The receive clock is there: the lock of the MMCM it goes through.
+  output rx_locked,
   // The PHY.
   output eth_txck,
   output eth_txctl,
@@ -129,7 +131,7 @@ module eth_rgmii #(
   // and a third of the frames through, because each delay element brings
   // its own error and the bits drift apart; a delay on the clock alone,
   // in the other direction, let none through.
-  wire rxck_ibuf, rxck_shifted, rxck_fb, rxck_fb_buf, rx_locked;
+  wire rxck_ibuf, rxck_shifted, rxck_fb, rxck_fb_buf;
   IBUF rxck_in (.I(eth_rxck), .O(rxck_ibuf));
   MMCME2_BASE #(
     .CLKIN1_PERIOD(8.0),

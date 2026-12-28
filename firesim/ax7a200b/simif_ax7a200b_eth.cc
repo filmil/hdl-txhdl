@@ -82,6 +82,7 @@
 
 #include "bridges/cpu_managed_stream.h"
 #include "core/simif.h"
+#include "board_counts.h"
 #include "eth_frame.h"
 #include "eth_window.h"
 
@@ -157,10 +158,14 @@ private:
             uint16_t strb, uint8_t out[BEAT_BYTES]);
   // Sends the stream path's first ask, once.
   void start_streams();
+  // The board's own registers, or none on a bitstream without them.
+  board_counts::Counts read_board_counts();
   // Seconds since the driver started, for the log.
   double since_start() const;
 
   FILE *log = nullptr;
+  // What the board had lost when the run began.
+  board_counts::Counts lost_before;
   std::chrono::steady_clock::time_point start =
       std::chrono::steady_clock::now();
 
@@ -284,11 +289,15 @@ simif_ax7a200b_eth_t::simif_ax7a200b_eth_t(
           "simif_ax7a200b_eth: device %u on %s, answering\n",
           device,
           iface.c_str());
+  lost_before = read_board_counts();
 }
 
 simif_ax7a200b_eth_t::~simif_ax7a200b_eth_t() {
   if (asks) {
     asks->flush();
+    fprintf(stdout,
+            "simif_ax7a200b_eth: %s\n",
+            board_counts::report(lost_before, read_board_counts()).c_str());
     resends += asks->resends;
     if (asks->first_tries) {
       fprintf(stdout,
@@ -338,6 +347,10 @@ simif_ax7a200b_eth_t::~simif_ax7a200b_eth_t() {
   if (log) {
     fclose(log);
   }
+}
+
+board_counts::Counts simif_ax7a200b_eth_t::read_board_counts() {
+  return board_counts::read_counts([this](uint32_t a) { return read(a); });
 }
 
 double simif_ax7a200b_eth_t::since_start() const {

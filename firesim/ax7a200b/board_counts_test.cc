@@ -1,0 +1,72 @@
+// SPDX-License-Identifier: Apache-2.0
+//
+// board_counts.h against a table of words where the board is.
+#include "board_counts.h"
+
+#include <cstdio>
+#include <map>
+#include <vector>
+
+using namespace board_counts;
+
+static int failures = 0;
+
+static void expect(bool ok, const char *what) {
+  if (!ok) {
+    printf("FAILED: %s\n", what);
+    failures++;
+  }
+}
+
+static bool has(const std::string &s, const char *part) {
+  return s.find(part) != std::string::npos;
+}
+
+int main() {
+  std::map<uint32_t, uint32_t> words = {{0x80000000, 0x54420001},
+                                        {0x80000004, 3},
+                                        {0x80000008, 0xfffe},
+                                        {0x8000000c, 7},
+                                        {0x80000010, 0x00020001}};
+  std::vector<uint32_t> asked;
+  const auto board = [&](uint32_t a) {
+    asked.push_back(a);
+    return words.count(a) ? words[a] : 0xdeadbeef;
+  };
+  const Counts before = read_counts(board);
+  expect(before.there && before.room == 3 && before.check == 0xfffe &&
+             before.size == 7 && before.lost == 2,
+         "each count from its own word");
+  expect(asked.size() == 5, "five reads");
+  expect(report(before, before) == "the board dropped no frame",
+         "nothing lost");
+
+  // 5 more for want of room; the bad checks wrap, 4 more; one loss of the
+  // clock.
+  words[0x80000004] = 8;
+  words[0x80000008] = 2;
+  words[0x80000010] = 0x00030001;
+  const std::string said = report(before, read_counts(board));
+  expect(has(said, "WARNING"), "a loss is a warning");
+  expect(has(said, " 5 frames for want of room"), "the room's difference");
+  expect(has(said, " 4 for a bad check"), "a count that wrapped");
+  expect(has(said, " 0 for their size"), "the size's difference");
+  expect(has(said, "clock 1 times"), "the clock's difference");
+
+  // A bitstream from before the registers answers from address 0. It is
+  // asked once, since a read elsewhere might do something.
+  asked.clear();
+  const auto old = [&](uint32_t a) {
+    asked.push_back(a);
+    return uint32_t(1);
+  };
+  const Counts none = read_counts(old);
+  expect(!none.there && asked.size() == 1, "an old bitstream, asked once");
+  expect(has(report(none, none), "does not count"), "and said to be one");
+
+  if (failures) {
+    return 1;
+  }
+  printf("board_counts: every check passed\n");
+  return 0;
+}
