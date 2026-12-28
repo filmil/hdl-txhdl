@@ -15,7 +15,7 @@
 use crate::comp::trace::{collect, Kind, Probe, Traceable};
 use crate::comp::{Clock, DefaultClock, In, Mem, Out, Pad, Reg, Rx, Tx, Wire};
 use crate::types::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::marker::PhantomData;
 
@@ -2998,7 +2998,7 @@ impl Lowered {
                 // A product named by a `let` is a wire of the unit's
                 // own, which carries the attribute where it is declared.
                 Expr::Name(n) => {
-                    mark_named(&n, v, l);
+                    mark_named(&n, v, l, &mut BTreeSet::new());
                     Expr::Name(n)
                 }
                 Expr::Bin(op, a, c) => Expr::Bin(op, d(a, t), d(c, t)),
@@ -3011,11 +3011,19 @@ impl Lowered {
             }
         }
         // A named wire whose value is a product takes the attribute, and
-        // so do the named wires it reads that are.
-        fn mark_named(n: &str, v: &'static str, l: &Lowered) {
-            let Some((_, e)) = l.wires.iter().find(|(m, _)| m == n) else {
+        // so do the named wires it reads that are, each `seen` once.
+        fn mark_named<'a>(
+            n: &str,
+            v: &'static str,
+            l: &'a Lowered,
+            seen: &mut BTreeSet<&'a str>,
+        ) {
+            let Some((w, e)) = l.wires.iter().find(|(m, _)| m == n) else {
                 return;
             };
+            if !seen.insert(w) {
+                return;
+            }
             fn names<'a>(e: &'a Expr, out: &mut Vec<&'a str>) {
                 match e {
                     Expr::Name(n) => out.push(n),
@@ -3048,7 +3056,7 @@ impl Lowered {
             let mut read = Vec::new();
             names(e, &mut read);
             for m in read {
-                mark_named(m, v, l);
+                mark_named(m, v, l, seen);
             }
         }
         // A register's next value, hoisted, and its products too when
@@ -3356,8 +3364,18 @@ impl Lowered {
     /// The width of an expression, as far as the netlist can tell:
     /// what an extension's replication needs.
     fn ewidth(&self, e: &Expr) -> usize {
+        self.ewidth_in(e, &mut BTreeMap::new())
+    }
+    /// `known` holds the width of every wire met so far. A wire that is
+    /// read twice is asked for twice, so without it a chain of such wires
+    /// takes twice as long for each one it grows by (issue 2263).
+    fn ewidth_in<'a>(
+        &'a self,
+        e: &Expr,
+        known: &mut BTreeMap<&'a str, usize>,
+    ) -> usize {
         match e {
-            Expr::Name(n) => self.width(n),
+            Expr::Name(n) => self.width_in(n, known),
             Expr::Num(_) => 0,
             Expr::Bits(w, _) => *w,
             Expr::Bin(..) if e.is_bool() => 1,
@@ -3368,20 +3386,22 @@ impl Lowered {
             Expr::Bin("<<" | ">>" | ">>>", a, _)
                 if !matches!(**a, Expr::Num(_)) =>
             {
-                self.ewidth(a)
+                self.ewidth_in(a, known)
             }
             Expr::Bin(_, a, b) | Expr::Cond(_, a, b) => {
-                self.ewidth(a).max(self.ewidth(b))
+                self.ewidth_in(a, known).max(self.ewidth_in(b, known))
             }
-            Expr::Not(a) | Expr::Raw(a) => self.ewidth(a),
+            Expr::Not(a) | Expr::Raw(a) => self.ewidth_in(a, known),
             Expr::Index(a, _) => match &**a {
-                Expr::Name(m) if self.is_mem(m) => self.width(m),
+                Expr::Name(m) if self.is_mem(m) => self.width_in(m, known),
                 _ => 1,
             },
             Expr::Slice(_, _, len) => *len,
-            Expr::Cat(a, b) => self.ewidth(a) + self.ewidth(b),
+            Expr::Cat(a, b) => {
+                self.ewidth_in(a, known) + self.ewidth_in(b, known)
+            }
             Expr::Sext(_, m) | Expr::Zext(_, m) => *m,
-            Expr::Cast(a, n) => match self.ewidth(a) {
+            Expr::Cast(a, n) => match self.ewidth_in(a, known) {
                 0 => 0,
                 w => w.min(*n),
             },
@@ -3390,8 +3410,20 @@ impl Lowered {
     /// The width of a register, a memory's word, a port, a wire, or a
     /// channel's part.
     fn width(&self, n: &str) -> usize {
-        if let Some((_, e)) = self.wires.iter().find(|(w, _)| w == n) {
-            return self.ewidth(e);
+        self.width_in(n, &mut BTreeMap::new())
+    }
+    fn width_in<'a>(
+        &'a self,
+        n: &str,
+        known: &mut BTreeMap<&'a str, usize>,
+    ) -> usize {
+        if let Some(w) = known.get(n) {
+            return *w;
+        }
+        if let Some((wire, e)) = self.wires.iter().find(|(w, _)| w == n) {
+            let w = self.ewidth_in(e, known);
+            known.insert(wire, w);
+            return w;
         }
         for (f, k, w, _) in &self.fields {
             if *f == n && k.is_some() {
@@ -6409,6 +6441,35 @@ mod tests {
             Expr::Num(1)
         ));
         assert!(matches!(Expr::name("x").typed(true), Expr::Name(_)));
+    }
+
+    /// Each wire of a long chain reads the one before it twice, as in a
+    /// CRC of many bytes in one clock. Without the widths kept this would
+    /// not end (issue 2263). Nor would the search for the products under
+    /// a register's `use_dsp`.
+    #[test]
+    fn a_long_chain_of_wires_is_written() {
+        let mut net = three_regs();
+        net.wires.push(("w0".into(), Expr::name("count")));
+        for i in 1..64 {
+            let last = Expr::name(&format!("w{}", i - 1));
+            let half = Expr::bin(">>", last.clone(), Expr::Num(1));
+            let next = Expr::bin("^", last, half);
+            net.wires.push((format!("w{i}"), next));
+        }
+        net.use_dsp.push(("count", "no"));
+        net.procs.push(Process {
+            clock: "clk",
+            falling: false,
+            body: vec![Stmt::Drive(
+                Target::Name("count".into()),
+                Expr::name("w63"),
+            )],
+        });
+        assert_eq!(net.width("w63"), 8);
+        let (h, v) = (net.vhdl(), net.verilog());
+        assert!(h.contains("signal w63 : unsigned(7 downto 0)"), "{h}");
+        assert!(v.contains("wire [7:0] w63;"), "{v}");
     }
 
     /// Every VHDL signal declaration has an initial value of its type, so
