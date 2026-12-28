@@ -1409,7 +1409,7 @@ waveform(
 waveform(
     name = "if",
     example = "//lib/examples:ex_if",
-    lowered = ("pulser", "if"),
+    lowered = ("pulser", "pulser"),
     signals = [
         "//clocks/clk=>clk",
         "//rst=>rst",
@@ -1427,7 +1427,7 @@ waveform(
 waveform(
     name = "inplace",
     example = "//lib/examples:ex_inplace",
-    lowered = ("window", "inplace"),
+    lowered = ("window", "window"),
     signals = [
         "//clocks/clk=>clk",
         "//x=>x",
@@ -1444,7 +1444,7 @@ waveform(
 waveform(
     name = "with",
     example = "//lib/examples:ex_with",
-    lowered = ("tally", "with"),
+    lowered = ("tally", "table"),
     signals = [
         "//clocks/clk=>clk",
         "//we=>we",
@@ -1504,7 +1504,7 @@ waveform(
 waveform(
     name = "stream_alu",
     example = "//lib/examples:ex_stream_alu",
-    lowered = ("stream_alu", "stream_alu"),
+    lowered = ("stream_alu", "alu"),
     signals = [
         "//clocks/clk=>clk",
         "//inp/rx_valid=>inp_valid",
@@ -2240,7 +2240,7 @@ waveform(
 waveform(
     name = "syscon",
     example = "//lib/examples:ex_syscon",
-    lowered = ("syscon", "syscon"),
+    lowered = ("syscon", "block"),
     signals = [
         "//clocks/clk=>clk",
         "//por=>por",
@@ -2260,7 +2260,7 @@ waveform(
 waveform(
     name = "wdog",
     example = "//lib/examples:ex_wdog",
-    lowered = ("wdog", "wdog"),
+    lowered = ("wdog", "block"),
     signals = [
         "//clocks/clk=>clk",
         "//irq=>irq",
@@ -2414,7 +2414,7 @@ waveform(
     example = "//lib/examples:ex_cfgflash",
     foreign_verilog = ["//lib/parts:hdl/startup.v"],
     foreign_vhdl = ["//lib/parts:hdl/startup.vhd"],
-    lowered = ("cfgflash", "cfgflash"),
+    lowered = ("cfgflash", "flash"),
     signals = [
         "//clocks/clk=>clk",
         "//flash/pins/phase=>phase",
@@ -2432,7 +2432,7 @@ waveform(
 waveform(
     name = "flashwin",
     example = "//lib/examples:ex_flashwin",
-    lowered = ("flashwin", "flashwin"),
+    lowered = ("flashwin", "win"),
     signals = [
         "//clocks/clk=>clk",
         "//cs_n=>cs_n",
@@ -2451,8 +2451,8 @@ waveform(
     name = "hostlink",
     example = "//lib/examples:ex_hostlink",
     lowered = [
-        ("host_link", "host_link"),
-        ("lite_master", "lite_master"),
+        ("host_link", "wire"),
+        ("lite_master", "master"),
         ("host_bridge", "host_bridge"),
     ],
     signals = [
@@ -2472,8 +2472,8 @@ waveform(
     name = "streamlink",
     example = "//lib/examples:ex_stream",
     lowered = [
-        ("stream_link", "stream_link"),
-        ("beat_master", "beat_master"),
+        ("stream_link", "link"),
+        ("beat_master", "master"),
         ("stream_bridge", "stream_bridge"),
     ],
     signals = [
@@ -2494,7 +2494,7 @@ waveform(
     example = "//lib/examples:ex_remote",
     lowered = [
         ("remote", "remote"),
-        ("remote_link", "remote_link"),
+        ("remote_link", "wire"),
     ],
     signals = [
         "//clocks/clk=>clk",
@@ -2878,7 +2878,7 @@ waveform(
 waveform(
     name = "names",
     example = "//lib/examples:ex_names",
-    lowered = ("names", "names"),
+    lowered = ("names", "counter"),
     signals = [
         "//clocks/clk=>clk",
         "//go=>go",
@@ -3201,7 +3201,7 @@ waveform(
 waveform(
     name = "seq_reset",
     example = "//lib/examples:ex_seq_reset",
-    lowered = ("stepper_r", "stepper_r"),
+    lowered = ("stepper_r", "stepper"),
     signals = [
         "//clocks/clk=>clk",
         "//words/rx_valid=>word_valid",
@@ -3361,7 +3361,7 @@ waveform(
 waveform(
     name = "rename",
     example = "//lib/examples:ex_rename",
-    lowered = ("queue", "rename"),
+    lowered = ("queue", "queue"),
     signals = [
         "//clocks/clk=>clk",
         "//push=>push",
