@@ -25,7 +25,13 @@ if {[catch {
   set dcps [glob -nocomplain firesim/ax7a200b/*.dcp *.dcp]
   if {[llength $dcps] != 1} { error "not one checkpoint: '$dcps'" }
   set dcp [lindex $dcps 0]
-  set routed [string match *.pnr.dcp $dcp]
+  # The rules name them so. Any other name is an error, since a routed design
+  # taken for the other kind would pass with most of the report left out.
+  switch -glob $dcp {
+    *.pnr.dcp { set routed 1 }
+    *_synth.dcp { set routed 0 }
+    default { error "neither routed nor synthesized, by its name: '$dcp'" }
+  }
   puts "#### from $dcp, [expr {$routed ? "routed" : "synthesized alone"}]"
   open_checkpoint $dcp
 
@@ -56,18 +62,24 @@ if {[catch {
   if {$routed} {
     part "clocks" { puts [report_clock_utilization -return_string] }
     part "pins" { puts [report_io -return_string] }
+    # To read, here and across the clock gate below, and not judged: the rule
+    # that routed the design (//tools/vivado) fails if its worst setup or hold
+    # slack is negative, and there is then no checkpoint to report on.
     part "timing" { puts [report_timing_summary -max_paths 1 -return_string] }
 
     # The host's bytes cross between the simulator's clock and the PHY's. The
     # first report says whether the constraints set the two apart; the second
     # looks at each path between clocks. To Vivado, each path out of the memory
-    # of chan_cdc is critical, as it does not see that the reader waits for the
-    # pointer, which crosses through two registers. Those are counted and let
-    # by. So is one path on the Rocket board: the MIG puts its own lock and
-    # ready signals into its reset, in logic before its synchronizer, and that
-    # is critical whatever drives it. It is let by from the register that
-    # drives it there, and from nothing else, so logic of ours put back in
-    # front of it is found. Another critical entry is a crossing to look at.
+    # of chan_cdc is critical, CDC-1 or CDC-13, as it does not see that the
+    # reader waits for the pointer, which crosses through two registers. Those
+    # are counted and let by. So is one path on the Rocket board: the MIG puts
+    # its own lock and ready signals into its reset, in logic before its
+    # synchronizer, and that is critical whatever drives it. It is let by from
+    # the register that drives it there, and from nothing else, so logic of
+    # ours put back in front of it is found. Another critical entry is a
+    # crossing to look at. The rows are held to the sums in the report's own
+    # table, so rows that are left out, or written in another form, do not pass
+    # for none.
     part "clocks against each other" {
       puts [report_clock_interaction -return_string]
     }
@@ -77,14 +89,23 @@ if {[catch {
       set known 0
       set mig 0
       set others {}
+      set table 0
+      set sum 0
       foreach line [split $crossings "\n"] {
+        # The table: kind, severity, count and description.
+        if {[regexp {^ID\s+Severity\s+Count\s} $line]} { set table 1 }
+        if {[regexp {^CDC-\d+\s+Critical\s+(\d+)\s} $line -> count]} {
+          incr sum $count
+        }
         # A row of the details: number, kind, severity, and at the end the
         # source and the destination.
         if {![regexp {^\s*\d+\s+CDC-\d+\s+Critical\s} $line]} continue
+        set kind [lindex $line 1]
         lassign [lrange $line end-1 end] from to
-        if {[string match "*_cross/mem_reg*" $from]} {
+        if {$kind in {CDC-1 CDC-13} \
+            && [string match "*_cross/mem_reg*" $from]} {
           incr known
-        } elseif {[lindex $line 1] eq "CDC-10" \
+        } elseif {$kind eq "CDC-10" \
             && $from eq "resets/mig_sys_rst_reg/C" \
             && [string match "mig/*_infrastructure/rstdiv0_sync_r_reg*/PRE" \
               $to]} {
@@ -95,6 +116,11 @@ if {[catch {
       }
       puts "$known critical from the memory of a chan_cdc,\
         $mig into the MIG's own reset logic, [llength $others] others"
+      if {!$table} { error "no table of the crossings by kind" }
+      set rows [expr {$known + $mig + [llength $others]}]
+      if {$rows != $sum} { error "$rows critical rows, the table has $sum" }
+      # Each of these designs has a chan_cdc either way.
+      if {$known == 0} { error "nothing from the memory of a chan_cdc" }
       if {$mig > 1} { error "$mig paths into the MIG's reset, not one" }
       if {[llength $others] > 0} { error "critical: [lindex $others 0]" }
     }
