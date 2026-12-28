@@ -22,7 +22,7 @@ module rocket_resets (
   input ui_rst,
   input calib,
   // To the memory controller, on `clk200`.
-  output reg mig_sys_rst = 1'b1,
+  output reg mig_sys_rst,
   // To the simulator and its link, on `clk50`.
   output sim_rst
 );
@@ -44,6 +44,7 @@ module rocket_resets (
   end
   wire again = hold_sync[1] & ~hold_was;
   reg [7:0] por = 8'd0;
+  initial mig_sys_rst = 1'b1;
   always @(posedge clk200) begin
     if (again) por <= 8'd0;
     else if (por != 8'hff) por <= por + 1;

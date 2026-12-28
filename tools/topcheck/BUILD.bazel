@@ -21,9 +21,10 @@ rust_test(
 )
 
 # Each group is the tops and the generated netlists they instantiate.
-# Only generated netlists are named: the hand-written modules, such as
-# `chan_cdc` and `eth_rgmii`, and the vendor IP are not this check's,
-# and naming Vivado's outputs would pull Vivado into `bazel test //...`.
+# Of the hand-written modules only `rocket_resets` is named, which one
+# top alone uses: the others, such as `chan_cdc` and `eth_rgmii`, and the
+# vendor IP are not this check's, and naming Vivado's outputs would pull
+# Vivado into `bazel test //...`.
 TOPS = [
     (
         ["//hdmi:board/hdmi_demo.v"],
@@ -49,6 +50,7 @@ TOPS = [
         ["//firesim/ax7a200b:rocket_eth_top.v"],
         [
             "//firesim/ax7a200b:rocket_link_v",
+            "//firesim/ax7a200b:rocket_resets.v",
             "@firesim_rocket_nitefury//:FireSim-generated.sv",
             "//eth:mac_v",
         ],
