@@ -562,6 +562,17 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# A unit on a clock that rises at odd ticks, whose testbench visits
+# every tick and not every second one (issue 2265):
+#   bazel run //lib/examples:ex_oddclock
+rust_binary(
+    name = "ex_oddclock",
+    srcs = ["ex_oddclock.rs"],
+    edition = "2021",
+    deps = ["//lib:txhdl"],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # A foreign module inside a netlist: a hand-written module, with a
 # parameter, a clock pin and an inout, instantiated by a unit of units:
 #   bazel run //lib/examples:ex_blackbox
@@ -2844,6 +2855,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_unreg.rs",
         "ex_twoclock.rs",
         "ex_slowfirst.rs",
+        "ex_oddclock.rs",
         "ex_blackbox.rs",
         "blinker.v",
         "blinker.vhd",
