@@ -1,0 +1,78 @@
+# SPDX-License-Identifier: Apache-2.0
+# Vreteno with a small program as a Verilog black box under FireSim (issue
+# 2229), in the place where ../counter has its counter. FireSim's circuit does
+# not see what is in the box, so the simulator that Golden Gate made for the
+# counter is the one for this too, and the host program is the same.
+load("@rules_cc//cc:defs.bzl", "cc_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("@rules_verilator//verilator:defs.bzl", "verilator_cc_library")
+load("@rules_verilog//verilog:defs.bzl", "verilog_library")
+
+package(default_visibility = ["//visibility:private"])
+
+# The machine's Verilog, and the script of what a host does and must see.
+rust_binary(
+    name = "vreteno",
+    srcs = [
+        "look.rs",
+        "machine.rs",
+        "main.rs",
+    ],
+    crate_root = "main.rs",
+    edition = "2021",
+    proc_macro_deps = ["//lib:txhdl_macros"],
+    deps = [
+        "//cpu/vreteno:vreteno32",
+        "//cpu/vreteno/rust:hello_program",
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
+
+rust_test(
+    name = "vreteno_test",
+    crate = ":vreteno",
+    edition = "2021",
+)
+
+genrule(
+    name = "machine_v",
+    outs = ["machine.v"],
+    cmd = "$(location :vreteno) verilog > $@",
+    tools = [":vreteno"],
+)
+
+genrule(
+    name = "script",
+    outs = ["script.txt"],
+    cmd = "$(location :vreteno) script 200 > $@",
+    tools = [":vreteno"],
+)
+
+# The machine without FireSim, by the same script.
+verilog_library(
+    name = "box_v",
+    srcs = [
+        "vreteno_box.v",
+        ":machine_v",
+    ],
+    top_module = "gcd_box",
+)
+
+verilator_cc_library(
+    name = "box_verilated",
+    copts = ["-Wno-sign-compare"],
+    module = ":box_v",
+    timing = False,
+    vopts = ["-Wno-fatal"],
+)
+
+cc_test(
+    name = "plain_test",
+    size = "small",
+    srcs = ["plain_test.cc"],
+    args = ["$(rootpath script.txt)"],
+    copts = ["-std=c++20"],
+    data = ["script.txt"],
+    deps = [":box_verilated"],
+)

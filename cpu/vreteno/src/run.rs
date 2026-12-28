@@ -33,7 +33,7 @@ const NIDS: usize = 4;
 /// `0x0200`, the serial port where bits 15 to 12 are `0x3`, and the
 /// boot memory, for the loader, where they are `0x0`. Every other
 /// address is a hole the router answers itself.
-struct RunMap;
+pub struct RunMap;
 
 impl AddrMap<4> for RunMap {
     const RANGES: [(usize, usize); 4] = [
@@ -44,7 +44,8 @@ impl AddrMap<4> for RunMap {
     ];
 }
 
-type Rtr = Router![
+/// The router, with that map.
+pub type Rtr = Router![
     PORTS = 4,
     Map = RunMap,
     ADDR = 32,
@@ -55,7 +56,7 @@ type Rtr = Router![
 
 /// The bridge the serial port sits behind: one AXI-Lite peripheral,
 /// at the range the router gives the port.
-type Serial = LiteBridge![
+pub type Serial = LiteBridge![
     PORTS = 1,
     Map = SerialMap,
     ADDR = 32,
