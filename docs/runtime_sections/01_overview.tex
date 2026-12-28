@@ -171,6 +171,30 @@ wires through its children is refused when it is lowered, naming the
 ring; a child's paths are read from its own lowering, so a child that
 answers from a register breaks a ring.
 
+\textbf{A wire between units is read on the edge it is set on.} In the run
+an output holds what its process read at its edge until the process comes
+round again; in the netlist it is an assignment, and moves with the
+registers it reads. A unit that reads it on the other edge of the clock
+would see one value more in the netlist than in the run, where a register
+of the output changes on the output's own edge, or where the output follows
+an input. A unit of units that joins two such units is refused when it is
+lowered, naming the wire, both units and both edges, however deep the two
+stand (issue 2240). The way out is to set the output on the reader's edge,
+in a process of its own if need be. A pair whose registers all change on
+the reader's edge is right and is lowered. An output of a process of several
+waits moves with the wait it is at, and the fields of a port group that a
+unit of units splits count as one wire. What reads an output outside of
+the lowered top is not seen: a wrapper in another language, or a test in
+Rust that looks between the edges. Nor is what a foreign unit does with its
+ports. A field that is a \code{Wire} is held to the same rule between the
+processes of its unit. Two processes on two clocks are not
+looked at either.
+
+\textbf{A channel is of the rising edge.} Its buffer in the netlist is
+clocked there, and has let a value go when a process of the falling edge
+comes to take it. So a unit of units that joins a channel to a process of
+the falling edge, a taker or a sender, is refused in the same way.
+
 \textbf{A wire kept as a field is a \code{let} with a name in the
 trace.} \code{Wire<T>} is driven with \code{set} in the step, may be
 read back with \code{get} in the same step, and is set before it is

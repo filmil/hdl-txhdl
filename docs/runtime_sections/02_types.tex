@@ -103,3 +103,9 @@ refused by name, and is to be narrowed, and so is one that has no width
 and is no number (issue~2162).
 
 \lstinputlisting[caption={\code{lib/src/netlist/raw.rs}.},label={lst:r-raw}]{lib/src/netlist/raw.rs}
+
+\code{netlist/edges.rs} refuses a wire that is set on one edge of a clock and
+read on the other, and a channel with an end on the falling edge, as Section~\ref{sec:r-overview} has it
+(issue 2240).
+
+\lstinputlisting[caption={\code{lib/src/netlist/edges.rs}.},label={lst:r-edges}]{lib/src/netlist/edges.rs}
