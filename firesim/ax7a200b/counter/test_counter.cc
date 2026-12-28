@@ -10,6 +10,12 @@
 //   +nopause         no time is spent on the script's pauses, for a simulation,
 //                    whose clock stops with the host
 //   +speed=<n>       then one step of n cycles, timed
+//   +late            the design is cut in two, with a starting token in each
+//                    half (issue 2245): what is wanted is worked out here for
+//                    that fault, and has to differ from the script; for the
+//                    counter alone
+//   +wrong           the design has been made wrong: the test is right if every
+//                    value was compared and some were wrong
 //
 // A peek after `step(n)` is taken to show the state after n edges, as in
 // Chisel's own tests. That holds if Golden Gate takes the box's outputs as not
@@ -28,6 +34,31 @@
 
 #include "TestHarness.h"
 
+/// The counter as the host sees it when each half of a cut begins with one
+/// token too many: the inputs are a cycle late, and so are the outputs, so a
+/// value comes two cycles late in all. FireAxe's token is all ones, a reset
+/// among them. The script does not show what is in it, only that it is there:
+/// the counter begins with zero, and the first look comes after a step.
+class Late {
+public:
+  struct Inputs {
+    uint32_t a, b, e, reset;
+  };
+  struct Seen {
+    uint32_t z, v;
+  };
+  void cycle(const Inputs &now) {
+    seen = {count, count == 0};
+    count = late.reset ? 0 : (late.e ? late.a : count + late.b) & 0xffff;
+    late = now;
+  }
+  Seen seen = {0xffff, 1};
+
+private:
+  Inputs late = {0xffff, 0xffff, 1, 1};
+  uint32_t count = 0;
+};
+
 class TestCounter final : public TestHarness {
 public:
   TestCounter(widget_registry_t &registry,
@@ -43,6 +74,10 @@ public:
         fresh = true;
       } else if (a == "+nopause") {
         pauses = false;
+      } else if (a == "+late") {
+        late = true;
+      } else if (a == "+wrong") {
+        to_be_wrong = true;
       }
     }
     // One line for each access would be some 40,000.
@@ -58,7 +93,9 @@ public:
       return;
     }
     std::string line;
-    unsigned at = 0, wants = 0, wrong = 0, passed_over = 0;
+    unsigned at = 0, wants = 0, wrong = 0, passed_over = 0, other = 0;
+    Late model;
+    Late::Inputs inputs = {0, 0, 0, 0};
     while (std::getline(in, line)) {
       ++at;
       std::istringstream words(line);
@@ -86,25 +123,33 @@ public:
         poke("io_a", x);
         poke("io_b", y);
         poke("io_e", z);
+        inputs = {x, y, z, inputs.reset};
       } else if (what == "reset") {
         poke("reset", x);
+        inputs.reset = x;
       } else if (what == "step") {
         step(x);
+        for (uint32_t k = 0; late && k < x; ++k)
+          model.cycle(inputs);
       } else if (what == "pause") {
         if (pauses)
           std::this_thread::sleep_for(std::chrono::microseconds(x));
       } else {
         ++wants;
         const uint32_t count = peek("io_z"), zero = peek("io_v");
-        if (count != x || zero != y) {
+        const uint32_t z = late ? model.seen.z : x;
+        const uint32_t v = late ? model.seen.v : y;
+        other += z != x || v != y;
+        if (count != z || zero != v) {
           if (++wrong <= 20) {
             fprintf(stderr,
                     "line %u, target cycle %llu: z is %u, want %u; v is %u, "
                     "want %u\n",
-                    at, static_cast<unsigned long long>(cycles()), count, x,
-                    zero, y);
+                    at, static_cast<unsigned long long>(cycles()), count, z,
+                    zero, v);
           }
-          expect(false, nullptr);
+          if (!to_be_wrong)
+            expect(false, nullptr);
         }
       }
     }
@@ -114,6 +159,14 @@ public:
       printf("%u lines passed over, true only of a design just loaded; "
              "+fresh compares them\n",
              passed_over);
+    }
+    if (to_be_wrong) {
+      printf("some of them have to be wrong\n");
+      expect(wrong != 0, "the fault shows nowhere");
+    }
+    if (late) {
+      printf("%u of them are not what the script says\n", other);
+      expect(other != 0, "the fault shows nowhere");
     }
     if (wants == 0) {
       expect(false, "a script with nothing to compare");
@@ -131,7 +184,7 @@ public:
 private:
   std::string script;
   uint32_t speed = 0;
-  bool fresh = false, pauses = true;
+  bool fresh = false, pauses = true, late = false, to_be_wrong = false;
 };
 
 TEST_MAIN(TestCounter)
