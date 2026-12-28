@@ -1572,7 +1572,7 @@ impl<F: Future<Output = ()>> Future for RestartOnReset<F> {
         // Safety: the turn is never moved out while pinned, only
         // dropped in place, and `self` is pinned.
         let t = unsafe { self.get_unchecked_mut() };
-        if reset() {
+        if reset() && !clock::OWNED.with(|o| o.get()) {
             // Dropped where it stands: nothing it was about to do
             // happens, as the netlist's state does nothing under reset.
             t.turn = None;
@@ -1584,6 +1584,40 @@ impl<F: Future<Output = ()>> Future for RestartOnReset<F> {
             None => Poll::Ready(()),
             Some(f) => unsafe { Pin::new_unchecked(f) }.poll(cx),
         }
+    }
+}
+
+/// A process of a unit that declares `rst`, and so answers the reset in its
+/// own body: while it is polled, the loops in it do not restart on a reset.
+///
+/// A process that is a function of its unit is written under a `#[lower]` of
+/// its own, which cannot see whether `run` declares `rst`, and always has
+/// its loops go through [`restart_on_reset`]. `#[lower]` puts this around
+/// the call where the unit does, so nobody writes it by hand (issue 2237).
+pub fn own_reset<F: Future<Output = ()>>(process: F) -> OwnReset<F> {
+    OwnReset { process }
+}
+
+/// The future `own_reset` returns.
+pub struct OwnReset<F> {
+    process: F,
+}
+
+impl<F: Future<Output = ()>> Future for OwnReset<F> {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        // Puts the mark back when the poll ends, by a panic too, so that no
+        // process polled after this one is taken for the unit's.
+        struct Back(bool);
+        impl Drop for Back {
+            fn drop(&mut self) {
+                clock::OWNED.with(|o| o.set(self.0));
+            }
+        }
+        let _back = Back(clock::OWNED.with(|o| o.replace(true)));
+        // Safety: the process is never moved out, and `self` is pinned.
+        let f = unsafe { self.map_unchecked_mut(|t| &mut t.process) };
+        f.poll(cx)
     }
 }
 
@@ -2323,6 +2357,9 @@ mod clock {
         /// body (issues 878 and 966).
         pub static OWN_RESET: RefCell<std::collections::HashSet<usize>> =
             RefCell::new(std::collections::HashSet::new());
+        /// Whether the process polled now is one of a unit that answers the
+        /// reset itself: `own_reset` (issue 2237).
+        pub static OWNED: Cell<bool> = const { Cell::new(false) };
         /// Every channel still held, for the same reason: a reset
         /// empties it whether or not anything sends or takes in the
         /// step (issue 729).

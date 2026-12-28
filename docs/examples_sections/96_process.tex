@@ -1,0 +1,30 @@
+% SPDX-License-Identifier: Apache-2.0
+\section{Processes as Functions}
+\label{sec:x-process}
+
+A unit with several processes need not write them all in \code{run}. A
+process may be an \code{async fn} of the unit, with a name and a comment of
+its own, and \code{run} then says no more than which processes there are and
+which ports each has: \code{join!(self.sample(d), self.show(q)).await}.
+
+The functions stand in an \code{impl} of the unit's own, in the same file,
+under a \code{\#[lower]} of its own. They take \code{\&self}, since two
+processes cannot both hold \code{\&mut self}, and any ports of \code{run},
+by whatever names suit them: \code{sample} calls the port \code{d} by the
+name \code{x}. The netlist is the one of the same unit with the bodies
+written in \code{run} as \code{async} blocks, so the port is \code{d}
+there. A function may be joined twice, with different ports, and is then two
+processes; and one alone needs no join, \code{self.step(d, q).await}.
+
+\begin{figure}[htbp]
+\centering
+\input{process_timing.tex}
+\caption{\code{sample} moves each sample from \code{new} to \code{old}, and
+\code{show} puts their sum on \code{q}, which the run shows an edge later:
+it reads the registers as the edge found them.}
+\label{fig:x-process}
+\end{figure}
+
+\lstinputlisting[caption={\code{ex\_process.rs}. Run with \code{bazel run //lib/examples:ex\_process}.},label={lst:x-process}]{lib/examples/ex_process.rs}
+
+\lstinputlisting[style=ascii,caption={What \code{ex\_process} printed when the build ran it: each sample and the output after its edge, then the Verilog, one clocked block for \code{sample} and an \code{assign} for \code{show}.},label={lst:x-process-out}]{out_process.txt}

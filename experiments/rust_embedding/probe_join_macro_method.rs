@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-// Probe for #2236. A method as a process beside a loop in a `join!`: it is
-// one in the Rust run, and the lowering reads none. Expected to fail with the
-// macro's own message.
+// Probe for #2236 and #2237. A method as a process beside a loop in a
+// `join!`, in an `impl` without `#[lower]`. Expected to fail with the macro's
+// own message.
 use txhdl::comp::{Clock, DefaultClock, In, Out, Reg, Unit};
 use txhdl::types::U;
 use txhdl::{join, lower, Trace};

@@ -129,7 +129,8 @@ one wait of the group has crossed the edge at this step, the others in
 the group are free, each once. \code{join2} and \code{parallel!} are the
 two sides of one idea: the first gives each of its futures a process,
 the second keeps them in one, and a unit uses both. \code{join!(a, b, c)}
-is the first for any number of futures. Processes are told
+is the first for any number of futures, and each may be an \code{async fn}
+of the unit, \code{join!(self.sample(d), self.show(q))}. Processes are told
 apart by their waker, which \code{join2} and \code{join\_all} give each
 child fresh. A loop that awaits nothing never yields and spins. That is
 the right behaviour, because such a loop is a combinational loop in
