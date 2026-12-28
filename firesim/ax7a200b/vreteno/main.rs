@@ -145,18 +145,29 @@ impl<F: Future<Output = ()>> Script<F> {
     fn halts(&self) -> bool {
         self.halted.get().to_bool()
     }
-    /// The rest of the serial line, and then all that the program said.
+    /// The rest of the serial line, and then all that the program said, and the
+    /// signature once more, with the cycles after the halt in it.
     fn said(&mut self) -> Vec<u8> {
         self.step(500);
         let count = self.read(COUNT);
         assert_eq!(count >> 15, 1, "the hart has not halted");
-        let bytes = 0..count & 0x7f;
-        bytes.map(|k| self.read(BYTES + k) as u8).collect()
+        let count = count & 0x7f;
+        assert!(count <= 64, "`Look` keeps no more than 64 bytes");
+        let bytes = 0..count;
+        let said = bytes.map(|k| self.read(BYTES + k) as u8).collect();
+        self.read(SIGNATURE);
+        said
     }
 }
 
-/// A script, and the bytes that each whole run in it printed.
-type Told = (String, Vec<Vec<u8>>);
+/// A script, and what each whole run in it printed.
+#[derive(Debug, PartialEq)]
+struct Told {
+    script: String,
+    said: Vec<Vec<u8>>,
+    /// The signature after each cycle of the last run.
+    signatures: Vec<u16>,
+}
 
 /// The script, `times` times over on one machine.
 fn scripts(
@@ -194,8 +205,8 @@ fn scripts(
         s.run(20.min(most), None, true);
         let mut said = vec![s.said()];
         let first = s.signatures.clone();
-        // Cut off in the middle of a byte on the serial line, the receiver has
-        // to find the start bit of the next again.
+        // The reset comes while the program prints, and the next run prints
+        // the whole of it again.
         s.run(most, Some(cut), true);
         s.run(most, None, true);
         said.push(s.said());
@@ -206,12 +217,16 @@ fn scripts(
         let both = first.len().min(again.len());
         let apart = (0..both).find(|&k| first[k] != again[k]);
         assert_eq!(apart, None, "the cycle where a second run differs");
-        scripts.push((std::mem::take(&mut s.out), said));
+        scripts.push(Told {
+            script: std::mem::take(&mut s.out),
+            said,
+            signatures: s.signatures.clone(),
+        });
     }
     scripts
 }
 
-/// The script for the program, and what each whole run in it printed.
+/// The script for the program.
 fn script(most: u64) -> Told {
     let (text, data) = (hello_program::TEXT, hello_program::DATA);
     scripts(text, data, most, CUT, 1).remove(0)
@@ -265,9 +280,9 @@ fn main() {
         Some("script") => {
             let most = args.get(1).and_then(|n| n.parse().ok());
             let most = most.expect("the most cycles in a step");
-            let (out, said) = script(most);
-            assert_eq!(said, [SAID, SAID]);
-            print!("{out}");
+            let told = script(most);
+            assert_eq!(told.said, [SAID, SAID]);
+            print!("{}", told.script);
         }
         _ => {
             eprintln!("usage: vreteno verilog | script <most>");
@@ -288,17 +303,20 @@ mod tests {
         let ran = vreteno32::run::run(text, data, 4000);
         assert_eq!(ran.said.as_bytes(), SAID);
         assert!(ran.halted_at.is_some());
-        let (_, said) = script(200);
-        assert_eq!(said, [SAID, SAID]);
+        assert_eq!(script(200).said, [SAID, SAID]);
     }
 
     /// The size of the steps changes what is looked at, and not the machine.
     #[test]
     fn one_cycle_at_a_time_is_the_same_run() {
-        let (out, said) = script(1);
-        assert_eq!(said, [SAID, SAID]);
-        let steps = out.lines().filter(|l| *l == "step 1").count();
+        let (one, many) = (script(1), script(200));
+        assert_eq!(one.said, [SAID, SAID]);
+        let steps = one.script.lines().filter(|l| *l == "step 1").count();
         assert!(steps > 1000, "{steps}");
+        // The longer steps go on for longer after the halt.
+        let both = one.signatures.len().min(many.signatures.len());
+        assert!(both > CUT, "{both}");
+        assert_eq!(one.signatures[..both], many.signatures[..both]);
     }
 
     /// The script says the same on a machine that has just followed it.
@@ -312,9 +330,9 @@ mod tests {
 
     /// What the host must see of a program that prints nothing.
     fn silent(text: &[u32]) -> String {
-        let (out, said) = scripts(text, &[], 4, 3, 1).remove(0);
-        assert_eq!(said, [b"", b""]);
-        out
+        let told = scripts(text, &[], 4, 3, 1).remove(0);
+        assert_eq!(told.said, [b"", b""]);
+        told.script
     }
 
     /// The signature shows two writes in the other order, and another
@@ -335,14 +353,14 @@ mod tests {
         let v = verilog();
         let top = v.split("module machine(").nth(1).expect("the machine");
         let ports = top.split(");").next().expect("its ports");
-        for p in [
+        let ports: Vec<&str> = ports.split(',').map(str::trim).collect();
+        let box_has = [
             "input clk",
             "input rst",
             "input [15:0] a",
             "output [15:0] z",
             "output v",
-        ] {
-            assert!(ports.contains(p), "no `{p}` in\n{ports}");
-        }
+        ];
+        assert_eq!(ports, box_has);
     }
 }

@@ -63,8 +63,10 @@ A TxHDL design runs under FireSim as a Verilog black box in the place of GCD's d
 The clock bridge, the peek-poke bridge, the board's top and the driver stay as they are, and Golden Gate gates the box's clock.
 `//firesim/ax7a200b/counter` has a counter in the box, in simulation and on the board.
 `//firesim/ax7a200b/vreteno` has Vreteno in it, with a program in its memories, in simulation.
-Golden Gate doesn't see what is in the box, so both use one simulator, made once.
-For each, the design's own Rust run writes the script that the host follows, with what it must see after steps of any length.
+Golden Gate doesn't see what is in the box, so both use one simulator, made once, as both boxes have GCD's ports.
+A design with other ports needs a circuit of its own, and Golden Gate again.
+For each, the design's own Rust run writes the script that the host follows, in steps of one cycle and more, with what it must see after each.
+Vreteno's holds a reset for two cycles at least (#2281), and is for one program, `hello`.
 
 Milestone 2's streams have their path over frames (#1984).
 FireSim's driver moves a CPU-managed stream with `cpu_managed_axi4_read` and `cpu_managed_axi4_write`, on `FPGATop`'s 128-bit AXI4 port.

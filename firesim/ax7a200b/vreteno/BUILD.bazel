@@ -64,7 +64,6 @@ verilator_cc_library(
     copts = ["-Wno-sign-compare"],
     module = ":box_v",
     timing = False,
-    vopts = ["-Wno-fatal"],
 )
 
 cc_test(
@@ -99,8 +98,8 @@ verilator_cc_library(
     vopts = ["-Wno-fatal"],
 )
 
-# The machine under FireSim, in simulation, by the same script again: whatever
-# the host asks for, the hart has done exactly as many cycles.
+# The machine under FireSim, in simulation, by the same script again: for each
+# step that the host asks for, the hart has done exactly as many cycles.
 cc_test(
     name = "vreteno_sim_test",
     size = "medium",

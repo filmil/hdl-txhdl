@@ -32,10 +32,10 @@ fn step(s: U<16>) -> U<16> {
 
 /// The signature after a cycle in which the hart retired `ir`, if it was `done`
 /// with one, and wrote `val` to `rd`. In other cycles all of them are zero.
-/// Four steps with a word between two of them, so that the same bits in another
-/// order give another signature. Steps and words can be undone, so one wrong
-/// word always shows. Of the runs that are wrong in more places, one in 65,536
-/// is not seen.
+/// A step after each word, so that the same bits in another order give another
+/// signature. Steps and words can be undone, so one wrong word always shows. If
+/// more than one is wrong, and the errors are random, one run in 65,536 is not
+/// seen.
 #[lower]
 fn signed(sig: U<16>, ir: U<32>, done: Bit, rd: U<5>, val: U<32>) -> U<16> {
     let valid = mux(done, U::<16>::from(0x0100u16), U::<16>::from(0u16));
@@ -43,7 +43,7 @@ fn signed(sig: U<16>, ir: U<32>, done: Bit, rd: U<5>, val: U<32>) -> U<16> {
     let s1 = step(s0 ^ ir.slice::<16, 16>());
     let s2 = step(s1 ^ val.slice::<0, 16>());
     let s3 = step(s2 ^ val.slice::<16, 16>());
-    s3 ^ valid ^ rd.zext::<16>()
+    step(s3 ^ valid ^ rd.zext::<16>())
 }
 
 /// The receiver of the serial line, at four cycles a bit, the signature, and
@@ -138,6 +138,47 @@ impl Unit for Look {
             }));
             z.set(self.shown.get());
             v.set(self.halted.get());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The run and the netlist share `signed`, so neither would tell of an
+    /// input that it leaves out. Each bit of each input changes the signature,
+    /// and a wrong bit at the end of a cycle is not put right by the same bit
+    /// at the start of the next.
+    #[test]
+    fn each_bit_counts() {
+        let sign = |sig: u16, ir: u32, done: bool, rd: u8, val: u32| {
+            let (sig, ir) = (U::from(sig), U::from(ir));
+            let (rd, val) = (U::from(rd), U::from(val));
+            signed(sig, ir, Bit::from(done), rd, val).raw() as u16
+        };
+        for (sig, ir, done, rd, val) in [
+            (START, 0, false, 0, 0),
+            (0x1234, 0x0050_0093, true, 1, 5),
+            (0x8001, 0xffff_ffff, true, 31, 0xffff_ffff),
+        ] {
+            let right = sign(sig, ir, done, rd, val);
+            assert_ne!(right, sign(sig, ir, !done, rd, val), "done");
+            for k in 0..32 {
+                let bit = 1u32 << k;
+                let wrong_ir = sign(sig, ir ^ bit, done, rd, val);
+                let wrong_val = sign(sig, ir, done, rd, val ^ bit);
+                assert_ne!(right, wrong_ir, "ir {k}");
+                assert_ne!(right, wrong_val, "val {k}");
+            }
+            for k in 0..5 {
+                let bit = 1u8 << k;
+                let wrong = sign(sig, ir, done, rd ^ bit, val);
+                assert_ne!(right, wrong, "rd {k}");
+                let next = sign(right, ir, false, 0, 0);
+                let undone = sign(wrong, ir ^ u32::from(bit), false, 0, 0);
+                assert_ne!(next, undone, "rd {k} and then ir {k}");
+            }
         }
     }
 }

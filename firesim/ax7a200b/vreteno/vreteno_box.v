@@ -4,6 +4,7 @@
 // what `io_z` shows, `io_v` says that the hart has halted, and the other two
 // inputs go nowhere. It has no logic, so the clock that Golden Gate gates
 // reaches the machine as it is.
+`timescale 1ns / 1ps
 module gcd_box(
   input clock,
   input reset,
