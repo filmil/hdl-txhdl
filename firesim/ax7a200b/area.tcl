@@ -72,20 +72,23 @@ if {[catch {
     # looks at each path between clocks. To Vivado, each path out of the memory
     # of chan_cdc is critical, CDC-1 or CDC-13, as it does not see that the
     # reader waits for the pointer, which crosses through two registers. Those
-    # are counted and let by. So is one path on the Rocket board: the MIG puts
-    # its own lock and ready signals into its reset, in logic before its
-    # synchronizer, and that is critical whatever drives it. It is let by from
-    # the register that drives it there, and from nothing else, so logic of
-    # ours put back in front of it is found. Another critical entry is a
-    # crossing to look at. The rows are held to the sums in the report's own
-    # table, so rows that are left out, or written in another form, do not pass
-    # for none.
+    # are counted and let by, if they end on the reader's clock. So is one path
+    # on the Rocket board: the MIG puts its own lock and ready signals into its
+    # reset, in logic before its synchronizer, and that is critical whatever
+    # drives it. It is let by from the register that drives it there, and from
+    # nothing else, so logic of ours put back in front of it is found. Another
+    # critical entry is a crossing to look at. The rows are held to the sums in
+    # the report's own table, so rows that are left out, or written in another
+    # form, do not pass for none.
     part "clocks against each other" {
       puts [report_clock_interaction -return_string]
     }
     part "clock crossings" {
       set crossings [report_cdc -details -return_string]
       puts $crossings
+      # Each chan_cdc of the two tops, and the clock that reads it.
+      array set reader {rx_cross mmcm50 tx_cross mmcm125}
+      set clock ""
       set known 0
       set mig 0
       set others {}
@@ -97,13 +100,17 @@ if {[catch {
         if {[regexp {^CDC-\d+\s+Critical\s+(\d+)\s} $line -> count]} {
           incr sum $count
         }
+        # The rows come under the clocks they go between.
+        regexp {^Destination Clock:\s+(\S+)} $line -> clock
         # A row of the details: number, kind, severity, and at the end the
         # source and the destination.
         if {![regexp {^\s*\d+\s+CDC-\d+\s+Critical\s} $line]} continue
         set kind [lindex $line 1]
         lassign [lrange $line end-1 end] from to
-        if {$kind in {CDC-1 CDC-13} \
-            && [string match "*_cross/mem_reg*" $from]} {
+        set cross [lindex [split $from /] 0]
+        if {$kind in {CDC-1 CDC-13} && [info exists reader($cross)] \
+            && [string match "$cross/mem_reg*" $from] \
+            && $clock eq $reader($cross)} {
           incr known
         } elseif {$kind eq "CDC-10" \
             && $from eq "resets/mig_sys_rst_reg/C" \
