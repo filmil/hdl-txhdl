@@ -177,6 +177,7 @@ rust_library(
         "src/netlist.rs",
         "src/netlist/lean.rs",
         "src/netlist/lean/tests.rs",
+        "src/netlist/edges.rs",
         "src/netlist/join.rs",
         "src/netlist/raw.rs",
         "src/reserved.rs",
@@ -213,6 +214,7 @@ filegroup(
         "src/types.rs",
         "src/netlist.rs",
         "src/netlist/lean.rs",
+        "src/netlist/edges.rs",
         "src/netlist/join.rs",
         "src/netlist/raw.rs",
         "src/reserved.rs",
@@ -473,6 +475,16 @@ rust_test(
 rust_test(
     name = "process_fn_test",
     srcs = ["tests/process_fn.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
+# An output set on one edge of a clock and read on the other, which the run
+# and the netlist would show differently, is refused (issue 2240).
+rust_test(
+    name = "other_edge_test",
+    srcs = ["tests/other_edge.rs"],
     edition = "2021",
     proc_macro_deps = [":txhdl_macros"],
     deps = [":txhdl"],

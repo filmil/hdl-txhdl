@@ -19,6 +19,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::marker::PhantomData;
 
+mod edges;
 mod join;
 pub mod lean;
 mod raw;
@@ -2115,6 +2116,9 @@ impl Lowered {
         // An unregistered channel may not close a loop of wires
         // through the children (issue 1293).
         self.refuse_comb_loops();
+        // Nor may a wire between children go from one edge of a clock to
+        // the other, unless it holds still in between (issue 2240).
+        self.refuse_other_edge();
         // A memory a block RAM cannot hold is refused here, not found
         // in a synthesis an hour later (issue 1285).
         self.refuse_unblockable_mems();
