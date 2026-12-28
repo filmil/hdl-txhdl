@@ -5,11 +5,36 @@
 use super::*;
 use std::os::unix::fs::PermissionsExt;
 
-/// The table in the tree, with its one board.
+/// The table in the tree.
 const REAL: &str = include_str!("boards.txt");
 
 const DNA_A: &str = "0123456789abcdef";
 const DNA_B: &str = "fedcba9876543210";
+
+/// The DNA of a200t-1, as three reads on it gave it.
+const DNA_REAL: &str = "3a1698f841a41257";
+
+/// The real table's a200t-1, by its name, so that the tests hold when
+/// another board is added.
+fn a200t() -> Board {
+    parse(REAL)
+        .expect("the table reads")
+        .into_iter()
+        .find(|b| b.name == "a200t-1")
+        .expect("a200t-1 is in the table")
+}
+
+/// A table of one board, with this DNA.
+fn one(dna: &str) -> String {
+    format!(
+        "# one board\n\
+         name = c\n\
+         dna = {dna}\n\
+         jtag_serial = 333\n\
+         uart = /dev/serial/by-id/usb-c\n\
+         ethernet = eth-c\n"
+    )
+}
 
 /// A table of two, as the server will have.
 fn two() -> String {
@@ -88,23 +113,22 @@ fn args(v: &[&str]) -> Vec<String> {
     v.iter().map(|s| s.to_string()).collect()
 }
 
-/// The table in the tree reads, and its board's DNA is still unknown.
+/// The table in the tree reads, with a200t-1 and its DNA.
 #[test]
 fn the_real_table() {
-    let b = parse(REAL).expect("the table reads");
-    assert_eq!(b.len(), 1);
-    assert_eq!(b[0].jtag_serial, "210251130202");
-    assert_eq!(b[0].dna, UNKNOWN);
-    assert!(b[0].uart.starts_with("/dev/serial/by-id/"));
-    assert_eq!(b[0].ethernet, "fpga-a200t-eth0");
+    let b = a200t();
+    assert_eq!(b.jtag_serial, "210251130202");
+    assert_eq!(b.dna, DNA_REAL);
+    assert!(b.uart.starts_with("/dev/serial/by-id/"));
+    assert_eq!(b.ethernet, "fpga-a200t-eth0");
 }
 
 /// With one board a script need not name it; with two it must, and is
 /// told the names.
 #[test]
 fn no_default_once_there_are_two() {
-    let one = parse(REAL).expect("one");
-    assert_eq!(choose(&one, None).expect("the only one").name, "a200t-1");
+    let single = parse(&one(DNA_A)).expect("one");
+    assert_eq!(choose(&single, None).expect("the only one").name, "c");
     let two = parse(&two()).expect("two");
     let e = choose(&two, None).expect_err("must name one");
     assert_eq!(e.status, 2);
@@ -200,15 +224,15 @@ fn the_script() {
 #[test]
 fn the_first_read_of_a_dna() {
     let d = scratch("first");
-    let boards = parse(REAL).expect("one");
+    let board = a200t();
     let sys = sysfs(&d, &[("0403", "6014", "210251130202")]);
     let ocd = openocd(&d, DNA_A, true);
-    let out = dna(&boards[0], &ocd, &sys, &d).expect("read");
+    let out = dna(&board, &ocd, &sys, &d).expect("read");
     assert_eq!(out, format!("a200t-1: dna = {DNA_A}\n"));
     let kept = std::fs::read_to_string(d.join("script.cfg")).expect("kept");
     assert!(!kept.contains("pld load"));
     let none = sysfs(&scratch("first-none"), &[]);
-    let e = dna(&boards[0], &ocd, &none, &d).expect_err("no cable");
+    let e = dna(&board, &ocd, &none, &d).expect_err("no cable");
     assert_eq!(e.status, 3);
 }
 
@@ -302,20 +326,44 @@ fn two_cables_with_one_serial() {
     assert!(!d.join("script.cfg").exists(), "OpenOCD did not run");
 }
 
-/// The real table's board, whose DNA is unknown, is not loaded, even
-/// with its cable attached.
+/// A board whose DNA is unknown is not loaded, even with its cable
+/// attached.
 #[test]
 fn an_unknown_dna_is_not_loaded() {
     let d = scratch("unknown");
-    let boards = parse(REAL).expect("one");
+    let boards = parse(&one(UNKNOWN)).expect("one");
+    assert_eq!(boards[0].dna, UNKNOWN);
     let bit = d.join("top.bit");
     std::fs::write(&bit, b"bits").expect("bit");
-    let sys = sysfs(&d, &[("0403", "6014", "210251130202")]);
+    let sys = sysfs(&d, &[("0403", "6014", "333")]);
     let ocd = openocd(&d, DNA_A, true);
     let e = load(&boards[0], &ocd, &sys, &bit, &d).expect_err("refused");
     assert_eq!(e.status, 3);
     assert!(e.message.contains("unknown"), "{}", e.message);
     assert!(!d.join("script.cfg").exists(), "OpenOCD did not run");
+}
+
+/// a200t-1 loads when the read agrees with its DNA in the table, and
+/// not when it gives another.
+#[test]
+fn the_real_board_loads_only_with_its_own_dna() {
+    let board = a200t();
+    for (tag, word) in [("own", DNA_REAL), ("other", DNA_A)] {
+        let d = scratch(&format!("real-{tag}"));
+        let bit = d.join("top.bit");
+        std::fs::write(&bit, b"bits").expect("bit");
+        let sys = sysfs(&d, &[("0403", "6014", "210251130202")]);
+        let ocd = openocd(&d, word, true);
+        let got = load(&board, &ocd, &sys, &bit, &d);
+        if word == DNA_REAL {
+            let out = got.expect("loaded");
+            assert!(out.contains("agrees"), "{out}");
+        } else {
+            let e = got.expect_err("refused");
+            assert_eq!(e.status, 4);
+            assert!(e.message.contains("not loaded"), "{}", e.message);
+        }
+    }
 }
 
 /// OpenOCD reads the right DNA but the load fails: reported, status 1.
@@ -337,7 +385,7 @@ fn a_load_that_fails() {
 #[test]
 fn a_scan_of_all_zeros_or_ones_is_no_dna() {
     let boards = parse(&two()).expect("two");
-    let real = parse(REAL).expect("one");
+    let real = a200t();
     for word in ["0000000000000000", "ffffffffffffffff"] {
         let d = scratch(&format!("empty-{}", &word[..1]));
         let bit = d.join("top.bit");
@@ -352,7 +400,7 @@ fn a_scan_of_all_zeros_or_ones_is_no_dna() {
             &scratch(&format!("empty1-{}", &word[..1])),
             &[("0403", "6014", "210251130202")],
         );
-        let e = dna(&real[0], &ocd, &sys, &d).expect_err("no DNA");
+        let e = dna(&real, &ocd, &sys, &d).expect_err("no DNA");
         assert_eq!(e.status, 1);
         assert!(e.message.contains("no DNA was read"), "{}", e.message);
     }

@@ -14,7 +14,7 @@
 #   ethernet    the network interface its Ethernet port is cabled to
 
 name = a200t-1
-dna = unknown
+dna = 3a1698f841a41257
 jtag_serial = 210251130202
 uart = /dev/serial/by-id/usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_bc3abd2c0887ed118274569f9d1cc348-if00-port0
 ethernet = fpga-a200t-eth0
