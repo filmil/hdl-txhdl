@@ -4,7 +4,7 @@
 //! literal or a loop's variable in a lowered body, as `Regs` are, with
 //! the field's `#[ram_style]` on every one.
 use txhdl::comp::{
-    mux, signal, Clock, DefaultClock, In, Mems, Out, Running, Unit,
+    mux, signal, Clock, DefaultClock, In, Mems, Out, Regs, Running, Unit,
 };
 use txhdl::types::{Bit, U};
 use txhdl::{lower, with, Trace, Value};
@@ -398,5 +398,54 @@ fn a_field_named_like_an_element_is_refused() {
             .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
             .expect("the refusal says why");
         assert!(msg.contains(want), "case {k}: {msg}");
+    }
+}
+
+/// Two synchronisers of two stages, each stage an array of registers.
+#[derive(Trace, Default)]
+pub struct Stages {
+    #[async_reg]
+    pub first: Regs<U<4>, 2>,
+    #[async_reg]
+    pub second: Regs<U<4>, 2>,
+    pub held: Regs<U<4>, 2>,
+}
+
+#[lower]
+impl Unit<In<U<4>>, Out<U<4>>> for Stages {
+    async fn run(&mut self, d: In<U<4>>, o: Out<U<4>>) {
+        loop {
+            DefaultClock::rising().await;
+            for i in 0..2 {
+                with!(self <= {
+                    first[i]: d.get() ^ i,
+                    second[i]: self.first[i].get(),
+                    held[i]: self.second[i].get(),
+                });
+            }
+            o.set(self.held[0].get() ^ self.held[1].get());
+        }
+    }
+}
+
+/// `#[async_reg]` on an array marks each of its registers in both
+/// netlists, and none of the array beside them (#2255).
+#[test]
+fn each_register_of_an_async_reg_array_is_marked() {
+    let v = Stages::lowered("stages").verilog();
+    let marked: Vec<&str> =
+        v.lines().filter(|l| l.contains("ASYNC_REG")).collect();
+    assert_eq!(marked.len(), 4, "{v}");
+    let h = Stages::lowered("stages").vhdl();
+    assert_eq!(h.matches("attribute ASYNC_REG of").count(), 4, "{h}");
+    for r in ["first_0", "first_1", "second_0", "second_1"] {
+        assert!(
+            marked.iter().any(|l| l.contains(&format!(" {r} ="))),
+            "`{r}` is not marked in the Verilog: {marked:?}"
+        );
+        assert!(
+            h.contains(&format!("attribute ASYNC_REG of {r} : signal")),
+            "`{r}` is not marked in the VHDL:\n{h}"
+        );
     }
 }

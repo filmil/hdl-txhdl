@@ -1136,7 +1136,8 @@ pub fn derive_trace(input: TokenStream) -> TokenStream {
         .collect::<Vec<_>>()
         .join("\n");
     // A field's names in the netlist, one or one per element, so that a
-    // field's attribute reaches each of its memories (#1852).
+    // field's attribute reaches each of its memories (#1852) and of its
+    // registers (#2255).
     let entries_of = names
         .iter()
         .zip(&types)
@@ -9241,9 +9242,10 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
          // Each register starts as the run starts it, at any depth\n\
          // (issue 890).\n\
          init_regs: ::txhdl::netlist::starts::<Self>(),\n\
-         async_regs: <Self as ::txhdl::netlist::Fields>::ASYNC_REGS.to_vec(),\n\
+         async_regs: ::txhdl::netlist::per_element::<Self>(\
+         <Self as ::txhdl::netlist::Fields>::ASYNC_REGS),\n\
          axi_ports: vec![{axi_ports}],\n\
-         distributed: ::txhdl::netlist::per_memory::<Self>(\
+         distributed: ::txhdl::netlist::per_element::<Self>(\
          <Self as ::txhdl::netlist::Fields>::DISTRIBUTED),\n\
          ram_styles: ::txhdl::netlist::styles_per_memory::<Self>(\
          <Self as ::txhdl::netlist::Fields>::RAM_STYLES),\n\

@@ -272,10 +272,12 @@ impl<T: Value + Copy + 'static, const N: usize, C: Clock> Port
     const WIDTH: usize = T::WIDTH;
     const DEPTH: usize = N;
 }
-/// The memories a list of fields names, each field's own name or its
-/// memories' names when it is an array of them: what `#[distributed]`
-/// says of a `Mems` field it says of every memory (#1852).
-pub fn per_memory<F: Fields>(names: &[&'static str]) -> Vec<&'static str> {
+/// The memories or registers a list of fields names, each field's own
+/// name or its elements' names when it is an array of them: what
+/// `#[distributed]` says of a `Mems` field it says of every memory
+/// (#1852), and what `#[async_reg]` says of a `Regs` field it says of
+/// every register (#2255).
+pub fn per_element<F: Fields>(names: &[&'static str]) -> Vec<&'static str> {
     names.iter().flat_map(|f| F::entries_of(f)).collect()
 }
 
