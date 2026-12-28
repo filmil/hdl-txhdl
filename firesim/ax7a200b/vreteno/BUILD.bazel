@@ -59,11 +59,15 @@ verilog_library(
     top_module = "gcd_box",
 )
 
+# No options: Verilator's own warnings, such as widths and latches, stop the
+# build. The rule's default is -Wall, which adds those of style, and the lowered
+# Verilog has registers with a start value and ports that a module does not use.
 verilator_cc_library(
     name = "box_verilated",
     copts = ["-Wno-sign-compare"],
     module = ":box_v",
     timing = False,
+    vopts = [],
 )
 
 cc_test(
