@@ -44,7 +44,8 @@ pub const MAGIC: u32 = 0x5442_0001;
 ///
 /// The three counts have 16 bits and wrap. They are the receiver's, which
 /// only the loss of the board's clock resets, so they outlast a reset of
-/// the simulator. The times that the clock was lost do not.
+/// the simulator. The times that the clock was lost are this unit's, and
+/// begin again with its own reset.
 #[derive(Trace, Default)]
 pub struct BoardRegs {
     /// An access is in progress.
@@ -65,7 +66,9 @@ pub struct BoardRegs {
     pub data: Reg<U<32>>,
     /// A write's strobe.
     pub strb: Reg<U<4>>,
-    /// The receiver's counts in Gray code, caught on this clock.
+    /// The receiver's counts in Gray code, caught on this clock. A count
+    /// steps at most once in a frame, so one bit of it changes at a time
+    /// and has long settled before the next.
     #[async_reg]
     pub counts_a: Reg<U<48>>,
     /// The same, settled.
@@ -137,7 +140,7 @@ impl Unit for BoardRegs {
             let own_r = busy & own & !writing & r.ready();
             let seen = self.counts_b.get();
             let lock = self.lock_b.get();
-            let word = select!(self.addr.get().slice::<2, 3>().raw() => {
+            let word = select!(self.addr.get().slice::<2, 29>().raw() => {
                 0 => U::<32>::from(MAGIC),
                 1 => ungray16(seen.slice::<32, 16>()).zext::<32>(),
                 2 => ungray16(seen.slice::<16, 16>()).zext::<32>(),
@@ -269,6 +272,15 @@ mod tests {
         f
     }
 
+    /// How many cycles the memory leaves an address, a write's word and an
+    /// answer waiting.
+    #[derive(Clone, Copy, Default)]
+    struct Pace {
+        addr: u32,
+        word: u32,
+        answer: u32,
+    }
+
     /// The bridge with a memory of words where the simulator is, and beside
     /// it a receiver whose counts and lock it reads. Both on one clock.
     struct Bench {
@@ -285,6 +297,10 @@ mod tests {
 
     impl Bench {
         fn new() -> Bench {
+            Bench::with(Pace::default())
+        }
+
+        fn with(pace: Pace) -> Bench {
             let (host, per) = link::<LitePort<32, 32, 4>>();
             let (to, in_rx) = chan::<EthByte, DefaultClock>();
             let (out_tx, from) = chan::<EthByte, DefaultClock>();
@@ -302,22 +318,46 @@ mod tests {
             let memory = async move {
                 let _kept = kept_rx;
                 let mut words: HashMap<u32, u32> = HashMap::new();
+                // The parts of the access that have been taken, and the
+                // cycles that each has waited.
+                let (mut to, mut from, mut word) = (None, None, None);
+                let (mut addr_for, mut word_for, mut all_for) = (0, 0, 0);
                 loop {
                     DefaultClock::rising().await;
-                    if per.aw.peek().is_some() && per.w.peek().is_some() {
-                        let a = per.aw.recv().unwrap().addr.raw() as u32;
-                        seen.borrow_mut().push(a);
-                        words
-                            .insert(a, per.w.recv().unwrap().data.raw() as u32);
-                        per.b.send(LiteB { resp: Resp::Okay });
+                    if per.aw.peek().is_some() || per.ar.peek().is_some() {
+                        if addr_for == pace.addr {
+                            addr_for = 0;
+                            to = per.aw.recv().map(|a| a.addr.raw() as u32);
+                            from = per.ar.recv().map(|a| a.addr.raw() as u32);
+                            seen.borrow_mut().extend(to.or(from));
+                        } else {
+                            addr_for += 1;
+                        }
                     }
-                    if let Some(ar) = per.ar.recv() {
-                        let a = ar.addr.raw() as u32;
-                        seen.borrow_mut().push(a);
+                    if per.w.peek().is_some() {
+                        if word_for == pace.word {
+                            word_for = 0;
+                            word = per.w.recv().map(|w| w.data.raw() as u32);
+                        } else {
+                            word_for += 1;
+                        }
+                    }
+                    if from.is_none() && (to.is_none() || word.is_none()) {
+                        continue;
+                    }
+                    if all_for < pace.answer {
+                        all_for += 1;
+                        continue;
+                    }
+                    all_for = 0;
+                    if let Some(a) = from.take() {
                         per.r.send(LiteR {
                             data: U::from(*words.get(&a).unwrap_or(&0)),
                             resp: Resp::Okay,
                         });
+                    } else {
+                        words.insert(to.take().unwrap(), word.take().unwrap());
+                        per.b.send(LiteB { resp: Resp::Okay });
                     }
                 }
             };
@@ -416,7 +456,24 @@ mod tests {
         assert_eq!(t.read(board(0)), MAGIC);
         assert_eq!(t.read(0x40), 0xc0ffee);
         assert_eq!(t.read(board(5)), 0, "a word that is not there");
+        assert_eq!(t.read(board(8)), 0, "the table is there once");
+        assert_eq!(t.read(board(1 << 28)), 0, "nor again further up");
         assert_eq!(*t.reached.borrow(), vec![0x40, 0x40]);
+    }
+
+    #[test]
+    fn a_slow_simulator_gets_each_access_once() {
+        // The word after the address, the address after the word, and an
+        // answer that comes late.
+        for (addr, word, answer) in [(0, 5, 0), (5, 0, 0), (2, 1, 9)] {
+            let mut t = Bench::with(Pace { addr, word, answer });
+            for (a, d) in [(0x40, 0xc0ffee), (0x44, 0xbeef)] {
+                assert_eq!(t.access(true, a, d), (0, false));
+                assert_eq!(t.read(board(0)), MAGIC);
+                assert_eq!(t.read(a), d);
+            }
+            assert_eq!(*t.reached.borrow(), vec![0x40, 0x40, 0x44, 0x44]);
+        }
     }
 
     #[test]

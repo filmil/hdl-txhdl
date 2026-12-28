@@ -172,6 +172,9 @@ private:
   int fd = -1;
   int sfd = -1;
   bool streams_ready = false;
+  // An ask has failed, and the run with it. The driver's object is global,
+  // so its destructor runs at exit() too, and must not ask again then.
+  bool stopped = false;
   uint8_t stag = 0;
   int ifindex = 0;
   uint8_t mac[6] = {0x02, 0, 0, 0, 0, 0x10};
@@ -267,6 +270,7 @@ simif_ax7a200b_eth_t::simif_ax7a200b_eth_t(
           fprintf(log, "%.6f stop %s\n", since_start(), why.c_str());
         }
         fprintf(stderr, "simif_ax7a200b_eth: %s\n", why.c_str());
+        stopped = true;
         exit(1);
       });
   // Not zero: a bridge from before issue 2019 leaves the answer's byte
@@ -298,10 +302,20 @@ simif_ax7a200b_eth_t::simif_ax7a200b_eth_t(
 
 simif_ax7a200b_eth_t::~simif_ax7a200b_eth_t() {
   if (asks) {
-    asks->flush();
-    fprintf(stdout,
-            "simif_ax7a200b_eth: %s\n",
-            board_counts::report(lost_before, read_board_counts()).c_str());
+    if (!stopped) {
+      asks->flush();
+      // A bitstream without the counts is not asked a second time.
+      const board_counts::Counts now = lost_before.there
+                                           ? read_board_counts()
+                                           : board_counts::Counts();
+      fprintf(stdout, "simif_ax7a200b_eth: %s\n",
+              board_counts::report(lost_before, now).c_str());
+    } else if (lost_before.there) {
+      fprintf(stdout,
+              "simif_ax7a200b_eth: an ask failed, so what the board dropped "
+              "in this run was not read; the next run includes it in what it "
+              "prints at its start\n");
+    }
     resends += asks->resends;
     if (asks->first_tries) {
       fprintf(stdout,
@@ -464,6 +478,7 @@ void simif_ax7a200b_eth_t::exchange(int sock, const uint8_t *f,
           what,
           static_cast<unsigned long long>(addr),
           retries);
+  stopped = true;
   exit(1);
 }
 

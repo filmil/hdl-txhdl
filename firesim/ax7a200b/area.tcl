@@ -100,7 +100,9 @@ if {[catch {
         if {[regexp {^CDC-\d+\s+Critical\s+(\d+)\s} $line -> count]} {
           incr sum $count
         }
-        # The rows come under the clocks they go between.
+        # The rows come under the clocks they go between, the source first. A
+        # part that names no destination has none, and not the last part's.
+        if {[regexp {^Source Clock:} $line]} { set clock "" }
         regexp {^Destination Clock:\s+(\S+)} $line -> clock
         # A row of the details: number, kind, severity, and at the end the
         # source and the destination.

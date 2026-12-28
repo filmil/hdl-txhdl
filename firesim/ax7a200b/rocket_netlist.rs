@@ -291,6 +291,9 @@ mod tests {
             stream(1, true, 0x2000, beat),
             control(2, false, 0x40, 0),
             stream(2, false, 0x2000, 0),
+            // The board's own first word, which the simulator's port here
+            // would read as 0.
+            control(3, false, 0x8000_0000, 0),
         ];
         let mut got = Vec::new();
         let mut cur: Vec<u8> = Vec::new();
@@ -325,6 +328,7 @@ mod tests {
                 (0xb6, 1, 0, false),
                 (0xb5, 2, 0xc0ffee, false),
                 (0xb6, 2, beat, false),
+                (0xb5, 3, board_regs::MAGIC as u128, false),
             ]
         );
         assert!(!reset_i.get().to_bool());

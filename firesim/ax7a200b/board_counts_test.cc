@@ -49,7 +49,13 @@ int main() {
   expect(has(first, "before this run"), "said to be from before");
   Counts clean = before;
   clean.room = clean.check = clean.size = 0;
-  expect(earlier(clean).empty(), "the clock's losses alone say nothing");
+  expect(earlier(clean) ==
+             "the PHY's clock was lost 2 times since the last reset",
+         "the clock's losses alone");
+  expect(has(first, "; the PHY's clock was lost 2 times"),
+         "the clock's losses beside the frames");
+  clean.lost = 0;
+  expect(earlier(clean).empty(), "nothing lost before");
   clean.size = 1;
   expect(!earlier(clean).empty(), "one count is enough");
 
@@ -76,6 +82,11 @@ int main() {
   expect(!none.there && asked.size() == 1, "an old bitstream, asked once");
   expect(has(report(none, none), "does not count"), "and said to be one");
   expect(earlier(none).empty(), "with nothing to say of earlier runs");
+
+  // There at the start and gone at the end is a fault, not an old bitstream.
+  const std::string gone = report(before, none);
+  expect(has(gone, "WARNING") && !has(gone, "does not count"),
+         "counts that went away");
 
   if (failures) {
     return 1;

@@ -101,7 +101,8 @@ On a board that stops answering, the log's last lines name the access it stopped
 The board counts the frames that its receiver drops, and the driver says at the end of a run how many were lost while it ran (#2259).
 It reads them over the control port, where an address with bit 31 set is the board's own and not the simulator's: `board_regs.rs` has the table.
 There are three counts, for want of room, for a bad check and for a frame's size, and a fourth of the times that the PHY's clock was lost since the last reset.
-A run that dies says nothing of its losses; the next run prints at its start what the board has dropped since it was loaded, if anything.
+A run that ends because an ask failed does not read them, so the log still ends at the access it stopped at.
+The next run prints at its start what the board has dropped since it was loaded, if anything.
 Each has 16 bits and wraps, so a run that loses more than 65,535 frames of one kind shows fewer.
 A bitstream from before #2259 has no counts, and the driver says so.
 

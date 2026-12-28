@@ -29,7 +29,9 @@ struct Counts {
   uint16_t room = 0;
   uint16_t check = 0;
   uint16_t size = 0;
-  // How often the PHY's clock was lost since the simulator's reset.
+  // How often the PHY's clock was lost since the last reset of the link:
+  // each run resets it on the Rocket board, and only loading the board, or a
+  // loss of the board's own clock, on the other.
   uint16_t lost = 0;
 };
 
@@ -51,27 +53,37 @@ template <typename Read> Counts read_counts(Read read) {
   return c;
 }
 
-// What the board had dropped before a run, in one line, or nothing if that is
-// none. A run that dies ends without its last reading, and what it lost is said
-// here, by the next one. The times that the clock was lost are not in it: that
-// count begins again at each reset of the simulator, and so at each run.
+// What the board had lost before the first reading, in one line, or nothing if
+// that is none. A run that a failed ask ends has no last reading, and the
+// frames it lost are said here, by the next one. The times that the clock was
+// lost begin again at another reset, so they stand apart.
 inline std::string earlier(const Counts &before) {
-  if (!before.there || (!before.room && !before.check && !before.size)) {
-    return "";
+  std::string said;
+  if (before.room || before.check || before.size) {
+    said = "since the board was loaded it has dropped " +
+           std::to_string(before.room) + " frames for want of room, " +
+           std::to_string(before.check) + " for a bad check and " +
+           std::to_string(before.size) +
+           " for their size, each count modulo 65536, before this run";
   }
-  return "since the board was loaded it has dropped " +
-         std::to_string(before.room) + " frames for want of room, " +
-         std::to_string(before.check) + " for a bad check and " +
-         std::to_string(before.size) +
-         " for their size, each count modulo 65536, before this run";
+  if (before.lost) {
+    said += std::string(said.empty() ? "" : "; ") +
+            "the PHY's clock was lost " + std::to_string(before.lost) +
+            " times since the last reset";
+  }
+  return said;
 }
 
 // What was lost between two readings, in one line. The counts have 16 bits
 // and wrap, and so does the difference: a run that lost more than 65,535
 // frames of one kind shows fewer.
 inline std::string report(const Counts &before, const Counts &after) {
-  if (!before.there || !after.there) {
+  if (!before.there) {
     return "this bitstream does not count the frames it loses";
+  }
+  if (!after.there) {
+    return "WARNING: the board's counts were there when the run began and are "
+           "not now, so what it lost is not known";
   }
   const auto since = [](uint16_t a, uint16_t b) {
     return static_cast<uint16_t>(b - a);
