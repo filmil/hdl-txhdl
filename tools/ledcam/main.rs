@@ -2,7 +2,9 @@
 //! The reader for `ledcam` (issue 2247): pictures of the four LEDs in,
 //! four byte streams and a report of what was lost out.
 //!
-//! `ledcam DIR OUT [--times FILE] [--fps F] [--symbol S]`
+//! `ledcam DIR OUT [--times FILE] [--fps F] [--symbol S]
+//! [--colour grey|red|green|blue] [--tile X0,Y0,X1,Y1] [--ring R]
+//! [--reach PART] [--verbose]`
 //!
 //! `DIR` holds the pictures as PGM or PPM files, in the order of their
 //! names. `--times` names a text file of one line per picture, its name
@@ -21,11 +23,21 @@
 //! of symbols. `txhdl_parts::ledcam::read` turns symbols into frames, as
 //! the part's own tests do.
 //!
-//! The camera must stand still: a spot is a fixed set of pixels, found
-//! once over all the pictures. The pictures are read twice, one at a
-//! time, so a long video in pictures does not have to fit in memory.
+//! The camera may be held by hand: the reader follows the picture and
+//! chooses the LEDs by their calibration, as `track` says, and prints
+//! where it looked; `OUT/places.pgm` is the first picture with the four
+//! places marked, and `OUT/levels.txt` each picture's time and the four
+//! levels read. The pictures are read a few times over, one at a time,
+//! so a long video in pictures does not have to fit in memory. Colour
+//! pictures (PPM) are best: the reader tries grey, red, green and blue
+//! by itself and says which it read by; `--colour` tries only one.
+//! `--tile`, `--ring`, `--reach` and `--verbose` are for trials: one
+//! tile alone, the candidates' and the read spots' reach, and each
+//! tile's candidates listed.
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+use track::Film;
 
 use txhdl_parts::ledcam::read::{Deframer, Event};
 use txhdl_parts::ledcam::{CAL_EACH, CAL_OFF, CAL_ON};
@@ -39,6 +51,9 @@ pub struct Picture {
     pub height: usize,
     /// The grey levels, row by row.
     pub grey: Vec<f32>,
+    /// The colours, red, green and blue a pixel, row by row; empty for a
+    /// grey picture.
+    pub rgb: Vec<f32>,
 }
 
 /// A PGM (`P5`) or PPM (`P6`) picture, binary, any depth up to 65535;
@@ -113,10 +128,16 @@ pub fn parse_pnm(data: &[u8]) -> Result<Picture, String> {
                 / chans as f32
         })
         .collect();
+    let rgb = if chans == 3 {
+        (0..width * height * 3).map(sample).collect()
+    } else {
+        Vec::new()
+    };
     Ok(Picture {
         width,
         height,
         grey,
+        rgb,
     })
 }
 
@@ -293,6 +314,8 @@ pub struct Report {
     /// Whether the LEDs were put in order by a calibration, rather than
     /// left to right.
     pub ordered: bool,
+    /// For each line, the index of the series it was read from.
+    pub order: [usize; 4],
 }
 
 /// The threshold follows the lowest and highest level within this many
@@ -542,6 +565,7 @@ fn decode_at(series: &Series, symbol: f64, again: bool) -> Report {
         .find_map(|&(at, _)| order_from(series, &states, at, sym));
     report.ordered = order.is_some();
     let order = order.unwrap_or([0, 1, 2, 3]);
+    report.order = order;
     for (k, &spot) in order.iter().enumerate() {
         report.lines[k] = decode_line(&per[spot], &series.times, sym);
     }
@@ -726,6 +750,18 @@ fn names_and_times(
     Ok((names, ts, true))
 }
 
+/// The pictures of a directory, read from their files when wanted.
+struct Files(Vec<PathBuf>);
+
+impl track::Film for Files {
+    fn count(&self) -> usize {
+        self.0.len()
+    }
+    fn picture(&self, i: usize) -> Result<Picture, String> {
+        read_picture(&self.0[i])
+    }
+}
+
 /// One picture from its file.
 fn read_picture(n: &Path) -> Result<Picture, String> {
     let data = std::fs::read(n).map_err(|e| format!("{}: {e}", n.display()))?;
@@ -750,10 +786,12 @@ fn main() {
 
 fn run() -> Result<(), String> {
     const USAGE: &str =
-        "usage: ledcam DIR OUT [--times FILE] [--fps F] [--symbol S]";
+        "usage: ledcam DIR OUT [--times FILE] [--fps F] [--symbol S] \
+         [--colour grey|red|green|blue] [--tile X0,Y0,X1,Y1] [--ring R] [--reach PART] [--verbose]";
     let args: Vec<String> = std::env::args().collect();
     let mut pos = Vec::new();
     let (mut times, mut fps, mut symbol) = (None, 30.0, 1.0 / 15.0);
+    let mut opt = track::Options::default();
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -768,6 +806,48 @@ fn run() -> Result<(), String> {
             }
             "--symbol" => {
                 symbol = positive("--symbol", args.get(i + 1))?;
+                i += 1;
+            }
+            "--colour" => {
+                let v = args.get(i + 1).ok_or("--colour needs a plane")?;
+                let p = track::Plane::parse(v).ok_or_else(|| {
+                    format!("--colour {v}: grey, red, green or blue")
+                })?;
+                opt.planes = vec![p];
+                i += 1;
+            }
+            "--tile" => {
+                let v = args.get(i + 1).ok_or("--tile needs X0,Y0,X1,Y1")?;
+                let n: Vec<usize> = v
+                    .split(',')
+                    .map(|x| x.trim().parse::<usize>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|e| format!("--tile {v}: {e}"))?;
+                let [x0, y0, x1, y1] = n.as_slice() else {
+                    return Err(format!(
+                        "--tile {v}: four numbers, X0,Y0,X1,Y1"
+                    ));
+                };
+                opt.tile = Some((*x0, *y0, *x1, *y1));
+                i += 1;
+            }
+            "--verbose" => opt.verbose = true,
+            "--reach" => {
+                let v = args.get(i + 1).ok_or("--reach needs a part")?;
+                opt.reach = v
+                    .parse()
+                    .ok()
+                    .filter(|r: &f32| *r > 0.0 && *r <= 0.5)
+                    .ok_or_else(|| format!("--reach {v}: a part of the spacing, over 0 and at most 0.5"))?;
+                i += 1;
+            }
+            "--ring" => {
+                let v = args.get(i + 1).ok_or("--ring needs a number")?;
+                opt.ring = v
+                    .parse()
+                    .ok()
+                    .filter(|r| (1..=8).contains(r))
+                    .ok_or_else(|| format!("--ring {v}: 1 to 8 pixels"))?;
                 i += 1;
             }
             a if a.starts_with('-') && a.len() > 1 => {
@@ -785,23 +865,41 @@ fn run() -> Result<(), String> {
     if !timed {
         eprintln!("no times given: assuming an even {fps} pictures a second");
     }
-    // Twice over the pictures, one in memory at a time: the spots first,
-    // then each spot's level in each picture.
-    let mut ranges = Ranges::default();
-    for n in &names {
-        ranges.add(&read_picture(n)?)?;
-    }
-    let spots = ranges.spots()?;
-    let mut levels: [Vec<f32>; 4] = Default::default();
-    for n in &names {
-        let p = read_picture(n)?;
-        for (k, spot) in spots.iter().enumerate() {
-            levels[k].push(spot.level(&p));
-        }
-    }
-    let series = Series { times: ts, levels };
-    let r = decode(&series, symbol);
+    let film = Files(names);
+    let (r, found, series) = track::read_film(&film, &ts, symbol, &opt)?;
     std::fs::create_dir_all(out).map_err(|e| format!("{out}: {e}"))?;
+    match found.method {
+        track::Method::Followed => println!(
+            "followed: read by {}, in the tile {:?}, moved up to {} px; the \
+             four chosen by their calibration from {} candidates in all",
+            found.plane.name(),
+            found.tile.unwrap_or_default(),
+            found.moved,
+            found.candidates
+        ),
+        track::Method::Still => println!(
+            "NOT FOLLOWED: no four of {} candidates showed a calibration \
+             in order; the four widest-changing places are read, as for a \
+             camera that stands still",
+            found.candidates
+        ),
+    }
+    for (k, (x, y, n)) in found.places.iter().enumerate() {
+        println!("line {k} read at column {x:.1}, row {y:.1}, {n} pixels");
+    }
+    let f = Path::new(out).join("places.pgm");
+    std::fs::write(&f, track::marked(&film.picture(0)?, &found))
+        .map_err(|e| format!("{}: {e}", f.display()))?;
+    let mut text = String::new();
+    for (i, t) in series.times.iter().enumerate() {
+        text.push_str(&format!("{t:.6}"));
+        for l in &series.levels {
+            text.push_str(&format!(" {:.4}", l[i]));
+        }
+        text.push('\n');
+    }
+    let f = Path::new(out).join("levels.txt");
+    std::fs::write(&f, text).map_err(|e| format!("{}: {e}", f.display()))?;
     if !r.ordered {
         eprintln!("no calibration read: LEDs taken left to right");
     }
@@ -829,6 +927,8 @@ fn run() -> Result<(), String> {
     }
     Ok(())
 }
+
+mod track;
 
 #[cfg(test)]
 mod camera;
