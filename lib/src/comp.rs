@@ -407,7 +407,9 @@ impl<T: Copy, C: Clock> Out<T, C> {
 impl<T: Copy, C: Clock> In<T, C> {
     /// Read the wire as it stands. A wire carries no promise about
     /// which process ran first, so a design that needs one puts a
-    /// register in the way.
+    /// register in the way. Between two units it is read on the edge it
+    /// is set on: on the other one the netlist may be a value ahead, and
+    /// the lowering refuses that (issue 2240).
     pub fn get(&self) -> T {
         self.0.get()
     }
