@@ -93,7 +93,7 @@ fn slot_at(k: Bit, i: U<11>) -> U<12> {
 /// One step of the CRC-32 register: it shifts right, and the
 /// polynomial goes in whenever the bit that leaves is set.
 #[lower]
-fn crc_step(crc: U<32>) -> U<32> {
+pub(crate) fn crc_step(crc: U<32>) -> U<32> {
     let shifted = crc >> 1;
     mux(crc.bit(0), shifted ^ U::<32>::from(CRC_POLY), shifted)
 }
@@ -110,7 +110,7 @@ fn crc_step(crc: U<32>) -> U<32> {
 /// gives such a value a wire of the netlist and reads it by name,
 /// which is issue 126.
 #[lower]
-fn crc_byte(crc: U<32>, d: U<8>) -> U<32> {
+pub(crate) fn crc_byte(crc: U<32>, d: U<8>) -> U<32> {
     let c0 = crc_step(crc ^ d.zext::<32>());
     let c1 = crc_step(c0);
     let c2 = crc_step(c1);
