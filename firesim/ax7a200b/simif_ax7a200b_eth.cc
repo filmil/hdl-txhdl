@@ -82,6 +82,7 @@
 
 #include "bridges/cpu_managed_stream.h"
 #include "core/simif.h"
+#include "board_counts.h"
 #include "eth_frame.h"
 #include "eth_window.h"
 
@@ -157,16 +158,23 @@ private:
             uint16_t strb, uint8_t out[BEAT_BYTES]);
   // Sends the stream path's first ask, once.
   void start_streams();
+  // The board's own registers, or none on a bitstream without them.
+  board_counts::Counts read_board_counts();
   // Seconds since the driver started, for the log.
   double since_start() const;
 
   FILE *log = nullptr;
+  // What the board had lost when the run began.
+  board_counts::Counts lost_before;
   std::chrono::steady_clock::time_point start =
       std::chrono::steady_clock::now();
 
   int fd = -1;
   int sfd = -1;
   bool streams_ready = false;
+  // An ask has failed, and the run with it. The driver's object is global,
+  // so its destructor runs at exit() too, and must not ask again then.
+  bool stopped = false;
   uint8_t stag = 0;
   int ifindex = 0;
   uint8_t mac[6] = {0x02, 0, 0, 0, 0, 0x10};
@@ -262,6 +270,7 @@ simif_ax7a200b_eth_t::simif_ax7a200b_eth_t(
           fprintf(log, "%.6f stop %s\n", since_start(), why.c_str());
         }
         fprintf(stderr, "simif_ax7a200b_eth: %s\n", why.c_str());
+        stopped = true;
         exit(1);
       });
   // Not zero: a bridge from before issue 2019 leaves the answer's byte
@@ -284,11 +293,29 @@ simif_ax7a200b_eth_t::simif_ax7a200b_eth_t(
           "simif_ax7a200b_eth: device %u on %s, answering\n",
           device,
           iface.c_str());
+  lost_before = read_board_counts();
+  const std::string earlier = board_counts::earlier(lost_before);
+  if (!earlier.empty()) {
+    fprintf(stdout, "simif_ax7a200b_eth: %s\n", earlier.c_str());
+  }
 }
 
 simif_ax7a200b_eth_t::~simif_ax7a200b_eth_t() {
   if (asks) {
-    asks->flush();
+    if (!stopped) {
+      asks->flush();
+      // A bitstream without the counts is not asked a second time.
+      const board_counts::Counts now = lost_before.there
+                                           ? read_board_counts()
+                                           : board_counts::Counts();
+      fprintf(stdout, "simif_ax7a200b_eth: %s\n",
+              board_counts::report(lost_before, now).c_str());
+    } else if (lost_before.there) {
+      fprintf(stdout,
+              "simif_ax7a200b_eth: an ask failed, so what the board dropped "
+              "in this run was not read; the next run includes it in what it "
+              "prints at its start\n");
+    }
     resends += asks->resends;
     if (asks->first_tries) {
       fprintf(stdout,
@@ -338,6 +365,10 @@ simif_ax7a200b_eth_t::~simif_ax7a200b_eth_t() {
   if (log) {
     fclose(log);
   }
+}
+
+board_counts::Counts simif_ax7a200b_eth_t::read_board_counts() {
+  return board_counts::read_counts([this](uint32_t a) { return read(a); });
 }
 
 double simif_ax7a200b_eth_t::since_start() const {
@@ -447,6 +478,7 @@ void simif_ax7a200b_eth_t::exchange(int sock, const uint8_t *f,
           what,
           static_cast<unsigned long long>(addr),
           retries);
+  stopped = true;
   exit(1);
 }
 

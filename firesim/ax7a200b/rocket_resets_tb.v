@@ -100,6 +100,19 @@ module rocket_resets_tb;
     end
   endtask
 
+  // The memory's reset, a few cycles after a frame.
+  task again;
+    integer n;
+    begin
+      n = 0;
+      while (!mig_sys_rst) begin
+        @(posedge clk200);
+        n = n + 1;
+        if (n > 40) $fatal(1, "a frame did not reset the memory");
+      end
+    end
+  endtask
+
   // The simulator is in reset while the memory's clock stands still, with
   // `calib` as it was.
   task held;
@@ -129,7 +142,7 @@ module rocket_resets_tb;
     $display("a reset frame: held with the memory's clock stopped");
 
     // The driver sends the frame three times. Here all three come within one
-    // reset of the memory, 0.4 us apart.
+    // reset of the memory: `held`, and 0.4 us between them.
     frame;
     held;
     repeat (20) @(posedge clk50);
@@ -139,7 +152,8 @@ module rocket_resets_tb;
     runs(3);
     $display("three reset frames: one reset of the memory");
 
-    // And 3 us apart, each while the memory is on its way up from the last.
+    // And 3 us apart, with `held` once more, each while the memory is on its
+    // way up from the last.
     frame;
     held;
     starting = 1;
@@ -148,7 +162,7 @@ module rocket_resets_tb;
       if (mig_sys_rst || !ui_on || calib)
         $fatal(1, "the memory was not on its way up");
       frame;
-      @(posedge mig_sys_rst);
+      again;
     end
     @(posedge clk50);
     #1 starting = 0;

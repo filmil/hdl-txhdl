@@ -74,10 +74,11 @@ module firesim_eth_top (
 
   // The PHY.
   wire [7:0] txd, rxd;
-  wire tx_en, rx_dv, rx_er;
+  wire tx_en, rx_dv, rx_er, rx_locked;
   eth_rgmii rgmii (
     .clk125(clk125), .txd(txd), .tx_en(tx_en),
     .rx_clk(rx_clk), .rxd(rxd), .rx_dv(rx_dv), .rx_er(rx_er),
+    .rx_locked(rx_locked),
     .eth_txck(eth_txck), .eth_txctl(eth_txctl), .eth_txd(eth_txd),
     .eth_rxck(eth_rxck), .eth_rxctl(eth_rxctl), .eth_rxd(eth_rxd)
   );
@@ -88,11 +89,13 @@ module firesim_eth_top (
   // Frames in, on the PHY's clock, and across to the simulator's.
   wire [8:0] rx_data, h_rx_data;
   wire rx_valid, rx_ready, h_rx_valid, h_rx_ready;
+  wire [47:0] rx_counts;
   eth_rx mac_rx (
     .clk(rx_clk),
     .rst(rx_rst),
     .rxd(rxd), .rx_dv(rx_dv), .rx_er(rx_er),
-    .rx_data(rx_data), .rx_valid(rx_valid), .rx_ready(rx_ready)
+    .rx_data(rx_data), .rx_valid(rx_valid), .rx_ready(rx_ready),
+    .rx_counts(rx_counts)
   );
   chan_cdc #(.W(9), .AW(4)) rx_cross (
     .wr_rst(rx_rst), .rd_rst(h_rst),
@@ -118,6 +121,9 @@ module firesim_eth_top (
   wire b_valid, b_ready, r_valid, r_ready;
   host_bridge bridge (
     .clk(clk50), .rst(h_rst),
+    // For the board's own registers (board_regs.rs): the frames that the
+    // receiver dropped, and the lock of the PHY's clock.
+    .counts(rx_counts), .locked(rx_locked),
     .rx_data(h_rx_data), .rx_valid(h_rx_valid), .rx_ready(h_rx_ready),
     .tx_data(h_tx_data), .tx_valid(h_tx_valid), .tx_ready(h_tx_ready),
     .bus_aw_data(aw_data), .bus_aw_valid(aw_valid), .bus_aw_ready(aw_ready),

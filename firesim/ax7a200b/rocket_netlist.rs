@@ -14,11 +14,14 @@
 //! for a reset frame (issue 2007): kind 0x04 on the control EtherType.
 //! FireSim expects a fresh simulator for each run, and the board top
 //! uses the tap's `reset` to reset the simulator and this link.
-use txhdl::comp::{chan, join2, Clock, DefaultClock, Out, Reg, Rx, Tx, Unit};
+use board_regs::BoardRegs;
+use txhdl::comp::{
+    chan, join2, link, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit,
+};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, with, Trace};
 use txhdl_parts::bus::axi::{Ar, Aw, B, R, W};
-use txhdl_parts::bus::axi_lite::LiteHostPort;
+use txhdl_parts::bus::axi_lite::{LiteHostPort, LitePort};
 use txhdl_parts::eth::EthByte;
 use txhdl_parts::ethshare::EthShare;
 use txhdl_parts::remote::host::{HostAnswer, HostLink, LiteMaster};
@@ -105,6 +108,8 @@ pub struct RocketLink<const DEV: usize> {
     /// The control port. HostLink and LiteMaster rather than HostBridge,
     /// since a bundle port is passed to a child only as a bare argument.
     pub master: LiteMaster,
+    /// The board's own registers, in front of the control port.
+    pub board: BoardRegs,
     /// The stream port.
     pub stream: StreamBridge<DEV>,
 }
@@ -113,7 +118,13 @@ pub struct RocketLink<const DEV: usize> {
 impl<const DEV: usize> Unit for RocketLink<DEV> {
     async fn run(
         &mut self,
-        (rx, b, r): (Rx<EthByte>, Rx<B<4>>, Rx<R<128, 4>>),
+        (rx, b, r, counts, locked): (
+            Rx<EthByte>,
+            Rx<B<4>>,
+            Rx<R<128, 4>>,
+            In<U<48>>,
+            In<Bit>,
+        ),
         (tx, bus, aw, ar, w, reset): (
             Tx<EthByte>,
             LiteHostPort<32, 32, 4>,
@@ -130,6 +141,7 @@ impl<const DEV: usize> Unit for RocketLink<DEV> {
         let (s_out_tx, s_out_rx) = chan::<EthByte, DefaultClock>();
         let (ask_tx, ask_rx) = chan::<Ask, DefaultClock>();
         let (ans_tx, ans_rx) = chan::<HostAnswer, DefaultClock>();
+        let (inner_host, inner_per) = link::<LitePort<32, 32, 4>>();
         join2(
             join2(
                 join2(
@@ -143,7 +155,21 @@ impl<const DEV: usize> Unit for RocketLink<DEV> {
             ),
             join2(
                 self.link.run((c_in_rx, ans_rx), (ask_tx, c_out_tx)),
-                self.master.run(bus, (ask_rx, ans_tx)),
+                join2(
+                    self.master.run(inner_host, (ask_rx, ans_tx)),
+                    self.board.run(
+                        (
+                            inner_per.aw,
+                            inner_per.ar,
+                            inner_per.w,
+                            inner_per.b,
+                            inner_per.r,
+                            counts,
+                            locked,
+                        ),
+                        bus,
+                    ),
+                ),
             ),
         )
         .await;
@@ -158,9 +184,9 @@ fn main() {
 mod tests {
     use super::*;
     use std::collections::{HashMap, VecDeque};
-    use txhdl::comp::{link, signal, Running};
+    use txhdl::comp::{signal, Running};
     use txhdl_parts::bus::axi::Resp;
-    use txhdl_parts::bus::axi_lite::{LiteB, LitePort, LiteR};
+    use txhdl_parts::bus::axi_lite::{LiteB, LiteR};
 
     /// A control ask, as the driver sends one.
     fn control(tag: u8, write: bool, addr: u32, data: u32) -> Vec<u8> {
@@ -211,6 +237,8 @@ mod tests {
         let (b_tx, b_rx) = chan::<B<4>, DefaultClock>();
         let (r_tx, r_rx) = chan::<R<128, 4>, DefaultClock>();
         let (reset_o, reset_i) = signal::<Bit, DefaultClock>();
+        let (_counts_o, counts) = signal::<U<48>, DefaultClock>();
+        let (_locked_o, locked) = signal::<Bit, DefaultClock>();
         let mut unit = RocketLink::<DEVICE>::default();
         // A register file on the control port and a queue on the
         // stream port, as FPGATop's two ports behave.
@@ -251,7 +279,7 @@ mod tests {
         };
         let mut sim = Running::new(join2(
             unit.run(
-                (in_rx, b_rx, r_rx),
+                (in_rx, b_rx, r_rx, counts, locked),
                 (out_tx, host, aw_tx, ar_tx, w_tx, reset_o),
             ),
             ports,
@@ -263,6 +291,9 @@ mod tests {
             stream(1, true, 0x2000, beat),
             control(2, false, 0x40, 0),
             stream(2, false, 0x2000, 0),
+            // The board's own first word, which the simulator's port here
+            // would read as 0.
+            control(3, false, 0x8000_0000, 0),
         ];
         let mut got = Vec::new();
         let mut cur: Vec<u8> = Vec::new();
@@ -297,6 +328,7 @@ mod tests {
                 (0xb6, 1, 0, false),
                 (0xb5, 2, 0xc0ffee, false),
                 (0xb6, 2, beat, false),
+                (0xb5, 3, board_regs::MAGIC as u128, false),
             ]
         );
         assert!(!reset_i.get().to_bool());
@@ -317,6 +349,8 @@ mod tests {
         let (_b_tx, b_rx) = chan::<B<4>, DefaultClock>();
         let (_r_tx, r_rx) = chan::<R<128, 4>, DefaultClock>();
         let (reset_o, _reset_i) = signal::<Bit, DefaultClock>();
+        let (_counts_o, counts) = signal::<U<48>, DefaultClock>();
+        let (_locked_o, locked) = signal::<Bit, DefaultClock>();
         let mut unit = RocketLink::<DEVICE>::default();
         let writes = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let seen = writes.clone();
@@ -339,7 +373,7 @@ mod tests {
         };
         let mut sim = Running::new(join2(
             unit.run(
-                (in_rx, b_rx, r_rx),
+                (in_rx, b_rx, r_rx, counts, locked),
                 (out_tx, host, aw_tx, ar_tx, w_tx, reset_o),
             ),
             ports,
@@ -454,6 +488,8 @@ mod tests {
         let (_b_tx, b_rx) = chan::<B<4>, DefaultClock>();
         let (_r_tx, r_rx) = chan::<R<128, 4>, DefaultClock>();
         let (reset_o, reset_i) = signal::<Bit, DefaultClock>();
+        let (_counts_o, counts) = signal::<U<48>, DefaultClock>();
+        let (_locked_o, locked) = signal::<Bit, DefaultClock>();
         let mut unit = RocketLink::<DEVICE>::default();
         let port = async move {
             loop {
@@ -465,7 +501,7 @@ mod tests {
         };
         let mut sim = Running::new(join2(
             unit.run(
-                (in_rx, b_rx, r_rx),
+                (in_rx, b_rx, r_rx, counts, locked),
                 (out_tx, host, aw_tx, ar_tx, w_tx, reset_o),
             ),
             port,
