@@ -11,8 +11,13 @@
 # moving is never cut short however large the image (HDL/txhdl#784). A
 # transfer that does stop says at which word, and this fails with it.
 #
-#   load [--server=HOST] [--port=/dev/ttyUSB0] [--baud=115200]
+#   load [--server=HOST] [--board=NAME] [--port=PATH] [--baud=115200]
 #        [--address=0x40000000] [--seconds=30] [--reset] [--stamp] --image=PATH
+#
+# The port is the board's serial port from //tools/boards, by
+# /dev/serial/by-id. --board names the board, and must when the table
+# has more than one. --port alone names a port and needs no table; with
+# --board it must be that board's port.
 #
 # With --reset the sender first holds the serial line low for 30 ms, a
 # zero byte at 300 baud, which the board's top turns into a reset of
@@ -37,7 +42,8 @@ source "${RUNFILES_DIR:-/dev/null}/$f" 2>/dev/null || \
 # --- end runfiles.bash initialization v3 ---
 
 server="${TXHDL_BOARD_SERVER:-}"
-port=/dev/ttyUSB0
+port=""
+board=""
 baud=115200
 address=0x40000000
 seconds=30
@@ -48,6 +54,7 @@ for a in "$@"; do
   case "$a" in
     --server=*) server="${a#*=}" ;;
     --port=*) port="${a#*=}" ;;
+    --board=*) board="${a#*=}" ;;
     --baud=*) baud="${a#*=}" ;;
     --address=*) address="${a#*=}" ;;
     --seconds=*) seconds="${a#*=}" ;;
@@ -57,6 +64,25 @@ for a in "$@"; do
     *) echo "unknown argument: $a" >&2; exit 2 ;;
   esac
 done
+# The board, from //tools/boards: the one named by --board, or the only
+# one of the table; with two boards and no --board this stops, with the
+# names (HDL/txhdl#2254). TXHDL_BOARDS_TABLE names another table, for
+# the tests.
+boards_bin="$(rlocation txhdl/tools/boards/boards)"
+boards_txt="${TXHDL_BOARDS_TABLE:-$(rlocation txhdl/tools/boards/boards.txt)}"
+board_get() {
+  "$boards_bin" --table="$boards_txt" get ${board:+"--board=$board"} "$1"
+}
+# --port alone needs no table. With --board too, the two must agree.
+if [[ -z "$port" || -n "$board" ]]; then
+  board="$(board_get name)"
+  uart="$(board_get uart)"
+  if [[ -n "$port" && "$port" != "$uart" ]]; then
+    echo "--port=$port is not the serial port of $board, $uart" >&2
+    exit 2
+  fi
+  port="$uart"
+fi
 [[ -n "$server" ]] || {
   echo "--server=HOST is required, or TXHDL_BOARD_SERVER in the environment" >&2
   exit 2

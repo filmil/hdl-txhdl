@@ -6,7 +6,8 @@
 # the images are for, holding the board token:
 #
 #   bazel run //cpu/vreteno/board/remote:nightly -- --bit=FILE \
-#       [--out=DIR] [--prev=RESULTS] [--server=HOST] [--dry-run]
+#       [--out=DIR] [--prev=RESULTS] [--server=HOST] [--board=NAME]
+#       [--dry-run]
 #
 # The board server is --server, or TXHDL_BOARD_SERVER, which .bazelrc
 # sets for every `bazel run`; a board run with neither stops. Paths
@@ -48,6 +49,7 @@ out="${TMPDIR:-/tmp}/txhdl-nightly"
 prev=""
 bit=""
 dry=""
+board=""
 # A path as the caller meant it: `bazel run` starts in the runfiles,
 # and the caller's own directory is BUILD_WORKING_DIRECTORY.
 abspath() {
@@ -59,6 +61,7 @@ abspath() {
 for a in "$@"; do
   case "$a" in
     --server=*) server="${a#*=}" ;;
+    --board=*) board="${a#*=}" ;;
     --out=*) out="$(abspath "${a#*=}")" ;;
     --prev=*) prev="$(abspath "${a#*=}")" ;;
     --bit=*) bit="$(abspath "${a#*=}")" ;;
@@ -77,7 +80,27 @@ if [[ -z "$dry" ]]; then
   [[ -n "$server" ]] || { echo "--server=HOST or TXHDL_BOARD_SERVER" >&2; exit 2; }
   [[ -f "$bit" ]] || { echo "--bit=FILE: the bitstream to program" >&2; exit 2; }
 fi
-port=/dev/ttyUSB0
+# The board, from //tools/boards: the one named by --board, or the only
+# one of the table; with two boards and no --board this stops, with the
+# names (HDL/txhdl#2254). TXHDL_BOARDS_TABLE names another table, for
+# the tests.
+boards_bin="$(rlocation txhdl/tools/boards/boards)"
+boards_txt="${TXHDL_BOARDS_TABLE:-$(rlocation txhdl/tools/boards/boards.txt)}"
+board_get() {
+  "$boards_bin" --table="$boards_txt" get ${board:+"--board=$board"} "$1"
+}
+board="$(board_get name)"
+# The Ethernet steps reach the board at 192.168.1.50, which the server
+# routes through fpga-a200t-eth0. A board on another interface is not
+# reached there, so it is refused until the second board has addresses
+# of its own (step 5 of HDL/txhdl#2254).
+if [[ "$(board_get ethernet)" != fpga-a200t-eth0 ]]; then
+  echo "$board is on $(board_get ethernet); this script reaches only the board on fpga-a200t-eth0" >&2
+  exit 2
+fi
+port="$(board_get uart)"
+# Vivado names a Digilent cable's target by its serial number.
+device="*/xilinx_tcf/Digilent/$(board_get jtag_serial)*"
 fbdir='~/txhdl_fastboot'
 lock=/data/cache/vivado-install/vivado.lock
 
@@ -187,7 +210,7 @@ if [[ -z "$dry" ]]; then
     echo "programming $(sha256sum "$bit" | cut -c1-16)"
     flock -o -w 5400 "$lock" bazel run //flagship:flagship_prog_given -- \
       --bitfile="$bit" --sha256="$(sha256sum "$bit" | cut -c1-64)" \
-      --hostport localhost:3122 --device "*/xilinx_tcf/Digilent/*"
+      --hostport localhost:3122 --device "$device"
   }
   free_port() {
     if [[ -n "$(holders)" ]]; then
@@ -202,7 +225,7 @@ if [[ -z "$dry" ]]; then
   serial_run() {
     local image="$1" log="$2" seconds="$3"
     free_port
-    "$load" --server="$server" --reset --stamp --image="$image" \
+    "$load" --server="$server" --board="$board" --reset --stamp --image="$image" \
       --seconds="$seconds" </dev/null >"$log" 2>&1 || true
     release
   }
@@ -216,7 +239,7 @@ if [[ -z "$dry" ]]; then
     ssh -n -o BatchMode=yes "$server" \
       "mkdir -p $fbdir/nightly && rm -f $fbdir/nightly/image.bin"
     scp -q -o BatchMode=yes "$image" "$server:$fbdir/nightly/image.bin"
-    ( "$load" --server="$server" --reset --stamp --image="$(img //zephyr:fastboot)" \
+    ( "$load" --server="$server" --board="$board" --reset --stamp --image="$(img //zephyr:fastboot)" \
         --seconds=$((seconds + 600)) </dev/null >"$log" 2>&1 ) &
     reader=$!
     for _ in $(seq 1 150); do
@@ -258,7 +281,7 @@ if [[ -z "$dry" ]]; then
   fastboot_rows="$(read_fastboot "$dir/linux.log" "$answered")"
 
   echo "the demos"
-  "$demos" --server="$server" --bit="$bit" --out="$dir/demos" || true
+  "$demos" --server="$server" --board="$board" --bit="$bit" --out="$dir/demos" || true
   manifest="$(ls -d "$dir"/demos/*/manifest.tsv 2>/dev/null | tail -1)"
   if [[ -n "$manifest" ]]; then
     while IFS=$'\t' read -r name _ _ _ _ last; do
@@ -283,7 +306,7 @@ if [[ -z "$dry" ]]; then
   # programmed again before ethperf.
   program
   free_port
-  ( "$load" --server="$server" --reset --stamp --image="$(img //cpu/vreteno/rust:ethperf_ram_bin)" \
+  ( "$load" --server="$server" --board="$board" --reset --stamp --image="$(img //cpu/vreteno/rust:ethperf_ram_bin)" \
       --seconds=300 </dev/null >"$dir/ethperf.log" 2>&1 ) &
   reader=$!
   # A burst from the board server at each `rx waiting N`, by the tester
