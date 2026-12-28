@@ -63,7 +63,11 @@ if {[catch {
     # looks at each path between clocks. To Vivado, each path out of the memory
     # of chan_cdc is critical, as it does not see that the reader waits for the
     # pointer, which crosses through two registers. Those are counted and let
-    # by; another critical entry is a crossing to look at.
+    # by. So is one path on the Rocket board: the MIG puts its own lock and
+    # ready signals into its reset, in logic before its synchronizer, and that
+    # is critical whatever drives it. It is let by from the register that
+    # drives it there, and from nothing else, so logic of ours put back in
+    # front of it is found. Another critical entry is a crossing to look at.
     part "clocks against each other" {
       puts [report_clock_interaction -return_string]
     }
@@ -71,19 +75,27 @@ if {[catch {
       set crossings [report_cdc -details -return_string]
       puts $crossings
       set known 0
+      set mig 0
       set others {}
       foreach line [split $crossings "\n"] {
         # A row of the details: number, kind, severity, and at the end the
         # source and the destination.
         if {![regexp {^\s*\d+\s+CDC-\d+\s+Critical\s} $line]} continue
-        if {[string match "*_cross/mem_reg*" [lindex $line end-1]]} {
+        lassign [lrange $line end-1 end] from to
+        if {[string match "*_cross/mem_reg*" $from]} {
           incr known
+        } elseif {[lindex $line 1] eq "CDC-10" \
+            && $from eq "resets/mig_sys_rst_reg/C" \
+            && [string match "mig/*_infrastructure/rstdiv0_sync_r_reg*/PRE" \
+              $to]} {
+          incr mig
         } else {
           lappend others [string trim $line]
         }
       }
       puts "$known critical from the memory of a chan_cdc,\
-        [llength $others] others"
+        $mig into the MIG's own reset logic, [llength $others] others"
+      if {$mig > 1} { error "$mig paths into the MIG's reset, not one" }
       if {[llength $others] > 0} { error "critical: [lindex $others 0]" }
     }
 
