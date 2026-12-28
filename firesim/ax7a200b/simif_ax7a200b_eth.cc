@@ -290,6 +290,10 @@ simif_ax7a200b_eth_t::simif_ax7a200b_eth_t(
           device,
           iface.c_str());
   lost_before = read_board_counts();
+  const std::string earlier = board_counts::earlier(lost_before);
+  if (!earlier.empty()) {
+    fprintf(stdout, "simif_ax7a200b_eth: %s\n", earlier.c_str());
+  }
 }
 
 simif_ax7a200b_eth_t::~simif_ax7a200b_eth_t() {

@@ -51,6 +51,21 @@ template <typename Read> Counts read_counts(Read read) {
   return c;
 }
 
+// What the board had dropped before a run, in one line, or nothing if that is
+// none. A run that dies ends without its last reading, and what it lost is said
+// here, by the next one. The times that the clock was lost are not in it: that
+// count begins again at each reset of the simulator, and so at each run.
+inline std::string earlier(const Counts &before) {
+  if (!before.there || (!before.room && !before.check && !before.size)) {
+    return "";
+  }
+  return "since the board was loaded it has dropped " +
+         std::to_string(before.room) + " frames for want of room, " +
+         std::to_string(before.check) + " for a bad check and " +
+         std::to_string(before.size) +
+         " for their size, each count modulo 65536, before this run";
+}
+
 // What was lost between two readings, in one line. The counts have 16 bits
 // and wrap, and so does the difference: a run that lost more than 65,535
 // frames of one kind shows fewer.

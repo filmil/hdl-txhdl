@@ -6,7 +6,7 @@
 //!
 //! An ask carries an address of 32 bits, and the simulator's control
 //! space is 32 MB. An address with bit 31 set is the board's.
-//! `eth_frame.h` has the same addresses, for the driver.
+//! `board_counts.h` has the same addresses, for the driver.
 use txhdl::comp::{
     chan, join2, link, mux, Clock, DefaultClock, In, Reg, Rx, Tx, Unit,
 };

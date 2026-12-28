@@ -41,6 +41,18 @@ int main() {
   expect(report(before, before) == "the board dropped no frame",
          "nothing lost");
 
+  // What an earlier run lost, one that died among them.
+  const std::string first = earlier(before);
+  expect(has(first, "dropped 3 frames for want of room"), "the room before");
+  expect(has(first, " 65534 for a bad check"), "the bad checks before");
+  expect(has(first, " 7 for their size"), "the sizes before");
+  expect(has(first, "before this run"), "said to be from before");
+  Counts clean = before;
+  clean.room = clean.check = clean.size = 0;
+  expect(earlier(clean).empty(), "the clock's losses alone say nothing");
+  clean.size = 1;
+  expect(!earlier(clean).empty(), "one count is enough");
+
   // 5 more for want of room; the bad checks wrap, 4 more; one loss of the
   // clock.
   words[0x80000004] = 8;
@@ -63,6 +75,7 @@ int main() {
   const Counts none = read_counts(old);
   expect(!none.there && asked.size() == 1, "an old bitstream, asked once");
   expect(has(report(none, none), "does not count"), "and said to be one");
+  expect(earlier(none).empty(), "with nothing to say of earlier runs");
 
   if (failures) {
     return 1;
