@@ -1,0 +1,42 @@
+% SPDX-License-Identifier: Apache-2.0
+\section{A Clock That Rises at Odd Ticks}
+\label{sec:x-oddclock}
+
+A clock's period and phase are whole numbers of ticks, and nothing
+asks them to be even. \code{Odd} has period 5 and phase 1, so it rises
+at ticks 1, 6, 11 and 16: at an odd tick and an even one in turn.
+\code{Adder} is on that clock. It takes a word, adds it and the
+\code{gain} of that edge to a sum, and passes the sum on.
+
+The testbench of Section~\ref{sec:x-checked} visits the even ticks,
+and that is enough while every clock rises at even ones. Here it was
+not. At an odd edge the netlist was given the \code{gain} of the edge
+after, and the handshakes were compared at every second edge only. For
+a clock that rises at odd ticks alone no handshake was compared at
+all, and the test passed (issue 2265).
+
+The testbench now visits every tick when some clock rises at an odd
+one. For all other designs it still visits every second tick. A trace
+so short that a channel's handshake would never be compared is
+refused, with a message that names the channel's ports.
+
+\code{gain} changes just before each edge, so the sum is wrong if the
+netlist is given it at any edge but its own.
+
+\begin{figure}[htbp]
+\centering
+\input{oddclock_timing.tex}
+\caption{\code{odd} is high for two ticks and low for three. At each
+edge a word and the \code{gain} beside it go into \code{sum}.}
+\label{fig:x-oddclock}
+\end{figure}
+
+\lstinputlisting[rangebeginprefix=//\ begin\{,rangebeginsuffix=\},%
+rangeendprefix=//\ end\{,rangeendsuffix=\},includerangemarker=false,%
+linerange=units-units,caption={\code{lib/examples/ex\_oddclock.rs}: the
+clock, and the adder on it.},%
+label={lst:x-oddclock}]{lib/examples/ex_oddclock.rs}
+
+\lstinputlisting[style=ascii,caption={What \code{ex\_oddclock} printed
+when the build ran it: the sums, at odd and even ticks in
+turn.},label={lst:x-oddclock-out}]{out_oddclock.txt}
