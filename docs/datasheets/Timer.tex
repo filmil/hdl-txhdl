@@ -146,8 +146,8 @@ writes hart 1's \code{msip} at \code{0x0004}, which raises its line
 and not hart 0's, and reads back its compare at \code{0x4008} and the
 mailbox at \code{0xc000} and \code{0xc004}.
 \code{a\_reset\_leaves\_nothing\_waiting} resets the controller at each
-step around a write and around a refused read burst, for 1, 2 and 1000
-steps, and has the next accesses answered.
+step around a write and around a refused burst of either kind, for 1, 2
+and 1000 steps, and has the next accesses answered.
 \item \code{//cpu/vreteno:pair\_test} and \code{//cpu/vreteno:board\_test}
 run the controller on a bus beside a core, though neither is about it.
 In \code{board\_test}, \code{hart\_one\_starts\_twice}\allowbreak

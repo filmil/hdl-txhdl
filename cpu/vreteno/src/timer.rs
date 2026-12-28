@@ -391,14 +391,23 @@ mod tests {
         }
     }
 
+    /// What the timer is in the middle of when a reset comes.
+    #[derive(Clone, Copy, Debug)]
+    enum Before {
+        /// A write of hart 0's compare, its beat two steps after its address.
+        Write,
+        /// A write burst of two beats, two steps apart, which is refused.
+        WriteBurst,
+        /// A read burst of four beats, which is refused beat by beat.
+        ReadBurst,
+    }
+
     /// What the timer answers after a reset that begins at step `from` and
     /// lasts `len` steps: each answer's identifier, and a read's word if it
-    /// was not refused. Before the reset the timer gets a write of hart 0's
-    /// compare, whose beat comes two steps after its address, or a read burst
-    /// of four, which it refuses beat by beat. After the reset it gets a read
-    /// of the count as 2, a write of the compare as 3 and a read of that as 0.
+    /// was not refused. After the reset the timer gets a read of the count as
+    /// 2, a read of the compare as 1, a write of it as 3 and a read as 0.
     fn after_a_reset(
-        burst: bool,
+        before: Before,
         from: usize,
         len: usize,
     ) -> Vec<(u8, Option<u32>)> {
@@ -426,23 +435,28 @@ mod tests {
             size: U::from(2u8),
             ..PerReq::default()
         };
-        let beat = |data: u32| W {
+        let beat = |data: u32, last| W {
             data: U::from(data),
             strb: U::from(0xfu8),
-            last: Bit::One,
+            last: Bit::from_bool(last),
         };
         for step in 0..from {
-            match step {
-                2 if burst => req_tx.send(ask(true, 1, COUNT, 3)),
-                2 => req_tx.send(ask(false, 1, COMPARE, 0)),
-                4 if !burst => w_tx.send(beat(5)),
+            match (before, step) {
+                (Before::Write, 2) => req_tx.send(ask(false, 1, COMPARE, 0)),
+                (Before::Write, 4) => w_tx.send(beat(5, true)),
+                (Before::WriteBurst, 2) => {
+                    req_tx.send(ask(false, 1, COMPARE, 1))
+                }
+                (Before::WriteBurst, 4) => w_tx.send(beat(5, false)),
+                (Before::WriteBurst, 6) => w_tx.send(beat(6, true)),
+                (Before::ReadBurst, 2) => req_tx.send(ask(true, 1, COUNT, 3)),
                 _ => {}
             }
             sim.cycle();
             let _ = (ans_rx.recv(), r_rx.recv());
         }
         // The line and the run's own reset, which empties the channels, as
-        // the one line does in the netlist.
+        // the one line does in the netlist. The run's is this thread's alone.
         rst_out.set(Bit::One);
         set_reset(true);
         for _ in 0..len {
@@ -451,14 +465,15 @@ mod tests {
         rst_out.set(Bit::Zero);
         set_reset(false);
         let mut got = Vec::new();
-        for step in 0..40 {
+        for step in 0..50 {
             match step {
                 10 => req_tx.send(ask(true, 2, COUNT, 0)),
-                20 => {
+                20 => req_tx.send(ask(true, 1, COMPARE, 0)),
+                30 => {
                     req_tx.send(ask(false, 3, COMPARE, 0));
-                    w_tx.send(beat(7));
+                    w_tx.send(beat(7, true));
                 }
-                30 => req_tx.send(ask(true, 0, COMPARE, 0)),
+                40 => req_tx.send(ask(true, 0, COMPARE, 0)),
                 _ => {}
             }
             sim.cycle();
@@ -475,23 +490,30 @@ mod tests {
     }
 
     /// A reset leaves nothing waiting in the timer, wherever it meets a
-    /// write or a refused read burst, and however long it is (issue 2289): a
+    /// write or a refused burst, and however long it is (issue 2289): a
     /// write that waited for its beat waited for ever, and no read was
     /// taken after it.
     #[test]
     fn a_reset_leaves_nothing_waiting() {
-        for (burst, len, from) in [false, true]
-            .into_iter()
-            .flat_map(|b| [1, 2, 1000].map(|len| (b, len)))
-            .flat_map(|(b, len)| (0..12).map(move |from| (b, len, from)))
-        {
-            let got = after_a_reset(burst, from, len);
-            let at = format!("burst {burst}, {len} steps from {from}: {got:?}");
-            // The count began again with the reset.
-            assert!(
-                matches!(got[..], [(2, Some(0..20)), (3, None), (0, Some(7))]),
-                "{at}"
-            );
+        for before in [Before::Write, Before::WriteBurst, Before::ReadBurst] {
+            for len in [1, 2, 1000] {
+                for from in 0..12 {
+                    let got = after_a_reset(before, from, len);
+                    // The count began again, and the compare is all ones.
+                    assert!(
+                        matches!(
+                            got[..],
+                            [
+                                (2, Some(0..20)),
+                                (1, Some(u32::MAX)),
+                                (3, None),
+                                (0, Some(7))
+                            ]
+                        ),
+                        "{before:?}, {len} steps from {from}: {got:?}"
+                    );
+                }
+            }
         }
     }
 }
