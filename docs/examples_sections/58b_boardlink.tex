@@ -1,0 +1,110 @@
+% SPDX-License-Identifier: Apache-2.0
+\section{A Link Between Two Boards}
+\label{sec:x-boardlink}
+
+A cable between two boards loses things. A character arrives with a
+bit changed, the clock that the receiver recovers from it stops when
+the cable is pulled, and one board restarts while the other runs. A
+design that is cut in two and placed on two boards can bear none of
+these: a word that is lost, or comes twice, or belongs to the run
+before the restart, is a wrong result that nobody sees.
+
+\code{BoardLink} in \code{//lib/parts} is one end of a link that turns
+all of these into one of two outcomes. Either every word comes out
+once, unchanged and in order, or \code{channel\_up} falls at both ends
+and the session is over. It takes the host's words on one or two
+channels, and gives and takes the characters of a serial transceiver,
+two or four of them a clock.
+
+\subsection{What keeps a word right}
+
+Each frame ends in a CRC-32, and a frame that fails it is dropped as if
+it had never come. A word has a number, and the frames of the other
+direction say which number is expected next. The sender keeps a word
+until it is acknowledged, and sends it again when no acknowledgement
+has come for \code{RESEND} clocks. The receiver takes only the number
+that is due, so a word that comes twice is taken once. The same frames
+grant places: a sender has at most as many words on the way as the
+receiver has said it can hold, so a user that does not take its words
+stops the sender and loses nothing.
+
+\subsection{What a session is}
+
+The time between two falls is a session, and it has a number. After a
+fall an end is quiet: it heeds nothing until all that was on the way
+at the fall has arrived. That is what keeps a word of the old
+session out of the new one. The quiet time is counted in the beats that
+arrive, and not in the board's clocks. A line that stands still keeps
+what is on it and gives it out when it goes on, so the count stands
+still with it, and the end stays quiet. The number does not do that
+work. It tells the host, which reads \code{status} now and then, that a
+session ended and another began in between.
+
+The link comes up by itself, but closed. The host holds the users of
+both ends in reset, reads \code{status} until both ends are up in the
+same session, writes the session's number to both, and reads
+\code{status} again until both are open. A number that is not the
+session's opens nothing, so a write that is delayed until after the
+next fall does no harm. There is one exception. When both ends have
+restarted the numbers begin at one again, so the host first sees that no
+write from before is still on the way. Two ends that are up with
+different numbers do not mend by themselves, and the host restarts one
+of them.
+
+A word may have reached the user's side just before the fall, so a user
+in reset drops what it is given while \code{channel\_up} is low. While
+that is high it takes nothing until it is let go. The two boards do not
+let their users go in the same clock, and what comes first is a word of
+the new session.
+
+\lstinputlisting[rangebeginprefix=//\ begin\{,rangebeginsuffix=\},%
+rangeendprefix=//\ end\{,rangeendsuffix=\},includerangemarker=false,%
+linerange=numbers-numbers,caption={\code{lib/parts/src/boardlink.rs}:
+how two numbers of sessions are compared. They go round, and zero is
+none.},%
+label={lst:x-boardlink-numbers}]%
+{lib/parts/src/boardlink.rs}
+
+\subsection{What was checked, and what was not}
+
+The protocol alone is checked on a model small enough to visit every
+state. In it up to three words go each way and a frame is one step. A
+fall or a restart comes at every place it can, and so does the loss of
+a frame; smaller cases have two falls, or a line that stands still for
+a time and then goes on with what was on it. The model leaves things
+out: it has one channel, numbers of three bits, and no crossings
+between clocks.
+
+The part is checked in simulation, with damage at random, with the
+received beats held up, stopped and coming at the wrong rate, with a
+line that keeps an old frame for longer than the quiet time, with users
+that take no more, with a fall at each clock of a word's way, and with
+one end or both restarted at each moment while the link comes up. The
+usual run takes every fourth of those moments, and a manual target
+takes all.
+Both checks can fail. The part gives a wrong word when it does not look
+at the CRC. The model has no CRC, and finds a wrong word when a frame
+with a changed one is taken. It also finds the fault of a quiet time
+that goes on while the line stands still. The example below is checked
+against its netlist, at the ports and at every register, on its three
+clocks. Its host opens one session and does not do the rest of the
+host's order.
+
+No transceiver and no cable was part of any of this. The recovered
+clock of a real receiver stops and drifts. In simulation it has one
+rate. A stop is a stretch of clocks without a beat, and in one test the
+clock itself. The part has not been placed or timed.
+
+\begin{figure*}[htbp]
+\centering
+\input{boardlink_timing.tex}
+\caption{Board A's end sends its first words. The character \code{fb} is
+the start of a frame, the word follows, and the CRC ends it. A mark on
+\code{sent\_k} says that the lowest character is a control character, as
+in a start and in each idle beat.}
+\label{fig:x-boardlink}
+\end{figure*}
+
+\lstinputlisting[caption={\code{ex\_boardlink.rs}. Run with \code{bazel run //lib/examples:ex\_boardlink}.},label={lst:x-boardlink}]{lib/examples/ex_boardlink.rs}
+
+\lstinputlisting[style=ascii,caption={What \code{ex\_boardlink} printed when the build ran it: the session comes up, a word is damaged, and all eight are taken in order.},label={lst:x-boardlink-out}]{out_boardlink.txt}
