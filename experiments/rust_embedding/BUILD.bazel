@@ -166,6 +166,8 @@ rust_binary(
         "probe_process_type",          # the macro's own message (#2237)
         "probe_process_closure",       # the macro's own message (#2237)
         "probe_process_cfg_impl",      # the macro's own message (#2237)
+        "probe_if_value",              # E0277, with `Condition`'s note (#2212)
+        "probe_if_and_and",            # E0308, `&&` takes a `bool` (#2212)
         "probe_local_bound",           # the macro's own message (#2158)
         "probe_cat_width",             # E0080, `cat!`'s assert (#2210)
         "probe_cat_literal",           # E0277, with `cat!`'s note (#2210)

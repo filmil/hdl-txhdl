@@ -279,6 +279,16 @@ station of \code{N} inputs as text, a line struct, the station's
 struct and its lowered \code{run}, every wire of the step named for
 what it is, and \code{TXHDL\_MACRO\_DUMP} writes the text out for
 reading; the attribute in its output expands as any does.
+In the code that Rust compiles, \code{\#[lower]} puts the condition of each
+\code{if} in a call of \code{txhdl::types::holds}, which takes what is a
+\code{Condition}: a \code{bool}, a \code{Bit}, or a register, a wire or an
+input of a \code{Bit} (issue 2212). The lowering reads the condition as it was
+written. A guard of a \code{match}, a condition with a \code{let} or with
+braces in it, as a \code{match} has, a \code{const}, a \code{static} or a
+\code{const fn}, \code{macro\_rules!}, and the arguments of a macro other
+than the runtime's are left as they are. An \code{if} in the
+length of an array or in a type's argument is not told apart, and the
+compiler refuses it there. This is \code{lib/macros/condition.rs}.
 A \code{run} with loops is one process per loop. Outside of them it may
 hold the \code{join!(..).await} or \code{join2(..).await} of the
 \code{async} or \code{async move} blocks they stand in, one join in

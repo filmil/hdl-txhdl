@@ -56,6 +56,42 @@ impl From<Bit> for bool {
         b.to_bool()
     }
 }
+
+/// What the condition of an `if` under `#[lower]` may be: a `bool`, a
+/// `Bit`, or a register, a wire or an input of a `Bit` (issue 2212). The
+/// attribute puts each condition in a call of [`holds`], so nobody writes
+/// this by hand.
+#[diagnostic::on_unimplemented(
+    message = "a condition is a `Bit` or a `bool`, and this is a `{Self}`",
+    label = "no condition",
+    note = "a register, a wire or an input of a `Bit` is one too",
+    note = "compare a value to make one: `n != 0`"
+)]
+pub trait Condition {
+    /// Whether the condition holds.
+    fn holds(&self) -> bool;
+}
+impl Condition for bool {
+    #[inline(always)]
+    fn holds(&self) -> bool {
+        *self
+    }
+}
+impl Condition for Bit {
+    #[inline(always)]
+    fn holds(&self) -> bool {
+        self.to_bool()
+    }
+}
+
+/// What `#[lower]` puts around the condition of an `if`. It borrows the
+/// condition, since an input is not `Copy` and may be read again.
+#[doc(hidden)]
+#[inline(always)]
+pub fn holds(condition: &impl Condition) -> bool {
+    condition.holds()
+}
+
 impl std::ops::Not for Bit {
     type Output = Bit;
     fn not(self) -> Bit {
