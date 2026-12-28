@@ -87,45 +87,26 @@ module rocket_eth_top (
   BUFG clk125_bufg (.I(mmcm125), .O(clk125));
   BUFG clk50_bufg (.I(mmcm50), .O(clk50));
 
-  // The MIG's reset: a pulse at power-on, counted on the board's clock,
-  // as the Vreteno board makes it, and again after each reset frame.
-  // The link's `reset` is high for one cycle of the simulator's clock;
-  // held for seventeen, from a register, it crosses to the board's
-  // clock in two flip-flops, and its rising edge starts the count again.
-  wire link_reset;
-  reg [3:0] soft = 4'd0;
-  reg soft_on = 1'b0;
-  always @(posedge clk50) begin
-    soft <= link_reset ? 4'hf : (soft != 4'd0 ? soft - 4'd1 : 4'd0);
-    soft_on <= link_reset | (soft != 4'd0);
-  end
-  (* ASYNC_REG = "TRUE" *) reg [1:0] soft_sync = 2'b00;
-  reg soft_was = 1'b0;
-  always @(posedge clk200) begin
-    soft_sync <= {soft_sync[0], soft_on};
-    soft_was <= soft_sync[1];
-  end
-  wire again = soft_sync[1] & ~soft_was;
-  reg [7:0] por = 8'd0;
-  always @(posedge clk200)
-    if (again) por <= 8'd0;
-    else if (por != 8'hff) por <= por + 1;
-  wire mig_sys_rst = (por != 8'hff);
+  // The MIG's reset and the simulator's (rocket_resets.v): the MIG's at
+  // power-on and after each reset frame, the simulator's until the MIG
+  // has calibrated after it.
+  wire link_reset, mig_sys_rst, sim_rst;
   wire ui_clk, ui_rst, calib;
+  rocket_resets resets (
+    .clk200(clk200), .clk50(clk50), .locked(locked),
+    .link_reset(link_reset),
+    .ui_clk(ui_clk), .ui_rst(ui_rst), .calib(calib),
+    .mig_sys_rst(mig_sys_rst), .sim_rst(sim_rst)
+  );
 
-  // A reset per clock, held until the MMCM locks. The simulator's waits
-  // on the memory's calibration too.
+  // A reset for each of the PHY's clocks, held until the MMCM locks.
   wire rx_clk;
   (* ASYNC_REG = "TRUE" *) reg [1:0] rx_rst_sync = 2'b11;
   (* ASYNC_REG = "TRUE" *) reg [1:0] tx_rst_sync = 2'b11;
-  (* ASYNC_REG = "TRUE" *) reg [1:0] sim_rst_sync = 2'b11;
   always @(posedge rx_clk) rx_rst_sync <= {rx_rst_sync[0], ~locked};
   always @(posedge clk125) tx_rst_sync <= {tx_rst_sync[0], ~locked};
-  always @(posedge clk50)
-    sim_rst_sync <= {sim_rst_sync[0], ~locked | ~calib | ui_rst};
   wire rx_rst = rx_rst_sync[1];
   wire tx_rst = tx_rst_sync[1];
-  wire sim_rst = sim_rst_sync[1];
   reg ui_aresetn = 1'b0;
   always @(posedge ui_clk) ui_aresetn <= ~ui_rst;
 

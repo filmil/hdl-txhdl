@@ -24,7 +24,8 @@
 //!   `simif_verilated.cc` lets it run on without an access now and then;
 //! * `want Z V`: what the outputs are now;
 //! * `fresh Z V`: the same, but only true once after the design is loaded,
-//!   before any reset; a host that runs the script again passes over it.
+//!   before any load of the count or reset; a host that runs a script on a
+//!   design that has run before passes over it.
 //!
 //! Between two steps an input is given a value once at most. FireSim's
 //! peek-poke bridge offers an input to the design as soon as it is poked, a
@@ -67,6 +68,11 @@ struct Script<F: Future<Output = ()>> {
     z: In<U<16>>,
     v: In<Bit>,
     held: bool,
+    /// Whether the inputs load the counter, and whether a load or a reset has
+    /// passed. Until then the count is what an earlier run left, which only a
+    /// design just loaded does not have.
+    loads: bool,
+    known: bool,
     /// Whether the inputs, and the reset, have been poked since the last step.
     poked: (bool, bool),
     random: Random,
@@ -83,6 +89,7 @@ impl<F: Future<Output = ()>> Script<F> {
         self.a.set(U::from(a as u16));
         self.b.set(U::from(b as u16));
         self.e.set(Bit::from(e));
+        self.loads = e;
         self.line(format_args!("poke {a} {b} {}", u8::from(e)));
     }
     fn reset(&mut self, on: bool) {
@@ -94,6 +101,7 @@ impl<F: Future<Output = ()>> Script<F> {
     }
     fn step(&mut self, n: u64) {
         assert!(n > 0, "a step of no cycles sends nothing");
+        self.known |= self.loads || self.held;
         self.poked = (false, false);
         for _ in 0..n {
             let was = self.count.get();
@@ -113,7 +121,7 @@ impl<F: Future<Output = ()>> Script<F> {
         self.line(format_args!("pause {m}"));
     }
     fn want(&mut self) {
-        self.outputs("want");
+        self.outputs(if self.known { "want" } else { "fresh" });
     }
     fn outputs(&mut self, what: &str) {
         let z = self.count.get().raw();
@@ -179,15 +187,17 @@ fn script(most: u64, long: u64) -> String {
         z,
         v,
         held: false,
+        loads: false,
+        known: false,
         poked: (false, false),
         random: Random(0x5eed_2229),
         out: String::new(),
     };
     // Zero from the start, before any reset.
     s.poke(4711, 0, false);
-    s.outputs("fresh");
+    s.want();
     s.step(3);
-    s.outputs("fresh");
+    s.want();
     // A reset in the middle of a run wins over a load, holds for as long as
     // it is given, and is over with it.
     for n in [1, 2, 5] {
@@ -290,11 +300,29 @@ mod tests {
     /// out from the script alone.
     #[test]
     fn the_script_is_what_a_counter_does() {
+        assert!(checked(&script(5000, 1), 0, true) > 4000);
+    }
+
+    /// The same holds after another run, whatever that left in the counter,
+    /// if the lines that are for a fresh design alone are passed over.
+    #[test]
+    fn the_script_holds_after_another_run() {
+        let text = script(20, 0);
+        for left in [1, 61651, 65535] {
+            assert!(checked(&text, left, false) > 4000);
+        }
+        // Those lines are the three before the first load, and no more.
+        let fresh = text.lines().filter(|l| l.starts_with("fresh"));
+        assert_eq!(fresh.count(), 3);
+    }
+
+    /// How many lines of `text` say what is wanted, each of them held to a
+    /// counter that begins with `z`; those for a fresh one if it is that.
+    fn checked(text: &str, mut z: u64, new: bool) -> usize {
         let (mut a, mut b, mut e, mut r) = (0u64, 0u64, 0u64, 0u64);
-        let (mut z, mut wants) = (0u64, 0);
+        let mut wants = 0;
         // What has been poked since the last step.
         let mut poked: Vec<&str> = Vec::new();
-        let text = script(5000, 1);
         for l in text.lines() {
             let w: Vec<&str> = l.split(' ').collect();
             match w[0] {
@@ -317,6 +345,7 @@ mod tests {
                         (k, _, _) => (z + (k % 65536) * b) % 65536,
                     }
                 }
+                "fresh" if !new => {}
                 "want" | "fresh" => {
                     assert_eq!((n(1), n(2)), (z, u64::from(z == 0)), "{l}");
                     wants += 1;
@@ -325,7 +354,7 @@ mod tests {
                 _ => panic!("{l}"),
             }
         }
-        assert!(wants > 4000, "{wants}");
+        wants
     }
 
     #[test]
