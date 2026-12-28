@@ -42,10 +42,10 @@
 //! that turns symbols back into frames, so that the tests here and the
 //! tool decode alike.
 use txhdl::comp::{
-    mux, signal, Clock, DefaultClock, In, Mem, Out, Reg, Rx, Unit,
+    chan, mux, signal, Clock, DefaultClock, In, Mem, Out, Reg, Rx, Tx, Unit,
 };
 use txhdl::types::{Bit, U};
-use txhdl::{join, lower, with, Trace};
+use txhdl::{check, join, lower, with, Trace};
 
 /// The flag, in the order it is sent.
 pub const FLAG: [bool; 8] = [false, true, true, true, true, true, true, false];
@@ -111,6 +111,9 @@ pub struct CamLine<const SYM: usize, const MAX: usize, const WAIT: usize> {
     pub run: Reg<U<3>>,
     /// The LED, as the line drives it. The port is `led`.
     pub lit: Reg<Bit>,
+    /// Whether the calibration has asked the line to stop: the last
+    /// value it sent on `hold`, kept until it sends another.
+    pub stop: Reg<Bit>,
     /// The payload of the next frame.
     pub mem: Mem<U<8>, 16>,
 }
@@ -149,6 +152,7 @@ impl<const SYM: usize, const MAX: usize, const WAIT: usize> Default
             last: Reg::default(),
             run: Reg::default(),
             lit: Reg::default(),
+            stop: Reg::default(),
             mem: Mem::default(),
         }
     }
@@ -160,7 +164,7 @@ impl<const SYM: usize, const MAX: usize, const WAIT: usize> Unit
 {
     async fn run(
         &mut self,
-        (bytes, hold): (Rx<U<8>>, In<Bit>),
+        (bytes, hold): (Rx<U<8>>, Rx<Bit>),
         (led, held): (Out<Bit>, Out<Bit>),
     ) {
         loop {
@@ -176,7 +180,13 @@ impl<const SYM: usize, const MAX: usize, const WAIT: usize> Unit
             let sh = self.sh.get();
             let last = self.last.get();
             let run = self.run.get();
-            let stop = hold.get();
+            // `hold` is a channel, not a wire: the calibration runs after
+            // the lines in `LedCam`, and a wire from it read here would
+            // be a cycle late in the run and not in the netlist (#2262).
+            // A channel is seen by both sides as the edge left it.
+            let stop = self.stop.get();
+            let told = hold.peek().is_some();
+            let to = hold.recv_if(Bit::One).unwrap_or_default();
             let step = Bit::from(tick == U::<32>::from((SYM - 1) as u32));
             let flag = Bit::from(phase == 0);
             let frame = Bit::from(phase == 1);
@@ -245,6 +255,7 @@ impl<const SYM: usize, const MAX: usize, const WAIT: usize> Unit
                 },
                 // Back from the calibration, a symbol starts afresh.
                 parked & !stop ? { phase: 0, bitn: 0, tick: 0 },
+                told ? stop: to,
             });
             led.set(self.lit.get());
             held.set(parked);
@@ -274,6 +285,8 @@ pub struct CamCal<const SYM: usize, const EVERY: usize, const POL: usize> {
     pub pos: Reg<U<5>>,
     /// The first calibration after reset has been asked for.
     pub begun: Reg<Bit>,
+    /// The stop last sent to the lines.
+    pub told: Reg<Bit>,
 }
 
 impl<const SYM: usize, const EVERY: usize, const POL: usize>
@@ -303,6 +316,7 @@ impl<const SYM: usize, const EVERY: usize, const POL: usize> Default
             state: Reg::default(),
             pos: Reg::default(),
             begun: Reg::default(),
+            told: Reg::default(),
         }
     }
 }
@@ -325,13 +339,7 @@ impl<const SYM: usize, const EVERY: usize, const POL: usize> Unit
             In<U<4>>,
             In<U<4>>,
         ),
-        (s0, s1, s2, s3, pins): (
-            Out<Bit>,
-            Out<Bit>,
-            Out<Bit>,
-            Out<Bit>,
-            Out<U<4>>,
-        ),
+        (s0, s1, s2, s3, pins): (Tx<Bit>, Tx<Bit>, Tx<Bit>, Tx<Bit>, Out<U<4>>),
     ) {
         loop {
             DefaultClock::rising().await;
@@ -344,8 +352,21 @@ impl<const SYM: usize, const EVERY: usize, const POL: usize> Unit
             let waiting = Bit::from(state == 1);
             let showing = Bit::from(state == 2);
             let ripe = Bit::from(timer == U::<32>::from(EVERY as u32));
-            let ask = running & (!self.begun.get() | ripe);
             let all = h0.get() & h1.get() & h2.get() & h3.get();
+            let none = !(h0.get() | h1.get() | h2.get() | h3.get());
+            // A calibration is asked for only while no line says it is
+            // stopped, so that a `held` left over from the last one
+            // cannot answer the next: the lines leave a few cycles after
+            // the stop is lifted, through the channel, and until then
+            // the request waits, whatever `EVERY` is. After a reset no
+            // line is stopped, so the first comes at once. It waits as
+            // well until the lift has been sent and the channels have
+            // room for the next stop, so that a request never comes
+            // before the lines can be told.
+            let room = s0.ready() & s1.ready() & s2.ready() & s3.ready();
+            let told = self.told.get();
+            let ask =
+                running & (!self.begun.get() | ripe) & none & !told & room;
             let done = Bit::from(pos == U::<5>::from((CAL_LEN - 1) as u8));
             // The pattern at `pos`: all on, all off, then each alone.
             let on = Bit::from(pos < U::<5>::from(CAL_ON as u8));
@@ -376,20 +397,37 @@ impl<const SYM: usize, const EVERY: usize, const POL: usize> Unit
             let mine = mux(showing, pattern, lines);
             let t = take.get();
             let shown = (t & mine) | (!t & own.get());
+            // The stop goes to the lines when it changes. It is raised by
+            // a request, which waits for room, and lifted after the whole
+            // pattern, by which time a receiver that takes what it is
+            // offered within a calibration's length has made room: each
+            // line in `LedCam` takes it at the next edge. The check says
+            // so, and no change is dropped while it holds.
+            let stop = !running;
+            let change = stop ^ told;
+            check!(
+                !change | room,
+                "the lines have room for every change of the stop"
+            );
+            let tell = change & room;
             with!(self <= {
                 tick: mux(step, U::<32>::from(0u32), tick + 1),
                 step & !ripe ? timer: timer + 1,
                 ask ? { state: 1, timer: 0, begun: Bit::One },
-                waiting & all ? { state: 2, pos: 0, tick: 0 },
+                // The pattern starts only once the stop has been sent, so
+                // a `held` cannot answer a stop the lines never had.
+                waiting & told & all ? { state: 2, pos: 0, tick: 0 },
                 step & showing ? pos: pos + 1,
                 step & showing & done ? state: 0,
+                tell ? told: stop,
             });
-            let stop = !running;
-            s0.set(stop);
-            s1.set(stop);
-            s2.set(stop);
-            s3.set(stop);
             pins.set(shown ^ U::<4>::from(POL as u8));
+            if tell.to_bool() {
+                s0.send(stop);
+                s1.send(stop);
+                s2.send(stop);
+                s3.send(stop);
+            }
         }
     }
 }
@@ -442,10 +480,10 @@ impl<
         ),
         pins: Out<U<4>>,
     ) {
-        let (stop0_out, stop0) = signal::<Bit, DefaultClock>();
-        let (stop1_out, stop1) = signal::<Bit, DefaultClock>();
-        let (stop2_out, stop2) = signal::<Bit, DefaultClock>();
-        let (stop3_out, stop3) = signal::<Bit, DefaultClock>();
+        let (stop0_out, stop0) = chan::<Bit, DefaultClock>();
+        let (stop1_out, stop1) = chan::<Bit, DefaultClock>();
+        let (stop2_out, stop2) = chan::<Bit, DefaultClock>();
+        let (stop3_out, stop3) = chan::<Bit, DefaultClock>();
         let (held0_out, held0) = signal::<Bit, DefaultClock>();
         let (held1_out, held1) = signal::<Bit, DefaultClock>();
         let (held2_out, held2) = signal::<Bit, DefaultClock>();
@@ -862,7 +900,7 @@ mod tests {
     ) -> Vec<bool> {
         const SYM: usize = 3;
         let (tx, rx) = chan::<U<8>, DefaultClock>();
-        let (_hold_o, hold) = signal::<Bit, DefaultClock>();
+        let (_hold_tx, hold) = chan::<Bit, DefaultClock>();
         let (led_o, led) = signal::<Bit, DefaultClock>();
         let (held_o, held) = signal::<Bit, DefaultClock>();
         let mut line = CamLine::<SYM, MAX, 1000>::default();
@@ -925,7 +963,7 @@ mod tests {
     fn line_waits_and_stops() {
         const SYM: usize = 3;
         let (tx, rx) = chan::<U<8>, DefaultClock>();
-        let (hold_o, hold) = signal::<Bit, DefaultClock>();
+        let (hold_tx, hold) = chan::<Bit, DefaultClock>();
         let (led_o, led) = signal::<Bit, DefaultClock>();
         let (held_o, held) = signal::<Bit, DefaultClock>();
         let mut line = CamLine::<SYM, 5, 40>::default();
@@ -939,7 +977,6 @@ mod tests {
                 tx.send(U::from(sent[next]));
                 next += 1;
             }
-            hold_o.set(Bit::Zero);
             sim.cycle();
             if t % SYM == SYM / 2 {
                 if let Some(Event::Frame { payload, .. }) =
@@ -955,8 +992,8 @@ mod tests {
         // has been dark for at least a symbol when it says so.
         let mut dark = 0;
         let mut stopped_at = None;
+        hold_tx.send(Bit::One);
         for t in 0..SYM * 40 {
-            hold_o.set(Bit::One);
             sim.cycle();
             dark = if led.get().to_bool() { 0 } else { dark + 1 };
             if held.get().to_bool() {
@@ -966,6 +1003,40 @@ mod tests {
         }
         assert!(stopped_at.is_some_and(|t| t <= SYM * 10), "{stopped_at:?}");
         assert!(dark >= SYM, "dark for {dark} cycles");
+        // Let go, it says so within a few edges, and sends again.
+        for _ in 0..SYM * 5 {
+            sim.cycle();
+        }
+        assert!(held.get().to_bool(), "it stays stopped until let go");
+        hold_tx.send(Bit::Zero);
+        let mut left = None;
+        for t in 0..4 {
+            sim.cycle();
+            if !held.get().to_bool() {
+                left = Some(t);
+                break;
+            }
+        }
+        assert!(left.is_some(), "it did not leave when let go");
+        let more: Vec<u8> = vec![0x11, 0x22, 0x33];
+        let mut next = 0;
+        let mut again = Vec::new();
+        for t in 0..SYM * 400 {
+            if next < more.len() && tx.ready().to_bool() {
+                tx.send(U::from(more[next]));
+                next += 1;
+            }
+            sim.cycle();
+            assert!(!held.get().to_bool(), "stopped again at {t}");
+            if t % SYM == SYM / 2 {
+                if let Some(Event::Frame { payload, .. }) =
+                    d.push(led.get().to_bool())
+                {
+                    again.extend(payload);
+                }
+            }
+        }
+        assert_eq!(again, more, "the bytes after the stop");
     }
 
     /// The whole part, run long enough for calibrations to fall in the
@@ -974,6 +1045,17 @@ mod tests {
     /// the pins it names.
     #[test]
     fn four_lines_and_the_pattern() {
+        four_lines::<300>();
+    }
+
+    /// The same at the shortest period the part allows, where a request
+    /// comes soonest after the lines are let go.
+    #[test]
+    fn four_lines_at_the_shortest_period() {
+        four_lines::<MIN_EVERY>();
+    }
+
+    fn four_lines<const EVERY: usize>() {
         const SYM: usize = 3;
         const POL: usize = 0b0101;
         let (tx0, rx0) = chan::<U<8>, DefaultClock>();
@@ -983,7 +1065,7 @@ mod tests {
         let (own_o, own) = signal::<U<4>, DefaultClock>();
         let (take_o, take) = signal::<U<4>, DefaultClock>();
         let (pins_o, pins) = signal::<U<4>, DefaultClock>();
-        let mut cam = LedCam::<SYM, 8, 20, 300, POL>::default();
+        let mut cam = LedCam::<SYM, 8, 20, EVERY, POL>::default();
         let ticks = [
             cam.line0.tick,
             cam.line1.tick,
@@ -1005,7 +1087,7 @@ mod tests {
         let mut showing = false;
         own_o.set(U::from(0u8));
         take_o.set(U::from(15u8));
-        for _ in 0..SYM * 4000 {
+        for c in 0..SYM * 4000 {
             for k in 0..4 {
                 if next[k] < sent[k].len() && txs[k].ready().to_bool() {
                     txs[k].send(U::from(sent[k][next[k]]));
@@ -1013,6 +1095,10 @@ mod tests {
                 }
             }
             sim.cycle();
+            // The first calibration is asked for at the first edge.
+            if c == 0 {
+                assert_eq!(cal_state.get().raw(), 1, "asked at once");
+            }
             let p = pins.get().raw() as u8 ^ POL as u8;
             let now = cal_state.get().raw() == 2;
             if now && !showing {
@@ -1044,6 +1130,145 @@ mod tests {
         for (i, pat) in patterns.iter().enumerate() {
             assert_eq!(pat, &want, "calibration {i}");
         }
+    }
+
+    /// A line that never lets go of `held` holds back the calibrations,
+    /// and nothing else: none is asked for while it says it is stopped,
+    /// the stop is never raised, so the other lines are never stopped,
+    /// and the pins go on showing them.
+    #[test]
+    fn a_line_stuck_stopped_holds_back_only_the_calibration() {
+        let (h0o, h0) = signal::<Bit, DefaultClock>();
+        let (h1o, h1) = signal::<Bit, DefaultClock>();
+        let (h2o, h2) = signal::<Bit, DefaultClock>();
+        let (h3o, h3) = signal::<Bit, DefaultClock>();
+        let (l0o, l0) = signal::<Bit, DefaultClock>();
+        let (l1o, l1) = signal::<Bit, DefaultClock>();
+        let (l2o, l2) = signal::<Bit, DefaultClock>();
+        let (l3o, l3) = signal::<Bit, DefaultClock>();
+        let (s0, r0) = chan::<Bit, DefaultClock>();
+        let (s1, r1) = chan::<Bit, DefaultClock>();
+        let (s2, r2) = chan::<Bit, DefaultClock>();
+        let (s3, r3) = chan::<Bit, DefaultClock>();
+        let (own_o, own) = signal::<U<4>, DefaultClock>();
+        let (take_o, take) = signal::<U<4>, DefaultClock>();
+        let (pins_o, pins) = signal::<U<4>, DefaultClock>();
+        let mut cal = CamCal::<2, MIN_EVERY, 0>::default();
+        let state = cal.state;
+        let mut sim = Running::new(cal.run(
+            (h0, h1, h2, h3, l0, l1, l2, l3, own, take),
+            (s0, s1, s2, s3, pins_o),
+        ));
+        let lines = [l0o, l1o, l2o, l3o];
+        let stops = [r0, r1, r2, r3];
+        own_o.set(U::from(0u8));
+        take_o.set(U::from(15u8));
+        h0o.set(Bit::Zero);
+        h1o.set(Bit::Zero);
+        h2o.set(Bit::One);
+        h3o.set(Bit::Zero);
+        for t in 0..2 * MIN_EVERY * 4 {
+            let lit = (t / 3 % 16) as u8;
+            for (k, o) in lines.iter().enumerate() {
+                o.set(Bit::from_bool(lit >> k & 1 != 0));
+            }
+            sim.cycle();
+            for (k, rx) in stops.iter().enumerate() {
+                assert_eq!(rx.recv(), None, "a stop to line {k} at {t}");
+            }
+            assert_eq!(state.get().raw(), 0, "a calibration at {t}");
+            // The pins follow the lines' LEDs at the same edge.
+            let p = pins.get().raw() as u8;
+            assert_eq!(p, lit, "pins at {t}");
+        }
+    }
+
+    /// A `held` left over from a calibration does not answer the next
+    /// request: with the period already up when a pattern ends, the stop
+    /// is lifted, no request comes while any line still says it is
+    /// stopped, and the next comes, with its stop, once all have left.
+    #[test]
+    fn a_held_left_over_waits_for_the_next_request() {
+        let (h0o, h0) = signal::<Bit, DefaultClock>();
+        let (h1o, h1) = signal::<Bit, DefaultClock>();
+        let (h2o, h2) = signal::<Bit, DefaultClock>();
+        let (h3o, h3) = signal::<Bit, DefaultClock>();
+        let (_l0o, l0) = signal::<Bit, DefaultClock>();
+        let (_l1o, l1) = signal::<Bit, DefaultClock>();
+        let (_l2o, l2) = signal::<Bit, DefaultClock>();
+        let (_l3o, l3) = signal::<Bit, DefaultClock>();
+        let (s0, r0) = chan::<Bit, DefaultClock>();
+        let (s1, r1) = chan::<Bit, DefaultClock>();
+        let (s2, r2) = chan::<Bit, DefaultClock>();
+        let (s3, r3) = chan::<Bit, DefaultClock>();
+        let (own_o, own) = signal::<U<4>, DefaultClock>();
+        let (take_o, take) = signal::<U<4>, DefaultClock>();
+        let (pins_o, _pins) = signal::<U<4>, DefaultClock>();
+        let mut cal = CamCal::<1, MIN_EVERY, 0>::default();
+        let state = cal.state;
+        let mut sim = Running::new(cal.run(
+            (h0, h1, h2, h3, l0, l1, l2, l3, own, take),
+            (s0, s1, s2, s3, pins_o),
+        ));
+        let helds = [h0o, h1o, h2o, h3o];
+        let stops = [r0, r1, r2, r3];
+        own_o.set(U::from(0u8));
+        take_o.set(U::from(15u8));
+        let set = |v: bool| {
+            for h in &helds {
+                h.set(Bit::from_bool(v));
+            }
+        };
+        // What each line was last sent, as the lines would keep it.
+        let mut kept = [None; 4];
+        macro_rules! step {
+            () => {
+                sim.cycle();
+                for (k, rx) in stops.iter().enumerate() {
+                    if let Some(v) = rx.recv() {
+                        kept[k] = Some(v);
+                    }
+                }
+            };
+        }
+        set(false);
+        // The first request, at once; the lines are slow to stop, past
+        // the period, so that it is up when the pattern ends.
+        step!();
+        assert_eq!(state.get().raw(), 1, "asked at once");
+        for _ in 0..MIN_EVERY + 4 {
+            step!();
+        }
+        assert_eq!(kept, [Some(Bit::One); 4], "told to stop");
+        assert_eq!(state.get().raw(), 1, "waits for the lines");
+        set(true);
+        let mut t = 0;
+        while state.get().raw() != 0 || t < 3 {
+            step!();
+            t += 1;
+            assert!(t < 4 * CAL_LEN, "the pattern did not end");
+        }
+        // The pattern is over and the period up, but the lines still
+        // say they are stopped: the stop is lifted, and nothing is
+        // asked for.
+        for t in 0..20 {
+            step!();
+            assert_eq!(state.get().raw(), 0, "asked at {t} with held high");
+        }
+        assert_eq!(kept, [Some(Bit::Zero); 4], "let go");
+        set(false);
+        let mut asked = None;
+        for t in 0..4 {
+            step!();
+            if state.get().raw() == 1 {
+                asked = Some(t);
+                break;
+            }
+        }
+        assert!(asked.is_some(), "no request once the lines left");
+        step!();
+        step!();
+        assert_eq!(kept, [Some(Bit::One); 4], "told to stop again");
     }
 
     /// An LED not taken shows the design's own value, before `POL`.
