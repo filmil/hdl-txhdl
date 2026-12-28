@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: Apache-2.0
+# The boards on the board server, one block of `key = value` lines each,
+# blocks apart by a blank line (HDL/txhdl#2254). //tools/boards reads it,
+# and the board scripts and docs/board-checks.md go by it. The server
+# itself is not here: .bazelrc names it in TXHDL_BOARD_SERVER.
+#
+#   name        what --board=NAME calls the board
+#   dna         the FPGA's device DNA, as `boards dna` reads it over JTAG:
+#               the 64-bit word of FUSE_DNA, in hex. `unknown` until it is
+#               read on the board, and a load refuses a board whose DNA is
+#               unknown.
+#   jtag_serial the USB serial number of the board's JTAG cable
+#   uart        the board's serial port, by /dev/serial/by-id
+#   ethernet    the network interface its Ethernet port is cabled to
+
+name = a200t-1
+dna = unknown
+jtag_serial = 210251130202
+uart = /dev/serial/by-id/usb-Silicon_Labs_CP2102N_USB_to_UART_Bridge_Controller_bc3abd2c0887ed118274569f9d1cc348-if00-port0
+ethernet = fpga-a200t-eth0
