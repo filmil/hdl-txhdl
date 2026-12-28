@@ -3,7 +3,10 @@
 \label{sec:x-if}
 
 Rust's \code{if} is in the lowered subset. Its condition is a
-\code{bool}, a compare or a bit's \code{to\_bool}; the drives under
+\code{Bit}, \code{if go}, or a \code{bool}, such as a compare gives.
+Rust itself takes a \code{bool} alone, so this holds in what stands under
+\code{\#[lower]}, and a testbench writes \code{if go.to\_bool()}
+(issue 2212). The drives under
 it are written as \code{set}, since \code{<=} is Rust's compare
 outside a macro; and the arms, \code{else if} and \code{else}
 included, are a priority chain, the first condition that holds
@@ -17,9 +20,8 @@ condition, the path through the chain to it, as \code{valid}, and a
 channel is sent on once in a chain. An output is a wire, not a
 register, so it is driven once, outside the chain, with a \code{mux}
 if it depends on the condition; the lowering says so at a \code{set}
-of an output under \code{if}. What stays outside the subset is an
-\code{if} that returns a value, which is \code{mux} or
-\code{select!}, and a \code{match}, which is \code{case!}.
+of an output under \code{if}. An \code{if} with an \code{else} may give
+a value too, as \code{mux} does.
 \code{with!} and \code{when!} are the forms for the drives of the
 unit under their conditions, and the choice is spelling: \code{if}
 where the arms exclude each other and nest, \code{with!} where the

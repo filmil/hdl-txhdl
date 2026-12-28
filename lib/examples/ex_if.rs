@@ -33,12 +33,12 @@ impl Unit for Pulser {
         loop {
             DefaultClock::rising().await;
             let (rst, go, len) = (rst.get(), go.get(), len.get());
-            if rst.to_bool() {
+            if rst {
                 self.count.set(0);
                 self.busy.set(false);
                 self.runs.set(0);
-            } else if !self.busy.to_bool() {
-                if go.to_bool() {
+            } else if !self.busy {
+                if go {
                     self.count.set(len);
                     self.busy.set(true);
                 }
