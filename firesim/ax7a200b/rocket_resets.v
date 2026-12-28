@@ -28,7 +28,7 @@ module rocket_resets (
 );
   // The memory controller's reset: a pulse at power-on, counted on the
   // board's clock, and again after each reset frame. `link_reset`, held
-  // for seventeen cycles from a register, crosses to the board's clock in
+  // for sixteen cycles from a register, crosses to the board's clock in
   // two flip-flops, and its rising edge starts the count again.
   reg [3:0] hold = 4'd0;
   reg hold_on = 1'b0;
@@ -47,7 +47,7 @@ module rocket_resets (
   initial mig_sys_rst = 1'b1;
   always @(posedge clk200) begin
     if (again) por <= 8'd0;
-    else if (por != 8'hff) por <= por + 1;
+    else if (por != 8'hff) por <= por + 8'd1;
     mig_sys_rst <= again | (por != 8'hff);
   end
 

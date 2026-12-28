@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // rocket_resets.v with a model of the MIG: at power-on, after a reset
-// frame, after three of them, and when the MMCM loses its lock.
+// frame, after three of them close together and three further apart, and
+// when the MMCM loses its lock.
 //
 // The model does what the MIG does with its reset: `ui_rst` rises at once,
 // `ui_clk` stops, and `calib` keeps the value it had, since nothing
@@ -64,6 +65,12 @@ module rocket_resets_tb;
     if (lost > 3 && !sim_rst) $fatal(1, "running without its memory");
   end
 
+  // Set while the memory is started again and again: the simulator must not
+  // run for a moment in between.
+  reg starting = 0;
+  always @(posedge clk50)
+    if (starting && !sim_rst) $fatal(1, "running between two frames");
+
   // Wait for the simulator to run, and say how many resets the memory saw.
   task runs(input integer want);
     integer n;
@@ -121,7 +128,8 @@ module rocket_resets_tb;
     runs(2);
     $display("a reset frame: held with the memory's clock stopped");
 
-    // The driver sends the frame three times, microseconds apart.
+    // The driver sends the frame three times. Here all three come within one
+    // reset of the memory, 0.4 us apart.
     frame;
     held;
     repeat (20) @(posedge clk50);
@@ -130,6 +138,22 @@ module rocket_resets_tb;
     frame;
     runs(3);
     $display("three reset frames: one reset of the memory");
+
+    // And 3 us apart, each while the memory is on its way up from the last.
+    frame;
+    held;
+    starting = 1;
+    repeat (2) begin
+      repeat (150) @(posedge clk50);
+      if (mig_sys_rst || !ui_on || calib)
+        $fatal(1, "the memory was not on its way up");
+      frame;
+      @(posedge mig_sys_rst);
+    end
+    @(posedge clk50);
+    #1 starting = 0;
+    runs(6);
+    $display("three further apart: three resets, and one start");
 
     // The lock is lost, and the simulator's clock with it.
     @(negedge clk50);
@@ -143,7 +167,7 @@ module rocket_resets_tb;
       if (edges > 10) $fatal(1, "the simulator stays in reset");
     end
     if (edges != 2) $fatal(1, "released after %0d edges, not 2", edges);
-    if (pulses != 3) $fatal(1, "the lock reset the memory");
+    if (pulses != 6) $fatal(1, "the lock reset the memory");
     $display("the lock lost: reset at once, released by its own clock");
     $display("PASS");
     $finish;
