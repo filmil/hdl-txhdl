@@ -114,7 +114,7 @@ impl<F: Future<Output = ()>> Script<F> {
         self.look_at(SIGNATURE);
         self.reset(true);
         // Not one cycle alone: a load that waits for its answer as the reset
-        // comes is still in writeback after that, and retires.
+        // comes is still in writeback after that, and retires (issue 2281).
         let held = 2 + self.random.below(3);
         self.step(held);
         if wanted {
