@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: Apache-2.0
+# The reader for the ledcam part: pictures of four LEDs in, four byte
+# streams out (issue 2247).
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# camera.rs is the camera model the tests read pictures from; main.rs
+# takes it in only under cfg(test), and only the test needs //lib:txhdl.
+rust_binary(
+    name = "ledcam",
+    srcs = [
+        "camera.rs",
+        "main.rs",
+    ],
+    edition = "2021",
+    deps = ["//lib/parts:txhdl_parts"],
+)
+
+rust_test(
+    name = "ledcam_test",
+    crate = ":ledcam",
+    edition = "2021",
+    deps = ["//lib:txhdl"],
+)
