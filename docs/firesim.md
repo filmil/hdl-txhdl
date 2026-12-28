@@ -98,6 +98,12 @@ The driver gives its first ask five seconds for an answer while the memory calib
 `+eth_log=<file>`, inside the `+permissive` block, logs with its time every register frame sent, so an ask sent again shows twice, every read's word, every stream beat, and why the driver stopped, if it did.
 On a board that stops answering, the log's last lines name the access it stopped at.
 
+The board counts the frames that its receiver drops, and the driver says at the end of a run how many were lost while it ran (#2259).
+It reads them over the control port, where an address with bit 31 set is the board's own and not the simulator's: `board_regs.rs` has the table.
+There are three counts, for want of room, for a bad check and for a frame's size, and a fourth of the times that the PHY's clock was lost since the last reset.
+Each has 16 bits and wraps, so a run that loses more than 65,535 frames of one kind shows fewer.
+A bitstream from before #2259 has no counts, and the driver says so.
+
 Linux boots on the Rocket design (#2015).
 `//firesim/ax7a200b/linux:rocket_linux` is one ELF: OpenSBI 1.6, with Linux 6.18.55 inside it and a BusyBox initramfs inside that.
 `//linux`'s scripts build it, as they build Vreteno's Linux, with the same hermetic LLVM, for RV64.
