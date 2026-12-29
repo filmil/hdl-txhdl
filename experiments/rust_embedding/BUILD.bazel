@@ -205,6 +205,34 @@ rust_library(
     ]
 ]
 
+# Expected to fail (#2252): what Rust refuses of the value of an operation in
+# `pipeline::ops`, and a pipeline with more lines than its tag can name. What it
+# lets pass is tested in //lib/pipehand:ops_test.
+[
+    rust_library(
+        name = name,
+        srcs = [name + ".rs"],
+        edition = "2021",
+        tags = ["manual"],
+        deps = DEPS,
+    )
+    for name in [
+        "probe_later_dropped",   # unused_must_use, with `Later`'s text
+        "probe_later_unused",    # unused_variables
+        "probe_later_twice",     # E0382: `.await` takes the value
+        "probe_later_argument",  # E0277: a channel takes no `Later`
+        "probe_later_no_clock",  # E0080, the assert of `mul`
+    ]
+]
+
+rust_library(
+    name = "probe_mac_lines",  # E0080, the assert of `Mac`
+    srcs = ["probe_mac_lines.rs"],
+    edition = "2021",
+    tags = ["manual"],
+    deps = DEPS + ["//lib/pipehand"],
+)
+
 # Expected to compile, on nightly only:
 #   --@rules_rust//rust/toolchain/channel=nightly
 rust_library(

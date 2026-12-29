@@ -10,6 +10,8 @@ rust_library(
     srcs = ["mac.rs"],
     crate_root = "mac.rs",
     edition = "2021",
+    # The probe of a pipeline with too many lines.
+    visibility = ["//experiments/rust_embedding:__pkg__"],
     deps = ["//lib:txhdl"],
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
@@ -44,6 +46,19 @@ rust_test(
     edition = "2021",
     deps = [
         ":mac_verilog",
+        ":pipehand",
+        "//lib:txhdl",
+    ],
+)
+
+# The operations of `pipeline::ops`, and the function run by `drive` beside
+# the unit by hand:
+#   bazel test //lib/pipehand:ops_test
+rust_test(
+    name = "ops_test",
+    srcs = ["ops_test.rs"],
+    edition = "2021",
+    deps = [
         ":pipehand",
         "//lib:txhdl",
     ],
