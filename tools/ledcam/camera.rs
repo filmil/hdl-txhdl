@@ -912,13 +912,47 @@ fn a_glow_is_measured_and_taken_out() {
 /// the four but read them in no order, with one spot seven pixels where
 /// the others were nine. Only that no text is wrong is asked, every text
 /// read on any line being one some LED sent; what was found is printed.
+///
+/// The two glows are two tests, so that they run side by side.
 #[test]
-fn a_handheld_film_through_a_strong_glow() {
+fn a_handheld_film_through_a_strong_glow_of_0_22() {
+    let _t = Timed::new("a_handheld_film_through_a_strong_glow_of_0_22");
+    let failed = through_a_strong_glow(0.22);
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// See [`a_handheld_film_through_a_strong_glow_of_0_22`]: a limit.
+#[test]
+fn a_handheld_film_through_a_strong_glow_of_0_35() {
+    let _t = Timed::new("a_handheld_film_through_a_strong_glow_of_0_35");
+    let failed = through_a_strong_glow(0.35);
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+/// Prints how long a test took when it ends, passed or failed, so that a
+/// slower test shows in the log.
+struct Timed(&'static str, std::time::Instant);
+
+impl Timed {
+    fn new(name: &'static str) -> Self {
+        Timed(name, std::time::Instant::now())
+    }
+}
+
+impl Drop for Timed {
+    fn drop(&mut self) {
+        println!("{}: {:.1} s", self.0, self.1.elapsed().as_secs_f64());
+    }
+}
+
+/// The film of [`a_handheld_film_through_a_strong_glow_of_0_22`] read
+/// through `glow`: what failed.
+fn through_a_strong_glow(glow: f64) -> Vec<String> {
     let secs = 40.0;
     let leds = run_part(secs + 1.0, 21);
     let (s, _) = film(&leds, PHONE, secs, 22);
     let mut failed: Vec<String> = Vec::new();
-    for glow in [0.22, 0.35] {
+    {
         let limit = glow > 0.3;
         let hand = HandFilm::glowing(&leds, &s.times, 23, glow);
         let read = track::read_film(
@@ -934,7 +968,7 @@ fn a_handheld_film_through_a_strong_glow() {
                 if !limit {
                     failed.push(format!("glow {glow}: {e}"));
                 }
-                continue;
+                return failed;
             }
         };
         println!(
@@ -960,15 +994,15 @@ fn a_handheld_film_through_a_strong_glow() {
             println!("  line {k}: {} frames", l.frames);
         }
         if limit {
-            continue;
+            return failed;
         }
         if !r.ordered {
             failed.push(format!("glow {glow}: not in order"));
-            continue;
+            return failed;
         }
         let Some(g) = r.glow else {
             failed.push(format!("glow {glow}: no glow measured"));
-            continue;
+            return failed;
         };
         for j in 0..4 {
             for k in (0..4).filter(|&k| k != j) {
@@ -995,7 +1029,7 @@ fn a_handheld_film_through_a_strong_glow() {
             }
         }
     }
-    assert!(failed.is_empty(), "{failed:#?}");
+    failed
 }
 
 /// The unmixing undoes a mix that is strongly one-sided, 0.4 one way and
@@ -1060,6 +1094,7 @@ const GLOW_OFF: f64 = 0.1;
 /// the rule for a camera that stands still reads next to nothing of it.
 #[test]
 fn a_handheld_film_with_a_screen() {
+    let _t = Timed::new("a_handheld_film_with_a_screen");
     let secs = 40.0;
     let leds = run_part(secs + 1.0, 21);
     let (s, _) = film(&leds, PHONE, secs, 22);
@@ -1774,6 +1809,7 @@ fn levels_leds(seconds: f64) -> Leds {
 /// levels must come out in their order.
 #[test]
 fn a_film_of_brightness_levels_is_read_and_counted() {
+    let _t = Timed::new("a_film_of_brightness_levels_is_read_and_counted");
     let secs = 60.0;
     let leds = levels_leds(secs + 1.0);
     let (s, _) = film(&leds, PHONE, secs, 52);

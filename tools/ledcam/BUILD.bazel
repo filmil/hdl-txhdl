@@ -22,13 +22,39 @@ rust_binary(
     deps = ["//lib/parts:txhdl_parts"],
 )
 
+# The tests are in two targets. The tests that make and read whole
+# videos held by hand, minutes of pictures, go in ledcam_handheld_test
+# with a long timeout; all the others stay here with the default. Both
+# select by the same names, ledcam_test skipping what the other takes,
+# so a new test named after them goes to the long target by itself.
+_HANDHELD = [
+    "a_handheld_film",
+    "a_film_of_brightness_levels",
+]
+
 rust_test(
     name = "ledcam_test",
+    args = [a for n in _HANDHELD for a in ["--skip", n]],
     # The levels of a real film, numbers only (issue 2283).
     compile_data = ["testdata/handheld-red-levels.txt"],
     crate = ":ledcam",
     edition = "2021",
     rustc_flags = ["-Copt-level=3"],
+    deps = ["//lib:txhdl"],
+)
+
+# The videos held by hand, each test printing its time. On 29 December
+# 2026 these took 105 s in all on a quiet host, the longest the strong
+# glow, and over 300 s on a CI host with other work: hence "long",
+# 900 s.
+rust_test(
+    name = "ledcam_handheld_test",
+    args = _HANDHELD,
+    compile_data = ["testdata/handheld-red-levels.txt"],
+    crate = ":ledcam",
+    edition = "2021",
+    rustc_flags = ["-Copt-level=3"],
+    timeout = "long",
     deps = ["//lib:txhdl"],
 )
 
