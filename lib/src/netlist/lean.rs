@@ -17,10 +17,11 @@
 //!   unsigned.
 //! - `<s` and `>>>`, which the writer marks `$signed`, are admitted only
 //!   in the forms the gate's table lists.
-//! - A number is below 2^31: beside a value of known width it is written
-//!   at that width, or wider when it needs more bits, as the writer's
-//!   `vnum` does; elsewhere it is Verilog's unsized decimal, 32 bits wide
-//!   and signed, so a number of 2^31 or more is refused.
+//! - A number beside a value of known width is written at that width, or
+//!   wider when it needs more bits, as the writer's `vnum` does. Elsewhere
+//!   one below 2^31 is Verilog's unsized decimal, 32 bits wide and signed.
+//!   One of 2^31 or more is written at its own width there, which the
+//!   model does not have, so it is refused.
 //! - A condition, of an `if`, a choice, `&&`, `||` or a check, holds when
 //!   it is not nought.
 //! - An assignment cuts its value to the width of what it drives.
@@ -2827,12 +2828,13 @@ impl Model<'_> {
         self.l.name.clone()
     }
 
-    /// A number the writer prints unsized: a 32-bit decimal.
+    /// A number no width is known for, which the writer prints as a 32-bit
+    /// decimal, and from 2^31 at its own width.
     fn unsized_num(&self, k: u128) {
         assert!(
             k < 1 << 31,
-            "lean: unit `{}` has the number {k} where the netlist writes it \
-             unsized, beyond what a 32-bit decimal holds",
+            "lean: unit `{}` has the number {k} where no width is known for \
+             it, beyond what a signed 32-bit decimal holds",
             self.name()
         );
     }

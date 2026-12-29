@@ -27,13 +27,14 @@ choice's branches take the width of their context, the widest of the
 operands and of what the result is assigned to; a comparison,
 \code{\&\&}, \code{||}, \code{!}, a concatenation, a slice, a bit and a
 shift's amount take their own. Every value is unsigned, but under the
-two operators the writer marks \code{\$signed}. A number is below
-$2^{31}$: beside a sized value it is written at that value's width, or
-wider when it needs more bits; elsewhere it is Verilog's unsized
-decimal, which is 32 bits wide and signed, so a number of $2^{31}$ or
-more is refused. A condition holds when it is not nought, and an
-assignment cuts its value to the width of what it drives. Where the
-two still differ, the model is total and the Verilog is not: a
+two operators the writer marks \code{\$signed}. A number beside a sized
+value is written at that value's width, or wider when it needs more
+bits. Elsewhere one below $2^{31}$ is Verilog's unsized decimal, which
+is 32 bits wide and signed. One of $2^{31}$ or more is written at its
+own width there, which the model does not have, so it is refused. A
+condition holds when it is not zero, and an assignment cuts its value
+to the width of what it drives. Where the two still differ, the model
+is total and the Verilog is not: a
 division or a remainder by nought is \code{x} in Verilog and a number
 in \code{BitVec}, and a bit selected by a name past the top is
 \code{x} in Verilog and nought in the model.
