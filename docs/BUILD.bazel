@@ -1213,6 +1213,8 @@ latex_document(
         ":mask_timing",
         ":process_run",
         ":process_timing",
+        ":big_const_run",
+        ":big_const_timing",
         ":repeat_run",
         ":repeat_timing",
         ":map_run",
@@ -3340,6 +3342,23 @@ waveform(
         "//last_two/new=>new",
         "//last_two/old=>old",
         "//q=>q",
+    ],
+)
+
+# Numbers of 32 bits and more in registers of forty, under both
+# simulators (issue 2307).
+waveform(
+    name = "big_const",
+    example = "//lib/examples:ex_big_const",
+    lowered = ("big_const", "big_const"),
+    signals = [
+        "//clocks/clk=>clk",
+        "//s=>s",
+        "//q_plain=>plain",
+        "//q_pick=>pick",
+        "//q_sum=>sum",
+        "//q_wide=>wide",
+        "//q_top=>top",
     ],
 )
 

@@ -1,0 +1,36 @@
+% SPDX-License-Identifier: Apache-2.0
+\section{Numbers of Thirty-Two Bits and More}
+\label{sec:x-big-const}
+
+A number in a design often has no width of its own: it takes that of the
+register it goes into. Verilog can say the same with a plain decimal, but that
+is a signed number, and in the tools here it has 32 bits. One up to
+$2^{31}-1$ is positive and goes into a wider register as it is. The number
+$2^{32}-1$ is minus one there, and a register of forty bits that takes it is
+filled with its sign, so that it holds forty ones where the Rust run has
+thirty-two. A number that needs more than 32 bits may lose the rest. A tool
+may say nothing about it.
+
+So the netlist writes a number of $2^{31}$ or more with the bits it needs,
+\code{32'hffffffff}. Such a number is unsigned, and so is a choice or a sum
+that has it for an operand, so a wider register gets zeros above it
+(issue 2307). A smaller one stays a plain decimal. In VHDL a number that goes
+into a register or an output is written at its width, large or small.
+
+The registers here have forty bits. \code{plain} takes the number alone,
+\code{pick} takes it as an arm of a choice, \code{sum} has one added to that,
+and \code{wide} has one number that needs all forty bits. \code{q\_top} is an
+output that is assigned a choice of two numbers and not a register's value.
+
+\begin{figure}[htbp]
+\centering
+\input{big_const_timing.tex}
+\caption{\code{sum} is one more than \code{pick}, and goes to
+\code{0100000000} where \code{pick} is \code{00ffffffff}: with the sign in
+its upper bits it would be zero.}
+\label{fig:x-big-const}
+\end{figure}
+
+\lstinputlisting[caption={\code{ex\_big\_const.rs}. Run with \code{bazel run //lib/examples:ex\_big\_const}.},label={lst:x-big-const}]{lib/examples/ex_big_const.rs}
+
+\lstinputlisting[style=ascii,caption={What \code{ex\_big\_const} printed when the build ran it: the outputs for each input, then the Verilog, where only the large numbers have a width.},label={lst:x-big-const-out}]{out_big_const.txt}
