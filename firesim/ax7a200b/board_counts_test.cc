@@ -71,6 +71,29 @@ int main() {
   expect(has(said, " 0 for their size"), "the size's difference");
   expect(has(said, "clock 1 times"), "the clock's difference");
 
+  // A loss on purpose: some dropped for want of room, and nothing else.
+  Counts after = before;
+  after.room += 40;
+  expect(!has(on_purpose(before, after, 64), "WARNING") &&
+             has(on_purpose(before, after, 64), "dropped 40 for want"),
+         "40 of 64 dropped");
+  Counts wrapped = before;
+  wrapped.room = 0xffff;
+  expect(!has(on_purpose(wrapped, before, 64), "WARNING") &&
+             has(on_purpose(wrapped, before, 64), "dropped 4 for want"),
+         "a count that wrapped, on purpose");
+  expect(has(on_purpose(before, before, 64), "WARNING"), "none dropped");
+  expect(has(on_purpose(before, after, 39), "WARNING"), "more than were sent");
+  for (uint16_t Counts::*other :
+       {&Counts::check, &Counts::size, &Counts::lost}) {
+    Counts more = after;
+    more.*other += 1;
+    expect(has(on_purpose(before, more, 64), "WARNING"), "another loss too");
+  }
+  Counts away = after;
+  away.there = false;
+  expect(has(on_purpose(before, away, 64), "WARNING"), "the counts went away");
+
   // A bitstream from before the registers answers from address 0. It is
   // asked once, since a read elsewhere might do something.
   asked.clear();

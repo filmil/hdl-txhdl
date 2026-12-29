@@ -183,31 +183,75 @@ vivado_place_and_route2(
     tags = ["manual"],
 )
 
-# The same board and host link with TxHDL's counter in GCD's place, behind
-# FireSim's clock gate (issue 2229). The simulator's ports are GCD's, so the
-# top and the constraints are too. Manual:
+# The same board and host link with TxHDL's counter in GCD's place, or
+# Vreteno with a program, behind FireSim's clock gate (issue 2229). The
+# simulator's ports are GCD's, so the top and the constraints are too. Manual:
 #
 #   bazel build //firesim/ax7a200b:counter_eth_pnr
-vivado_synthesis2(
-    name = "counter_eth_synth",
-    srcs = [
-        ":hostlink_v",
-        "//eth:mac_v",
-        "//eth:eth_rgmii",
-        "//firesim/ax7a200b/counter:box_sources",
-        "//lib/board:chan_cdc",
-        "firesim_eth_top.v",
-    ],
-    part = "xc7a200tfbg484-2",
-    top = "firesim_eth_top",
-    xdcs = [":xdc"],
-    tags = ["manual"],
-)
+#   bazel build //firesim/ax7a200b:vreteno_eth_pnr
+[
+    vivado_synthesis2(
+        name = design + "_eth_synth",
+        srcs = [
+            ":hostlink_v",
+            "//eth:mac_v",
+            "//eth:eth_rgmii",
+            "//firesim/ax7a200b/" + design + ":box_sources",
+            "//lib/board:chan_cdc",
+            "firesim_eth_top.v",
+        ],
+        part = "xc7a200tfbg484-2",
+        top = "firesim_eth_top",
+        xdcs = [":xdc"],
+        tags = ["manual"],
+    )
+    for design in [
+        "counter",
+        "vreteno",
+    ]
+]
 
-vivado_place_and_route2(
-    name = "counter_eth_pnr",
-    synthesis = ":counter_eth_synth",
-    xdcs = [":xdc"],
+[
+    vivado_place_and_route2(
+        name = design + "_eth_pnr",
+        synthesis = ":" + design + "_eth_synth",
+        xdcs = [":xdc"],
+        tags = ["manual"],
+    )
+    for design in [
+        "counter",
+        "vreteno",
+    ]
+]
+
+# What a run of Vreteno on the board needs, in one archive: the bitstream, its
+# script, the one with a wrong value, and the host's program. The script is the
+# run of the program that is in the bitstream, so the two have to come from one
+# build, and as one target they do. Manual, as the bitstream is.
+genrule(
+    name = "vreteno_board",
+    srcs = [
+        ":counter_eth_driver",
+        ":vreteno_eth_pnr",
+        "//firesim/ax7a200b/vreteno:script.txt",
+        "//firesim/ax7a200b/vreteno:wrong_script.txt",
+    ],
+    outs = ["vreteno_board.tar"],
+    cmd = """
+        set -eu
+        d=$$(mktemp -d)
+        for f in $(locations :vreteno_eth_pnr); do
+            case $$f in *.bit) cp -L $$f $$d/vreteno_eth.bit;; esac
+        done
+        cp -L $(location :counter_eth_driver) $$d/counter_eth_driver
+        cp -L $(location //firesim/ax7a200b/vreteno:script.txt) \\
+            $(location //firesim/ax7a200b/vreteno:wrong_script.txt) $$d/
+        (cd $$d && sha256sum vreteno_eth.bit counter_eth_driver script.txt \\
+            wrong_script.txt > SHA256SUMS)
+        tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \\
+            -cf $@ -C $$d .
+        rm -r $$d
+    """,
     tags = ["manual"],
 )
 
@@ -226,6 +270,8 @@ vivado_place_and_route2(
     for name, checkpoint in [
         ("counter_eth", "counter_eth_pnr"),
         ("counter_eth_synth", "counter_eth_synth"),
+        ("vreteno_eth", "vreteno_eth_pnr"),
+        ("vreteno_eth_synth", "vreteno_eth_synth"),
         ("rocket_eth", "rocket_eth_pnr"),
         ("rocket_eth_synth", "rocket_eth_synth"),
     ]
@@ -403,6 +449,8 @@ cc_binary(
 # after the bitstream is loaded:
 #
 #   counter_eth_driver +iface=<interface> +script=long_script.txt +fresh
+#
+# It is Vreteno's host too, with //firesim/ax7a200b/vreteno:script.txt.
 cc_binary(
     name = "counter_eth_driver",
     srcs = [

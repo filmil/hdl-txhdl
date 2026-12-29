@@ -103,4 +103,23 @@ inline std::string report(const Counts &before, const Counts &after) {
          std::to_string(lost) + " times";
 }
 
+// What the board says of `sent` frames that were meant to be too many for it:
+// some were dropped for want of room, and nothing else was lost. With those,
+// one line; if it is not so, the line is a warning.
+inline std::string on_purpose(const Counts &before, const Counts &after,
+                              int sent) {
+  const int room = static_cast<uint16_t>(after.room - before.room);
+  const bool rest = after.there && after.check == before.check &&
+                    after.size == before.size && after.lost == before.lost;
+  const std::string said =
+      "of " + std::to_string(sent) +
+      " frames sent to be too many, the board dropped " + std::to_string(room) +
+      " for want of room";
+  if (!before.there || !rest || room < 1 || room > sent) {
+    return "WARNING: " + said + "; wanted were 1 to " + std::to_string(sent) +
+           ", with the other counts as they were";
+  }
+  return said + ", and the other counts are as they were";
+}
+
 } // namespace board_counts

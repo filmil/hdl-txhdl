@@ -62,11 +62,14 @@ It passes when it exits 0 and prints `PASS Test`.
 A TxHDL design runs under FireSim as a Verilog black box in the place of GCD's design (#2229).
 The clock bridge, the peek-poke bridge, the board's top and the driver stay as they are, and Golden Gate gates the box's clock.
 `//firesim/ax7a200b/counter` has a counter in the box, in simulation and on the board.
-`//firesim/ax7a200b/vreteno` has Vreteno in it, with a program in its memories, in simulation.
+`//firesim/ax7a200b/vreteno` has Vreteno in it, with a program in its memories, in simulation, and `//firesim/ax7a200b:vreteno_eth_pnr` builds its bitstream.
 Golden Gate doesn't see what is in the box, so both use one simulator, made once, as both boxes have GCD's ports.
 A design with other ports needs a circuit of its own, and Golden Gate again.
 For each, the design's own Rust run writes the script that the host follows, in steps of one cycle and more, with what it must see after each.
 Vreteno's holds a reset for two cycles at least (#2281), and is for one program, `hello`.
+The script and the bitstream have to hold the same build of that program.
+So `//firesim/ax7a200b:vreteno_board` packs both, with the host's program and their hashes, into one archive.
+`wrong_script.txt` in it has one wanted value changed: a run with it has to report exactly one wrong value, which shows that the host compares.
 
 Milestone 2's streams have their path over frames (#1984).
 FireSim's driver moves a CPU-managed stream with `cpu_managed_axi4_read` and `cpu_managed_axi4_write`, on `FPGATop`'s 128-bit AXI4 port.
@@ -114,6 +117,8 @@ A run that ends because an ask failed does not read them, so the log still ends 
 The next run prints at its start what the board has dropped since it was loaded, if anything.
 Each has 16 bits and wraps, so a run that loses more than 65,535 frames of one kind shows fewer.
 A bitstream from before #2259 has no counts, and the driver says so.
+`+drop=64` loses some frames on purpose before the run, to see the first count move: 64 of the longest frames in a row, of a kind that nothing on the board takes.
+The driver prints how many the board dropped, which depends on the gaps between them, and warns if it was none or if another count moved.
 
 Linux boots on the Rocket design (#2015).
 `//firesim/ax7a200b/linux:rocket_linux` is one ELF: OpenSBI 1.6, with Linux 6.18.55 inside it and a BusyBox initramfs inside that.
