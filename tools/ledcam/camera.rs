@@ -1711,3 +1711,122 @@ fn board_pictures_for_a_video() {
     }
     std::fs::write(dir.join("model_times.txt"), times).expect("the times");
 }
+
+/// The LEDs of `LedLevels`, as the documents give them: the dark, the
+/// calibration and the staircase, each level a PWM of `PWM_PER_SYMBOL`
+/// periods a symbol, short against the camera's exposure, as the
+/// board's 390 kHz is (issue 2282).
+fn levels_leds(seconds: f64) -> Leds {
+    use txhdl_parts::ledcam::levels::{level, DARK, DUTY, PERIOD, ROUND, STEP};
+    use txhdl_parts::ledcam::CAL_LEN;
+    const PWM_PER_SYMBOL: usize = 64;
+    let period = SYMBOL / PWM_PER_SYMBOL as f64;
+    let mut leds = Leds {
+        changes: Default::default(),
+        sent: Default::default(),
+        ends: Default::default(),
+    };
+    let mut state = [false; 4];
+    let mut push = |leds: &mut Leds, k: usize, t: f64, on: bool| {
+        if state[k] != on {
+            leds.changes[k].push((t, on));
+            state[k] = on;
+        }
+    };
+    for n in 0..(seconds / SYMBOL) as usize {
+        let pos = n % ROUND;
+        for p in 0..PWM_PER_SYMBOL {
+            let t0 = n as f64 * SYMBOL + p as f64 * period;
+            for k in 0..4 {
+                let duty = if pos < DARK {
+                    0.0
+                } else if pos < DARK + CAL_ON {
+                    1.0
+                } else if pos < DARK + CAL_ON + CAL_OFF {
+                    0.0
+                } else if pos < DARK + CAL_LEN {
+                    let alone = (pos - DARK - CAL_ON - CAL_OFF) / CAL_EACH;
+                    if alone == k {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                } else {
+                    let s = (pos - DARK - CAL_LEN) / STEP;
+                    DUTY[level(k, s)] as f64 / PERIOD as f64
+                };
+                if duty > 0.0 {
+                    push(&mut leds, k, t0, true);
+                }
+                if duty < 1.0 {
+                    push(&mut leds, k, t0 + duty * period, false);
+                }
+            }
+        }
+    }
+    leds
+}
+
+/// The whole way, before a bitstream: a handheld film of `LedLevels`,
+/// in pictures, read by the reader, and its levels counted. The reader
+/// must find the four by their calibration, though the staircase goes
+/// between two levels less often than text does, and every LED's four
+/// levels must come out in their order.
+#[test]
+fn a_film_of_brightness_levels_is_read_and_counted() {
+    let secs = 60.0;
+    let leds = levels_leds(secs + 1.0);
+    let (s, _) = film(&leds, PHONE, secs, 52);
+    let hand = HandFilm::new(&leds, &s.times, 53);
+    let (r, found, series) =
+        track::read_film(&hand, &s.times, SYMBOL, &track::Options::default())
+            .expect("read");
+    println!(
+        "levels film: {:?}, {} calibrations, ordered {}",
+        found.method, r.calibrations, r.ordered
+    );
+    assert!(r.ordered, "the LEDs found and ordered by a calibration");
+    // In the right order, by the LEDs' real places: line k is LED k,
+    // which stands at HAND_PLACE[k] in the row. Row 0 of the staircase,
+    // all four lit alike for 16 symbols, must not pass for a
+    // calibration.
+    for (j, pj) in HAND_PLACE.iter().enumerate() {
+        for (k, pk) in HAND_PLACE.iter().enumerate().skip(j + 1) {
+            assert_eq!(
+                found.places[j].0 < found.places[k].0,
+                pj < pk,
+                "lines {j} and {k} at {:?}, the LEDs at {HAND_PLACE:?}",
+                found.places
+            );
+        }
+    }
+    // As `ledcam` writes levels.txt, and as `ledlevels` reads it.
+    let mut text = String::new();
+    for (i, t) in series.times.iter().enumerate() {
+        text.push_str(&format!("{t:.6}"));
+        for l in &series.levels {
+            text.push_str(&format!(" {:.4}", l[i]));
+        }
+        text.push('\n');
+    }
+    let f = super::levels::parse(&text).expect("levels");
+    let steps = super::levels::steps(&f, SYMBOL);
+    print!("{}", super::levels::report(&steps));
+    let mut rounds: Vec<usize> = steps.iter().map(|s| s.round).collect();
+    rounds.dedup();
+    println!("levels film: {} rounds counted", rounds.len());
+    // Five whole rounds fit in the 60 s.
+    assert!(rounds.len() >= 4, "{} rounds counted", rounds.len());
+    let lv = super::levels::levels(&steps);
+    assert_eq!(lv.len(), 16, "four levels of four LEDs");
+    for k in 0..4 {
+        let shares: Vec<f64> =
+            lv.iter().filter(|l| l.led == k).map(|l| l.share).collect();
+        for l in 1..4 {
+            assert!(
+                shares[l] > shares[l - 1],
+                "LED {k}: levels {shares:?} out of order"
+            );
+        }
+    }
+}
