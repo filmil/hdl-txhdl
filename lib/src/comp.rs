@@ -1581,6 +1581,7 @@ pub fn restart_on_reset<F: Future<Output = ()>>(turn: F) -> RestartOnReset<F> {
 }
 
 /// The future `restart_on_reset` returns.
+#[must_use = "a turn does nothing until it is awaited"]
 pub struct RestartOnReset<F> {
     turn: Option<F>,
 }
@@ -1618,6 +1619,7 @@ pub fn own_reset<F: Future<Output = ()>>(process: F) -> OwnReset<F> {
 }
 
 /// The future `own_reset` returns.
+#[must_use = "a process does nothing until it is awaited"]
 pub struct OwnReset<F> {
     process: F,
 }
@@ -1643,6 +1645,7 @@ impl<F: Future<Output = ()>> Future for OwnReset<F> {
 /// Run two processes concurrently. A unit does not terminate, so this
 /// completes only if both do. It is neither `Send` nor `Sync`: its
 /// processes belong to the thread that made them (issue 2093).
+#[must_use = "a join does nothing until it is awaited"]
 pub struct Join2<A, B> {
     a: A,
     b: B,
@@ -1810,6 +1813,7 @@ impl<F: Future> MaybeDone<F> {
 }
 
 /// The future `parallel!` builds: a tuple of [`MaybeDone`].
+#[must_use = "a group does nothing until it is awaited"]
 pub struct Join<T>(pub T);
 
 macro_rules! impl_join {
@@ -2430,6 +2434,7 @@ pub fn now() -> u64 {
 /// A wait for a clock edge: rising or falling, of a named clock, or,
 /// for an operator's cycle, the rising edge of whatever clock the
 /// process is in.
+#[must_use = "a wait does nothing until it is awaited"]
 pub struct Tick {
     clk: Option<clock::Clk>,
     edge: Edge,

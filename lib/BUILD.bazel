@@ -472,6 +472,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# A wait or a join that nothing awaits is a warning of the compiler, and
+# Clippy's step makes it an error (issue 2325). This test does not compile
+# where one of them is silent.
+rust_test(
+    name = "unawaited_test",
+    srcs = ["tests/unawaited.rs"],
+    edition = "2021",
+    deps = [":txhdl"],
+)
+
 # A process that is an `async fn` of its unit is the `async` block with its
 # body, in the run and in the netlist (issue 2237).
 rust_test(
