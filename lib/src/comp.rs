@@ -662,6 +662,11 @@ impl<T: Transaction, C: Clock> Tx<T, C> {
     /// reads its condition, and not an argument read where `put` is
     /// called: a walker that sets its address after one `put` calls
     /// the next in the same step, before the address has moved.
+    /// A closure that only returns a value read or worked out from a
+    /// register before the call, `let word = pick(self.idx.get());`
+    /// then `put(|| word)`, is the same mistake, though it is a closure.
+    /// Read the registers inside it: `put(|| pick(self.idx.get()))`
+    /// (issue 2280).
     ///
     /// It is `until(C::rising, || tx.ready().to_bool()).await` and then
     /// `tx.send(v())`, in that order.
