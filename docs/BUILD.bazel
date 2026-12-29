@@ -1055,6 +1055,33 @@ waveform(
     ],
 )
 
+# The resets of a transceiver, its PLL and its link: a reset of the
+# receiver, with the two writes to its register. Issue 2320.
+waveform(
+    name = "gtpreset",
+    example = "//lib/examples:ex_gtpreset",
+    lowered = [
+        ("pll_reset", "pll"),
+        ("tx_reset", "tx"),
+        ("rx_reset", "rx"),
+        ("link_reset", "link"),
+    ],
+    from_tick = 1198,
+    until = 1410,
+    signals = [
+        "//clocks/clk=>clk",
+        "//rx_ask=>ask",
+        "//gate=>gate",
+        "//rx_reset=>reset",
+        "//enable=>enable",
+        "//write=>write",
+        "//written=>written",
+        "//answered=>answered",
+        "//pma=>pma",
+        "//rx/state=>state",
+    ],
+)
+
 # The RISC-V debug transport on the cable's clock, one tunneled scan of
 # the instruction register as OpenOCD frames it. Issue 154.
 waveform(
@@ -1286,6 +1313,8 @@ latex_document(
         ":boardlink_timing",
         ":lineorder_run",
         ":lineorder_timing",
+        ":gtpreset_run",
+        ":gtpreset_timing",
         ":hostlink_run",
         ":hostlink_timing",
         ":streamlink_run",

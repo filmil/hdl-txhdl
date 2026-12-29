@@ -1,0 +1,113 @@
+% SPDX-License-Identifier: Apache-2.0
+\section{The Resets of a Transceiver}
+\label{sec:x-gtpreset}
+
+A serial transceiver does not start by itself. Its PLL, its transmitter
+and its receiver each have a reset, and the vendor's guide gives the
+order in which they come: which of them waits for which answer, and how
+long. The answers are on no clock or on one that does not run yet, and
+any of them may fail to come. The GTP transceiver of a seven-series FPGA
+adds a step of its own. While its receiver is in reset one bit of one of
+its registers has to be cleared, and the bit has to be set again after
+the reset, before the receiver goes on.
+
+Four units in \code{//lib/parts} do this for the \code{BoardLink} of
+section~\ref{sec:x-boardlink}. \code{PllReset} starts the PLL that two
+lanes share. \code{TxReset} and \code{RxReset} are there once for each
+lane, and follow it. \code{LinkReset} resets the link behind a lane, and
+no transceiver.
+
+\subsection{Who resets what}
+
+The PLL belongs to both lanes, so only the loss of its own lock or of the
+clock generator's resets it, and never a request for one lane. When the
+PLL's lock is lost, the transmitters go into reset at once, and the
+receivers 16 clocks later, behind a closed gate. Each waits for the PLL and
+starts again, and each link is told to restart when its line is in order.
+When the host asks for a reset of one receiver, that lane's transmitter
+goes on, and so does the other lane.
+
+The receiver is also reset without a request. \code{turn} is a bit from
+the line's side that changes again and again while the line is in order.
+When it has not changed for \code{LATEST} clocks, the line is silent, or
+bad, or its clock stands still, and \code{RxReset} begins again. It goes
+on doing so while no cable is plugged in, and the link comes up when one
+is.
+
+A request may come while an access to the register is under way. Its answer
+would then pass for that of the next access. So \code{RxReset} remembers
+that one is under way, and begins no other before the answer. If none comes
+within \code{LATEST} clocks, it tries again.
+
+\lstinputlisting[rangebeginprefix=//\ begin\{,rangebeginsuffix=\},%
+  rangeendprefix=//\ end\{,rangeendsuffix=\},includerangemarker=false,%
+  linerange=rxrun-rxrun,%
+  caption={The receiver's reset, from \code{//lib/parts}. An access to the
+  register is asked for in one clock, and \code{answered} ends it.},%
+  label={lst:x-gtpreset-rx}]{lib/parts/src/gtp.rs}
+
+\subsection{The clock behind a gate}
+
+The line's side of a link runs on a clock that the receiver recovers from
+the line. During a reset that clock may do anything, and a pulse that is
+too short can put a register into a state that the design does not have.
+So \code{RxReset} closes a gate in that clock before it resets the
+receiver, and opens it when the receiver has had the time
+\code{RECOVERY} to find the clock again. The link stands still between
+the two, and nothing in it is lost. A PLL that loses its lock by itself
+gives no warning, and there the gate closes too late. The design around the
+units has to see to that.
+
+\subsection{The reset of a link}
+
+A \code{BoardLink} has registers on the host's clock and on the board's,
+and its reset has to be high for three rising edges of each. The host's
+clock may be far slower than the board's, or stand still.
+\code{LinkReset} counts no time. It sends a bit to the host's side,
+which sends it back through three registers, and turns the bit over when
+it comes back. The unit may itself be reset while old values lie in the
+registers between the two sides, and an old answer can look like a new
+one. There are five such registers, so after eight answers at least three
+are new.
+
+\lstinputlisting[rangebeginprefix=//\ begin\{,rangebeginsuffix=\},%
+  rangeendprefix=//\ end\{,rangeendsuffix=\},includerangemarker=false,%
+  linerange=linkrun-linkrun,%
+  caption={The reset of a link, from \code{//lib/parts}.},%
+  label={lst:x-gtpreset-link}]{lib/parts/src/gtp.rs}
+
+\subsection{What was checked}
+
+In the tests a model answers the units as the guide says the transceiver
+does. It stops the test when a reset is too short or let go too early,
+when the gate opens too early, or when a second access to the register
+begins before the first one's answer. A bit that is set again too late has
+to show at \code{late}, and at no other time may that be high. The lock is
+lost, and the logic reset, at each clock of a receiver's reset. A second
+request comes at each clock of it, with accesses that take 40 clocks. Each
+answer also stays away in some test, and the unit has to try again: the
+PLL's lock, the transmitter's word, the receiver's two, and the end of an
+access. The line stands still, its bit turns while nobody listens, and
+trouble comes at random moments. For \code{LinkReset} the host's clock is
+faster than the board's, equal, slower, and stopped, and the tests count
+the edges that see the reset.
+The four netlists are checked against this example, at the ports and at
+every register.
+
+The model shows that the units do what the guide says. It does not show
+that the guide describes the silicon.
+
+\begin{figure*}[htbp]
+\centering
+\input{gtpreset_timing.tex}
+\caption{A reset of the receiver, which the host asked for. The gate
+closes, and 16 clocks later \code{reset} rises. The register is read, and
+written with bit 11 cleared: \code{5235} for \code{5a35}. Then
+\code{reset} falls. The bit is set again while \code{pma}, the
+transceiver's word that its analogue part is ready, is still low.}
+\label{fig:x-gtpreset}
+\end{figure*}
+
+\lstinputlisting[caption={\code{ex\_gtpreset.rs}. Run with \code{bazel run //lib/examples:ex\_gtpreset}.},label={lst:x-gtpreset}]{lib/examples/ex_gtpreset.rs}
+
+\lstinputlisting[style=ascii,caption={What \code{ex\_gtpreset} printed when the build ran it: the start, a reset of the link, the loss of the lock, a reset of the receiver, and the netlist of \code{LinkReset}.},label={lst:x-gtpreset-out}]{out_gtpreset.txt}
