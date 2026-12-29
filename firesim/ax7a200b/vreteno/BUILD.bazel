@@ -1,0 +1,133 @@
+# SPDX-License-Identifier: Apache-2.0
+# Vreteno with a small program as a Verilog black box under FireSim (issue
+# 2229), in the place where ../counter has its counter. FireSim's circuit does
+# not see what is in the box, so the simulator that Golden Gate made for the
+# counter is the one for this too, and the host program is the same.
+load("@rules_cc//cc:defs.bzl", "cc_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("@rules_verilator//verilator:defs.bzl", "verilator_cc_library")
+load("@rules_verilog//verilog:defs.bzl", "verilog_library")
+
+package(default_visibility = ["//visibility:private"])
+
+# The machine's Verilog, and the script of what a host does and must see.
+rust_binary(
+    name = "vreteno",
+    srcs = [
+        "look.rs",
+        "machine.rs",
+        "main.rs",
+    ],
+    crate_root = "main.rs",
+    edition = "2021",
+    proc_macro_deps = ["//lib:txhdl_macros"],
+    deps = [
+        "//cpu/vreteno:vreteno32",
+        "//cpu/vreteno/rust:hello_program",
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
+
+rust_test(
+    name = "vreteno_test",
+    crate = ":vreteno",
+    edition = "2021",
+)
+
+genrule(
+    name = "machine_v",
+    outs = ["machine.v"],
+    cmd = "$(location :vreteno) verilog > $@",
+    tools = [":vreteno"],
+)
+
+genrule(
+    name = "script",
+    outs = ["script.txt"],
+    cmd = "$(location :vreteno) script 200 > $@",
+    tools = [":vreteno"],
+)
+
+# The machine without FireSim, by the same script.
+verilog_library(
+    name = "box_v",
+    srcs = [
+        "vreteno_box.v",
+        ":machine_v",
+    ],
+    top_module = "gcd_box",
+)
+
+# No options: Verilator's own warnings, such as widths and latches, stop the
+# build. The rule's default is -Wall, which adds those of style, and the lowered
+# Verilog has registers with a start value and ports that a module does not use.
+verilator_cc_library(
+    name = "box_verilated",
+    copts = ["-Wno-sign-compare"],
+    module = ":box_v",
+    timing = False,
+    vopts = [],
+)
+
+cc_test(
+    name = "plain_test",
+    size = "small",
+    srcs = ["plain_test.cc"],
+    args = ["$(rootpath script.txt)"],
+    copts = ["-std=c++20"],
+    data = ["script.txt"],
+    deps = [":box_verilated"],
+)
+
+# The simulator that Golden Gate made for the counter, with the machine in the
+# box, and a model of the 7 series' clock gate.
+verilog_library(
+    name = "sim_v",
+    srcs = [
+        "vreteno_box.v",
+        ":machine_v",
+        "//firesim/ax7a200b/counter:bufgce.v",
+        "//firesim/ax7a200b/counter:simulator",
+    ],
+    top_module = "FPGATop",
+)
+
+# -Wno-fatal: Golden Gate's Verilog is not written for Verilator's warnings.
+verilator_cc_library(
+    name = "sim_verilated",
+    copts = ["-Wno-sign-compare"],
+    module = ":sim_v",
+    timing = False,
+    vopts = ["-Wno-fatal"],
+)
+
+# The machine under FireSim, in simulation, by the same script again: for each
+# step that the host asks for, the hart has done exactly as many cycles.
+cc_test(
+    name = "vreteno_sim_test",
+    size = "medium",
+    srcs = [
+        "//firesim/ax7a200b/counter:simif_verilated.cc",
+        "//firesim/ax7a200b/counter:test_counter.cc",
+        "@firesim_target//:sim/midas/src/main/cc/entry.cc",
+        "@firesim_target//:sim/midas/src/main/cc/main.cc",
+        "@firesim_target//:sim/src/main/cc/midasexamples/TestHarness.cc",
+    ],
+    args = [
+        "+script=$(rootpath script.txt)",
+        "+nopause",
+    ],
+    copts = [
+        "-std=c++20",
+        "-DFIRESIM",
+        "-Wno-unused-variable",
+    ],
+    data = ["script.txt"],
+    deps = [
+        ":sim_verilated",
+        "//firesim/ax7a200b/counter:const",
+        "@firesim_target//:examples_driver_hdrs",
+        "@firesim_target//:midas_bridges",
+    ],
+)

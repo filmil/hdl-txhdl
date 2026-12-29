@@ -15,7 +15,19 @@ package(default_visibility = ["//visibility:private"])
 
 exports_files(
     ["test_counter.cc"],
-    visibility = ["//firesim/ax7a200b:__pkg__"],
+    visibility = [
+        "//firesim/ax7a200b:__pkg__",
+        "//firesim/ax7a200b/vreteno:__pkg__",
+    ],
+)
+
+# For the simulation of another design in the same box.
+exports_files(
+    [
+        "bufgce.v",
+        "simif_verilated.cc",
+    ],
+    visibility = ["//firesim/ax7a200b/vreteno:__pkg__"],
 )
 
 # The counter's Verilog, and the script of what a host does and must see.
@@ -113,7 +125,18 @@ cc_library(
     name = "const",
     hdrs = ["gen/FireSim-generated.const.h"],
     includes = ["gen"],
-    visibility = ["//firesim/ax7a200b:__pkg__"],
+    visibility = [
+        "//firesim/ax7a200b:__pkg__",
+        "//firesim/ax7a200b/vreteno:__pkg__",
+    ],
+)
+
+# The simulator without what is in the box. Golden Gate does not see that, so
+# another design with the box's ports goes into the same simulator.
+filegroup(
+    name = "simulator",
+    srcs = [":gen/FireSim-generated.sv"],
+    visibility = ["//firesim/ax7a200b/vreteno:__pkg__"],
 )
 
 # The simulator with the counter in it, for the board as for a simulation.
