@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+#
+# Which mainline branches the hourly run of .forgejo/workflows/build.yml
+# builds. The workflow takes the script from main with git and runs it by
+# itself, since its small runner has no Bazel; the test is what Bazel runs.
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+
+package(default_visibility = ["//visibility:public"])
+
+# The rule on records written here, a case each (issue 2295).
+sh_test(
+    name = "unbuilt_test",
+    srcs = ["unbuilt_test.sh"],
+    args = ["$(rootpath unbuilt.sh)"],
+    data = ["unbuilt.sh"],
+)
