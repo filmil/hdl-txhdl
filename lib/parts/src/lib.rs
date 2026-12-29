@@ -30,6 +30,7 @@ pub mod ethslots;
 pub mod fifo;
 pub mod flashwin;
 pub mod gpio;
+pub mod gtp;
 pub mod hdmi;
 pub mod i2c;
 pub mod ledcam;

@@ -51,6 +51,8 @@ rust_library(
         "src/cfgflash.rs",
         "src/flashwin.rs",
         "src/gpio.rs",
+        "src/gtp.rs",
+        "src/gtp/tests.rs",
         "src/hdmi.rs",
         "src/i2c.rs",
         "src/ledcam.rs",
