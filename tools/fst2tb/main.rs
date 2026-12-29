@@ -14,12 +14,12 @@
 //! so the inputs are applied a tenth of a tick before 2k-1, every wire
 //! settles however deep, and the checks come just before 2k-1, ahead
 //! of the falling edge there, which is where the Verilog testbench
-//! checks too; a falling-edge register is therefore checked against
-//! the trace at 2k-1, the edge before. A channel's inputs, the head
-//! of the buffer on the receiving side and the room on the sending
-//! side, are registered state of the channel: the trace at 2k holds
-//! them as that edge left them, which is what the entity sees during
-//! the cycle after it, so
+//! checks too; a falling-edge register is therefore checked with the
+//! value of the last falling edge before that, which the trace still
+//! holds at 2k. A channel's inputs, the head of the buffer on the
+//! receiving side and the room on the sending side, are registered
+//! state of the channel: the trace at 2k holds them as that edge left
+//! them, which is what the entity sees during the cycle after it, so
 //! they are applied at 2k+1. A sender's data is checked only at ticks
 //! where the trace has its valid high, since under a low valid the
 //! trace holds the last offer and the entity computes the wire anyway.
@@ -52,6 +52,21 @@
 //! same ticks. Under the default clock every tick the testbench visits
 //! is an edge, which is why this was invisible until a unit had a
 //! channel on a slower clock (issue 384).
+//!
+//! A clock may also rise at odd ticks, when its period or its phase is
+//! odd. If any clock of the trace does, the testbench visits every tick
+//! and not every second one: a frame lasts one nanosecond, and the
+//! inputs for an edge at tick t are applied a tenth of a tick before t,
+//! not a whole one. A register is still checked just before t+1. Those
+//! are the VHDL testbench's times. In the Verilog one an edge sits half
+//! a tick after its tick, and the inputs are applied half a tick before
+//! the edge.
+//! Visiting even ticks alone it gave an odd edge the input of the next
+//! one, and compared the handshakes of a period of 5 at every second
+//! edge, and those of a clock that rises at odd ticks only at none
+//! (issue 2265). A channel whose handshake no frame would compare is
+//! refused, since the replay would pass and say nothing about that
+//! channel.
 //!
 //! Form: in VHDL, one procedure holds a tick; a cycle's inputs and
 //! expected values are one string of bits, a frame, kept as hex, and
@@ -486,7 +501,8 @@ fn main() {
     // period, which for a port six ticks a cycle is a value from up to
     // four ticks after the edge: an input the run changed between two
     // of the port's edges was then seen one edge early (issue 405).
-    // For the default clock the next edge is 2k+2, as before.
+    // For the default clock the next edge is 2k+2, as before. Where the
+    // testbench visits every tick, 2k+1 and 2k+2 here are t+1.
     let port_next_edge = |port: &str, tick: usize| -> usize {
         let c = clock_of(port);
         let (first, period) = clock_shape(&trace_name(&c, "clock"));
@@ -550,6 +566,36 @@ fn main() {
     // always have. Both testbenches replay these, the VHDL from
     // packages of literals and the Verilog from a file of vectors.
     let last = times.last().copied().unwrap_or(0) as usize;
+    let all: Vec<(usize, usize)> = clocks
+        .iter()
+        .map(|c| clock_shape(&trace_name(c, "clock")))
+        .collect();
+    let step = step_of(&all);
+    let visited = visited(step, last);
+    // A channel no frame compares would be replayed and pass whatever
+    // its entity did, so it is refused rather than written.
+    let unchecked: Vec<&str> = ports
+        .iter()
+        .filter(|(n, d, _)| pulsed(n, d))
+        .filter(|(n, d, _)| {
+            !visited.clone().any(|t| {
+                let at = t + port_period(n);
+                port_edge(n, at) && val(&trace_name(n, d), at).is_some()
+            })
+        })
+        .map(|(n, _, _)| n.as_str())
+        .collect();
+    if !unchecked.is_empty() {
+        eprintln!(
+            "fst2tb: the testbench of {entity} would never compare {}, so \
+             it would pass whatever the netlist does there.\nThe trace \
+             ends at tick {last}; a handshake is compared at the edges of \
+             its own clock, from the second one on. Run the example for \
+             more cycles of that clock.",
+            unchecked.join(", ")
+        );
+        std::process::exit(1);
+    }
     let build_frames = |ready_high: bool| -> Vec<String> {
         let mut frames: Vec<String> = Vec::new();
         let mut last_in: Vec<String> = ports
@@ -563,12 +609,12 @@ fn main() {
                 }
             })
             .collect();
-        let mut t = 0usize;
-        while t + 2 <= last {
-            // At tick 2k+1: the inputs for the next edge, from the trace at
-            // 2k+2, or at 2k for a registered input; the registers against
-            // the trace at 2k, or 2k+1 for a falling-edge one, which takes
-            // its value at that instant; the outputs against 2k+2.
+        for t in visited.clone() {
+            // Between tick t and the next one visited: the inputs for the
+            // next edge, from the trace at that edge, or at t for a
+            // registered input; the registers against the trace at t,
+            // which for a falling-edge one is the value of its last
+            // falling edge; the outputs one period of their clock on.
             let mut f = String::new();
             let mut i = 0;
             for (n, d, _) in &ports {
@@ -576,7 +622,7 @@ fn main() {
                     let at = if registered(d) {
                         t
                     } else {
-                        port_next_edge(n, t + 2)
+                        port_next_edge(n, t + step)
                     };
                     if let Some(v) = val(&trace_name(n, d), at) {
                         last_in[i] = v;
@@ -586,13 +632,9 @@ fn main() {
                 }
             }
             for (n, d, w) in &ports {
-                let at = match d.as_str() {
-                    "reg" => Some(t),
-                    "regf" => t.checked_sub(1),
-                    _ => continue,
-                };
-                let v = at.and_then(|at| val(&trace_name(n, d), at));
-                push_expected(&mut f, *w, v);
+                if is_reg(d) {
+                    push_expected(&mut f, *w, val(&trace_name(n, d), t));
+                }
             }
             for (n, d, w) in &ports {
                 if is_out(d) {
@@ -621,14 +663,17 @@ fn main() {
                 }
             }
             frames.push(f);
-            t += 2;
         }
         frames
     };
-    // The same testbench in Verilog, for Verilator. The clock's edges
-    // sit at 2k + 0.5, so the inputs applied at time zero and at 2k+1
-    // come before the edge that reads them, and a tenth of a tick
-    // separates applying the inputs from checking the wires.
+    // The same testbench in Verilog, for Verilator. A clock's edge sits
+    // half a tick after its tick, at 2k + 0.5, so the inputs applied at
+    // time zero and at 2k+1 come before the edge that reads them, and a
+    // tenth of a tick separates applying the inputs from checking the
+    // wires. A frame is two ticks, one before the inputs and one after.
+    // Where every tick is visited, an edge sits at t + 0.5, its inputs
+    // are applied at t, and a frame is one tick, with the tick before
+    // the first inputs ahead of the loop.
     if verilog {
         let vlit = |w: usize, bits: &str| format!("{w}'b{bits}");
         let vty = |w: usize| {
@@ -667,11 +712,11 @@ fn main() {
         // are applied at and the tick they are checked at.
         for c in &clocks {
             let (phase, period) = clock_shape(&trace_name(c, "clock"));
-            let half = period as f64 / 2.0;
+            let (high, low) = halves(period);
             o.push_str(&format!(
                 "  initial begin\n    {c} = 0;\n    #{};\n    \
-                 repeat ({}) begin\n      {c} = 1; #{half};\n      \
-                 {c} = 0; #{half};\n    end\n  end\n",
+                 repeat ({}) begin\n      {c} = 1; #{high};\n      \
+                 {c} = 0; #{low};\n    end\n  end\n",
                 phase as f64 + 0.5,
                 last / period + 2
             ));
@@ -715,6 +760,11 @@ fn main() {
                 }
             }
         }
+        let (before, within) = if step == 1 {
+            ("    #1;\n", "")
+        } else {
+            ("", "      #1;\n")
+        };
         // The file's path from the runfiles, where a test runs, or from
         // `+vectors=` for a run from anywhere else. A file that is not
         // there stops the run, since `$readmemh` only warns.
@@ -723,9 +773,10 @@ fn main() {
              {path} = \"{vectors_path}\";\n    \
              {fd} = $fopen({path}, \"r\");\n    \
              if ({fd} == 0) $fatal(1, \"no vectors at %0s\", {path});\n    \
-             $fclose({fd});\n    $readmemh({path}, {vs});\n    \
-             for ({i} = 0; {i} < {nv}; {i} = {i} + 1) begin\n      #1;\n      \
-             {f} = {vs}[{i}];\n      if ({f}[{}] !== 1'b1)\n        \
+             $fclose({fd});\n    $readmemh({path}, {vs});\n{before}    \
+             for ({i} = 0; {i} < {nv}; {i} = {i} + 1) begin\n\
+             {within}      {f} = {vs}[{i}];\n      \
+             if ({f}[{}] !== 1'b1)\n        \
              $fatal(1, \"vector %0d is missing from %0s\", {i}, {path});\n",
             fw - 1
         ));
@@ -747,11 +798,9 @@ fn main() {
             }
         }
         o.push_str("      #0.1;\n");
-        // A rising-edge register took its value at 2k; a falling-edge
-        // one at the falling edge before, 2k-1 in the trace, since here
-        // the clock falls at 2k+1.5. Which, and whether at all, is the
-        // frame's flag; the tick, the signal and both values are the
-        // message.
+        // A register holds the value of its last edge, of either kind.
+        // Whether it is compared at all is the frame's flag; the tick,
+        // the signal and both values are the message.
         let check =
             |o: &mut String, what: &str, sig: &str, e: &str, c: &str| {
                 o.push_str(&format!(
@@ -850,7 +899,7 @@ fn main() {
     // when the edge comes.
     for (k, c) in clocks.iter().enumerate() {
         let (phase, period) = clock_shape(&trace_name(c, "clock"));
-        let half = period as f64 / 2.0;
+        let (high, low) = halves(period);
         o.push_str(&format!(
             "  -- {c}: rising every {period} ticks from tick {phase}.\n\
              clock{k} : process\n  begin\n"
@@ -862,8 +911,8 @@ fn main() {
         };
         o.push_str(&format!(
             "    for i in 1 to 8 loop wait for 0 ns; end loop;\n{wait}\
-             for i in 0 to {} loop\n      {c} <= '1'; wait for {half} ns;\n\
-             {c} <= '0'; wait for {half} ns;\n    end loop;\n    wait;\n\
+             for i in 0 to {} loop\n      {c} <= '1'; wait for {high} ns;\n\
+             {c} <= '0'; wait for {low} ns;\n    end loop;\n    wait;\n\
              end process;\n\n",
             last / period + 1
         ));
@@ -923,7 +972,8 @@ fn main() {
     // The tick sits just before the odd tick: the inputs for the next
     // rising edge are applied, every wire settles however deep, and
     // the checks come before the falling edge at the odd tick itself,
-    // as the Verilog testbench's do.
+    // as the Verilog testbench's do. Where every tick is visited it
+    // sits just before each tick, and ends on it.
     let mut tick = String::from("      wait for 900 ps;\n");
     for (n, d, w) in &ports {
         if is_in(d) && !clocks.contains(n) {
@@ -960,7 +1010,8 @@ fn main() {
             ));
         }
     }
-    tick.push_str("      wait for 1050 ps;\n");
+    let rest = step * 1000 - 950;
+    tick.push_str(&format!("      wait for {rest} ps;\n"));
     // The closure borrows `width`, and this is where the borrow ends;
     // the closure itself has nothing to drop.
     #[allow(clippy::drop_non_drop)]
@@ -1080,8 +1131,86 @@ fn find_clock_shape(v: Option<&Vec<String>>) -> (usize, usize) {
     (first, period.max(1))
 }
 
+/// The ticks from one frame to the next, for clocks of these shapes,
+/// each a first rising tick and a period: two, since every edge the
+/// checks are about is then at an even tick, or one when some clock
+/// rises at odd ticks (issue 2265).
+fn step_of(shapes: &[(usize, usize)]) -> usize {
+    let odd = |&(first, period): &(usize, usize)| {
+        !first.is_multiple_of(2) || !period.is_multiple_of(2)
+    };
+    if shapes.iter().any(odd) {
+        1
+    } else {
+        2
+    }
+}
+
+/// The ticks a frame is made at: each `step`th one that has the next
+/// still inside the trace, which ends at `last`.
+fn visited(
+    step: usize,
+    last: usize,
+) -> std::iter::StepBy<std::ops::Range<usize>> {
+    (0..(last + 1).saturating_sub(step)).step_by(step)
+}
+
+/// How many ticks a clock of this period is high and then low, as the
+/// runtime has it: an odd period is a tick longer low than high.
+fn halves(period: usize) -> (usize, usize) {
+    (period / 2, period - period / 2)
+}
+
 #[cfg(test)]
 mod tests {
+    use super::{halves, step_of, visited};
+
+    /// Clocks that rise at even ticks are visited every second tick, as
+    /// they always were, and one that does not makes it every tick.
+    #[test]
+    fn an_odd_clock_is_visited_at_every_tick() {
+        assert_eq!(step_of(&[(0, 2)]), 2);
+        assert_eq!(step_of(&[(0, 2), (2, 6), (0, 10)]), 2);
+        assert_eq!(step_of(&[(0, 5)]), 1, "an odd period");
+        assert_eq!(step_of(&[(1, 4)]), 1, "an odd phase");
+        assert_eq!(step_of(&[(0, 2), (1, 4)]), 1, "one of several");
+    }
+
+    /// The frames stop where the next one would be past the trace.
+    #[test]
+    fn the_frames_end_with_the_trace() {
+        let at = |s, l| visited(s, l).collect::<Vec<usize>>();
+        assert_eq!(at(2, 6), [0, 2, 4]);
+        assert_eq!(at(2, 7), [0, 2, 4]);
+        assert_eq!(at(1, 3), [0, 1, 2]);
+        assert!(at(2, 1).is_empty());
+        assert!(at(1, 0).is_empty());
+    }
+
+    /// Every edge of a clock after its first is compared at from some
+    /// frame, whatever its period and phase. With a frame every second
+    /// tick a clock rising at 1, 5, 9 had none.
+    #[test]
+    fn every_edge_has_a_frame_a_period_before_it() {
+        for (first, period) in [(0, 2), (2, 6), (0, 5), (1, 4), (3, 7)] {
+            let step = step_of(&[(first, period)]);
+            let seen: Vec<usize> =
+                visited(step, 60).map(|t| t + period).collect();
+            for edge in (first + period..60).step_by(period) {
+                assert!(seen.contains(&edge), "{first} {period}: {edge}");
+            }
+        }
+        assert!(visited(2, 60).all(|t| !(t + 3).is_multiple_of(4)));
+    }
+
+    /// The halves add up to the period and are whole ticks.
+    #[test]
+    fn an_odd_period_is_longer_low() {
+        assert_eq!(halves(2), (1, 1));
+        assert_eq!(halves(6), (3, 3));
+        assert_eq!(halves(5), (2, 3));
+    }
+
     use super::aliases;
 
     use super::vhex;

@@ -1293,6 +1293,8 @@ latex_document(
         ":ownrst_timing",
         ":slowfirst_run",
         ":slowfirst_timing",
+        ":oddclock_run",
+        ":oddclock_timing",
         ":rstmem_run",
         ":rstmem_timing",
         ":rstmemown_run",
@@ -2171,6 +2173,24 @@ waveform(
         "//go_slow=>go_slow",
         "//a=>a",
         "//b=>b",
+    ],
+)
+
+# A unit on a clock that rises at 1, 6, 11 and 16. A testbench that
+# visits the even ticks alone gives `gain` one edge early at the odd
+# ones, and both tests fail (issue 2265).
+waveform(
+    name = "oddclock",
+    example = "//lib/examples:ex_oddclock",
+    lowered = ("odd_adder", "adder"),
+    signals = [
+        "//clocks/odd=>odd",
+        "//inp/rx_valid=>inp_valid",
+        "//inp/rx_data=>inp",
+        "//gain=>gain",
+        "//adder/sum=>sum",
+        "//out/rx_valid=>out_valid",
+        "//out/rx_data=>out",
     ],
 )
 

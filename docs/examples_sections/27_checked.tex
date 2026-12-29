@@ -47,6 +47,13 @@ is a fact about the runtime worth knowing: a wire a process drives
 inside its iteration lags the hardware's continuous assignment by the
 process's own step.
 
+If some clock of the design rises at an odd tick, the testbench has a
+frame at every tick (Section~\ref{sec:x-oddclock}). The VHDL testbench
+then applies the inputs for an edge a tenth of a tick before it, and
+checks a register just before the tick after its edge. In the Verilog
+one every edge sits half a tick after its tick. The inputs come half a
+tick before the edge, and a register is checked 0.6 of a tick after it.
+
 The counter of the cheat sheet, the blinky, the sequencer, the ALU,
 the scratchpad, the decoder and the two-process sampler pass.
 A negative control was run once: the counter's adder changed to add
