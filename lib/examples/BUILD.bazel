@@ -2241,6 +2241,16 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# Numbers of 32 bits and more in wider registers (issue 2307):
+#   bazel run //lib/examples:ex_big_const
+rust_binary(
+    name = "ex_big_const",
+    srcs = ["ex_big_const.rs"],
+    edition = "2021",
+    deps = ["//lib:txhdl"],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # An address map as a trait constant:  bazel run //lib/examples:ex_map
 rust_binary(
     name = "ex_map",
@@ -2971,6 +2981,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_index_past.rs",
         "ex_mask.rs",
         "ex_process.rs",
+        "ex_big_const.rs",
 ]
 
 filegroup(
