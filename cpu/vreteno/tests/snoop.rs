@@ -3,10 +3,10 @@
 //! once another host has the answer to its write into the DDR3, no load
 //! finds the old word in the cache.
 //!
-//! A hart loads words of two lines in a loop. Another host writes both
-//! lines in one burst, again and again, and waits a cycle longer before
-//! each write, so that the snoop names a line at every point of a miss, a
-//! fill and a hit. The test is the rest of the machine: the DDR3 behind
+//! A hart loads words of one line or of two in a loop. Another host writes
+//! both lines in one burst, again and again, and waits a cycle longer after
+//! each answer, so that the snoop names a line now after a hit and now in
+//! its fill. The test is the rest of the machine: the DDR3 behind
 //! the snoop, and the bus that answers the harts' reads.
 //!
 //! The snoop's line to a hart is a wire, and in the run it is read a cycle
@@ -20,7 +20,8 @@
 //! Two faults each test has to find, planted by hand: a snoop whose `b_go`
 //! waits for nothing, and a core whose `dc_keep` does not ask
 //! `dc_kill_now`. A test runs all its cases before it fails, and says for
-//! each what it went through and what it found.
+//! each what it went through and what it found; only a fault of the test's
+//! own machine stops it at once.
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
@@ -103,13 +104,15 @@ struct Side {
     snoop: In<U<9>>,
     beats: VecDeque<Beat>,
     /// The write whose answer was out as the last instruction retired.
-    /// The next one looks a word up after that, so it finds no older.
+    /// The next one looks a word up after that, so it finds no older. A
+    /// write answered between the two is not asked for.
     floor: u32,
-    loads: u32,
-    fills: u32,
     /// The cycles in which the snoop named the line that was on its way in.
     named_in_fill: u32,
-    slept: u32,
+    /// Whether a read went out since the last load, and the loads without
+    /// one while the host still wrote.
+    filled: bool,
+    hits: u32,
     /// The loads that found an old word, and the first of them.
     old: u32,
     first: Option<String>,
@@ -150,11 +153,12 @@ impl Side {
                         )
                     });
                 }
-                self.loads += 1;
+                let writing = (1..WRITES).contains(&answered);
+                self.hits += u32::from(writing && !self.filled);
+                self.filled = false;
             }
             self.floor = answered;
         }
-        self.slept += u32::from(self.asleep.get().to_bool());
         let named = self.snoop.get();
         if let (true, Some(b)) = (named.bit(8).to_bool(), self.beats.front()) {
             let line = (BASE >> 4) + b.at as u32 / 4;
@@ -167,7 +171,7 @@ impl Side {
             let n = q.len.raw() as usize + 1;
             assert!(q.read.to_bool(), "the program stores nothing");
             assert!(from + n <= WORDS, "a read past the two lines");
-            self.fills += 1;
+            self.filled = true;
             self.beats.extend((0..n).map(|k| Beat {
                 at: from + k,
                 from: now + ddr3.latency,
@@ -214,10 +218,9 @@ fn hart<const HID: usize>(
         snoop: snoop.clone(),
         beats: VecDeque::new(),
         floor: 0,
-        loads: 0,
-        fills: 0,
         named_in_fill: 0,
-        slept: 0,
+        filled: false,
+        hits: 0,
         old: 0,
         first: None,
     };
@@ -262,7 +265,7 @@ fn promise<const P1: usize>(
     ddr3: Ddr3,
     snoop_first: bool,
 ) -> Case {
-    let what = format!("words {at:?}, {ddr3:?}, snoop first {snoop_first}");
+    let mut what = format!("words {at:?}, {ddr3:?}, snoop first {snoop_first}");
     let mut wrong = Vec::new();
     let mut one = Core::<0>::with(&program(at, false));
     let mut two = Core::<1>::with(&program(at, true));
@@ -308,6 +311,8 @@ fn promise<const P1: usize>(
     let (mut n, mut sent, mut start) = (1, 0, 20);
     let (mut asked, mut answer) = (false, false);
     let mut end = u32::MAX;
+    // The cycles in which hart 0 was told a line that hart 1 slept through.
+    let mut missed = 0;
     for now in 0.. {
         if now == WRITES * (WRITES + 200) {
             wrong.push(format!("write {n} hangs"));
@@ -324,6 +329,10 @@ fn promise<const P1: usize>(
         }
         for s in &mut sides {
             s.cycle(now, answered, &mem, ddr3, at);
+        }
+        if let [one, two] = &sides[..] {
+            let told = one.snoop.get().bit(8) & two.asleep.get();
+            missed += u32::from(told.to_bool());
         }
         if now == end {
             break;
@@ -342,7 +351,7 @@ fn promise<const P1: usize>(
             });
             answer = false;
         }
-        // The host: the address, then a beat a cycle.
+        // The host: the address with the first beat, then a beat a cycle.
         if n > WRITES || now < start {
             continue;
         }
@@ -373,12 +382,17 @@ fn promise<const P1: usize>(
         if s.floor != WRITES {
             wrong.push(format!("hart {k} stands still"));
         }
-        if s.fills >= s.loads {
-            wrong.push(format!("hart {k} never hit"));
+        if s.hits == 0 {
+            wrong.push(format!("hart {k} never hit between two writes"));
         }
-        if k == 1 && s.slept == 0 {
-            wrong.push("hart 1 never slept".into());
-        }
+    }
+    let hits: Vec<u32> = sides.iter().map(|s| s.hits).collect();
+    what += &format!(", hits {hits:?}, slept through {missed}");
+    if ddr3.latency >= SLOW && sides[0].named_in_fill == 0 {
+        wrong.push("no line named in hart 0's fill of it".into());
+    }
+    if P1 != 0 && missed == 0 {
+        wrong.push("hart 1 slept through no line".into());
     }
     Case {
         what,
@@ -389,8 +403,6 @@ fn promise<const P1: usize>(
 }
 
 /// All the cases of a test, said one by one, and then held to the promise.
-/// A line has to be named while it is on its way in, in some of them: with
-/// a fast DDR3 a loop on one line has it back long before the next write.
 fn hold(test: &str, cases: Vec<Case>) {
     for c in &cases {
         let (what, n) = (&c.what, c.named_in_fill);
@@ -403,12 +415,14 @@ fn hold(test: &str, cases: Vec<Case>) {
     println!("{test}: {old} of {all} cases found an old word");
     println!("{test}: {named} of {all} cases named a line in its fill");
     assert_eq!(wrong, 0, "{test}: {wrong} of {all} cases went wrong");
-    assert!(named > 0, "{test}: no line named in its fill");
 }
 
 /// The words of the line named first and of the one named last: the last of
 /// the one, the first of the other, and both ends of both.
 const PLACES: [&[usize]; 3] = [&[3], &[4], &[0, 3, 4, 7]];
+/// From this latency on a fill lasts long enough for the next write to name
+/// its line. With a faster DDR3 a loop on one line has it back before that.
+const SLOW: u32 = 9;
 const DDR3S: [Ddr3; 4] = [
     Ddr3 {
         latency: 1,
@@ -419,7 +433,7 @@ const DDR3S: [Ddr3; 4] = [
         early: true,
     },
     Ddr3 {
-        latency: 9,
+        latency: SLOW,
         early: true,
     },
     // Slower than a write, so that the next one names a line whose fill the
