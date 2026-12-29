@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: Apache-2.0
+# The unit an annotated `async fn` is to become, written by hand, in the
+# run and as its netlist under Verilator (issue 2252):
+#   bazel test //lib/pipehand:mac_test
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("//lib:foreign.bzl", "verilog_unit")
+
+rust_library(
+    name = "pipehand",
+    srcs = ["mac.rs"],
+    crate_root = "mac.rs",
+    edition = "2021",
+    deps = ["//lib:txhdl"],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
+rust_binary(
+    name = "gen",
+    srcs = ["gen.rs"],
+    edition = "2021",
+    deps = [
+        ":pipehand",
+        "//lib:txhdl",
+    ],
+)
+
+genrule(
+    name = "mac_v",
+    outs = ["mac.v"],
+    cmd = "$(location :gen) > $@",
+    tools = [":gen"],
+)
+
+# The netlist, made a unit again by Verilator.
+verilog_unit(
+    name = "mac_verilog",
+    src = ":mac.v",
+    top = "mac",
+)
+
+rust_test(
+    name = "mac_test",
+    srcs = ["mac_test.rs"],
+    edition = "2021",
+    deps = [
+        ":mac_verilog",
+        ":pipehand",
+        "//lib:txhdl",
+    ],
+)
