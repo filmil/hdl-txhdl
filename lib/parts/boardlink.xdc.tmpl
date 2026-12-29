@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: Apache-2.0
+# For one end of the link between two boards out of context (issue 2299).
+# The build writes a file for each shape from this one: @PERIOD@ is the
+# period of the board's clock and of the line's, in nanoseconds. It is 4
+# with two characters a clock and 8 with four, for 5 Gb/s either way.
+set host_period 20.0
+set line_period @PERIOD@
+create_clock -period $host_period -name clk_host [get_ports clk_host]
+create_clock -period $line_period -name clk_board [get_ports clk_board]
+create_clock -period $line_period -name clk_line [get_ports clk_line]
+
+# Where the clocks would come from on the device. Without it the tool
+# takes a clock to arrive everywhere at once.
+set_property HD.CLK_SRC BUFGCTRL_X0Y0 [get_ports clk_host]
+set_property HD.CLK_SRC BUFGCTRL_X0Y1 [get_ports clk_board]
+set_property HD.CLK_SRC BUFGCTRL_X0Y2 [get_ports clk_line]
+
+# Each port meets a register of the design around the part, on the clock
+# the part has for that port. One nanosecond stands for that register and
+# the wire to it, so the part has the period less one. These are limits
+# of the way alone: with an input or an output delay the clock would
+# reach the part late and the other side at once, which is not so.
+# An input is limited wherever it goes, since a `valid` reaches its
+# `ready` with no register between. A received word leaves straight from
+# its memory, which is written on the board's clock.
+set_max_delay -datapath_only -from [get_ports -filter {DIRECTION == IN && (NAME =~ "command_*" || NAME =~ "tx_*" || NAME =~ "rx_*")}] [expr {$host_period - 1.0}]
+set_max_delay -datapath_only -from [get_clocks {clk_host clk_board}] -to [get_ports -filter {DIRECTION == OUT && (NAME =~ "command_*" || NAME =~ "tx_*" || NAME =~ "rx_*" || NAME =~ "status*" || NAME =~ "channel_up*")}] [expr {$host_period - 1.0}]
+set_max_delay -datapath_only -from [get_ports restart] [expr {$line_period - 1.0}]
+set_max_delay -datapath_only -from [get_clocks clk_board] -to [get_ports -filter {NAME =~ "sent_*"}] [expr {$line_period - 1.0}]
+set_max_delay -datapath_only -from [get_ports -filter {NAME =~ "line_*"}] [expr {$line_period - 1.0}]
+
+# No two of the three clocks have a known phase. A pointer that crosses
+# is Gray coded and changes one bit at a time, so its bits have to arrive
+# within one period of the clock that sends it. A word, a header, the
+# number the host wrote and the status stand still from before the
+# pointer or the flag that announces them, which takes two clocks to
+# settle. One period of the board's clock, the fastest, is enough for all
+# of these. For the host's side it is more than they need.
+set_max_delay -datapath_only -from [get_clocks clk_host] -to [get_clocks clk_board] $line_period
+set_max_delay -datapath_only -from [get_clocks clk_board] -to [get_clocks clk_host] $line_period
+set_max_delay -datapath_only -from [get_clocks clk_board] -to [get_clocks clk_line] $line_period
+set_max_delay -datapath_only -from [get_clocks clk_line] -to [get_clocks clk_board] $line_period
+# Nothing is said of the host's clock and the line's: the part has no way
+# between them, and one would show as a pair of clocks that is not safe.
+
+# The part has one reset for its three clocks, and it belongs to none of
+# them. It is limited like any other input, so that what it takes to
+# reach every register is in the result. That says nothing of a reset
+# that is let go beside a clock's edge: the design around the part has to
+# see to that.
+set_max_delay -datapath_only -from [get_ports rst] -to [get_clocks clk_host] [expr {$host_period - 1.0}]
+set_max_delay -datapath_only -from [get_ports rst] -to [get_clocks {clk_board clk_line}] [expr {$line_period - 1.0}]

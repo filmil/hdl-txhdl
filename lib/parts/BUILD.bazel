@@ -2,6 +2,10 @@
 # Parts: units the language provides as hardware, written in the
 # language's own lowerable subset. The channel buffer is the first.
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load(
+    "@rules_vivado//build/vivado:rules.bzl",
+    ungated_place_and_route2 = "vivado_place_and_route2",
+)
 load("//tools/vivado:defs.bzl", "vivado_place_and_route2", "vivado_synthesis2")
 
 rust_library(
@@ -244,3 +248,127 @@ vivado_place_and_route2(
     tags = ["manual"],
     xdcs = [":mmu_xdc"],
 )
+
+# One end of the link between two boards, at both of its widths, for a
+# synthesis run that says whether each keeps up with a line of 5 Gb/s
+# and what it costs (issue 2299).
+#
+#   bazel run //lib/parts:boardlink_netlist -- 2
+rust_binary(
+    name = "boardlink_netlist",
+    srcs = ["src/bin/boardlink_netlist.rs"],
+    edition = "2021",
+    deps = [
+        ":txhdl_parts",
+        "//lib:txhdl",
+    ],
+)
+
+# The shapes: the MHz of the board's clock and of the line's, its period
+# in nanoseconds, and the characters a clock.
+_BOARDLINK_SHAPES = [
+    ("250", "4.0", "2"),
+    ("125", "8.0", "4"),
+]
+
+[
+    genrule(
+        name = "boardlink_%s_v" % mhz,
+        outs = ["boardlink_%s.v" % mhz],
+        cmd = "$(location :boardlink_netlist) %s > $@" % chars,
+        tools = [":boardlink_netlist"],
+        visibility = ["//visibility:public"],
+    )
+    for (mhz, _, chars) in _BOARDLINK_SHAPES
+]
+
+[
+    genrule(
+        name = "boardlink_%s_xdc" % mhz,
+        srcs = ["boardlink.xdc.tmpl"],
+        outs = ["boardlink_%s.xdc" % mhz],
+        cmd = "sed '/^set/s/@PERIOD@/%s/' $< > $@" % period,
+    )
+    for (mhz, period, _) in _BOARDLINK_SHAPES
+]
+
+# Manual, as every Vivado target here is.
+[
+    vivado_synthesis2(
+        name = "boardlink_%s_synth" % mhz,
+        srcs = [":boardlink_%s.v" % mhz],
+        part = "xc7a200tfbg484-2",
+        synth_design_options = "-mode out_of_context",
+        tags = ["manual"],
+        top = "board_link",
+        xdcs = [":boardlink_%s_xdc" % mhz],
+    )
+    for (mhz, _, _) in _BOARDLINK_SHAPES
+]
+
+# Placed and routed by the rule itself and not by //tools/vivado's, which
+# fails when timing is missed. Whether a shape meets it is the question
+# here, no bitstream comes of it, and a run that fails keeps no report.
+# So a green build says nothing of the timing: the log does, between the
+# TXHDL-PROBE lines, and so does the timing summary.
+#
+#   bazel build //lib/parts:boardlink_250_pnr //lib/parts:boardlink_125_pnr
+[
+    ungated_place_and_route2(
+        name = "boardlink_%s_pnr" % mhz,
+        # The worst paths inside each clock and at its ports, those into
+        # the body of the frame, which has the choice of the next word
+        # before it, those from port to port, and the worst of each
+        # crossing. Last, what the constraints leave untimed.
+        post_route_design = [
+            'puts "TXHDL-PROBE worst"',
+            'puts "setup [get_property SLACK [get_timing_paths -delay_type max]]"',
+            'puts "hold [get_property SLACK [get_timing_paths -delay_type min]]"',
+        ] + [
+            line
+            for clock in [
+                "clk_host",
+                "clk_board",
+                "clk_line",
+            ]
+            for line in [
+                'puts "TXHDL-PROBE %s"' % clock,
+                "puts [report_timing -from [get_clocks %s] -to [get_clocks %s] -max_paths 3 -return_string]" % (clock, clock),
+                'puts "TXHDL-PROBE ports of %s"' % clock,
+                "puts [report_timing -from [all_inputs] -to [get_clocks %s] -max_paths 3 -return_string]" % clock,
+                "puts [report_timing -from [get_clocks %s] -to [all_outputs] -max_paths 3 -return_string]" % clock,
+            ]
+        ] + [
+            'puts "TXHDL-PROBE body"',
+            'set body [get_cells -quiet -hier -filter {IS_SEQUENTIAL && NAME =~ "*t_body_reg*"}]',
+            'puts "[llength $body] registers"',
+            "if {[llength $body]} { puts [report_timing -to $body -max_paths 3 -return_string] }",
+            'puts "TXHDL-PROBE through"',
+            "puts [report_timing -from [all_inputs] -to [all_outputs] -max_paths 3 -return_string]",
+        ] + [
+            line
+            for (sender, taker) in [
+                ("clk_host", "clk_board"),
+                ("clk_board", "clk_host"),
+                ("clk_board", "clk_line"),
+                ("clk_line", "clk_board"),
+            ]
+            for line in [
+                'puts "TXHDL-PROBE %s to %s"' % (sender, taker),
+                "puts [report_timing -from [get_clocks %s] -to [get_clocks %s] -max_paths 1 -return_string]" % (sender, taker),
+            ]
+        ] + [
+            'puts "TXHDL-PROBE crossings"',
+            "puts [report_clock_interaction -return_string]",
+            "puts [report_cdc -details -return_string]",
+            'puts "TXHDL-PROBE untimed"',
+            "puts [check_timing -verbose -return_string]",
+            'puts "TXHDL-PROBE end"',
+        ],
+        placeholder_bitstream = True,
+        synthesis = ":boardlink_%s_synth" % mhz,
+        tags = ["manual"],
+        xdcs = [":boardlink_%s_xdc" % mhz],
+    )
+    for (mhz, _, _) in _BOARDLINK_SHAPES
+]
