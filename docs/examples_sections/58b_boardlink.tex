@@ -93,7 +93,13 @@ host's order.
 No transceiver and no cable was part of any of this. The recovered
 clock of a real receiver stops and drifts. In simulation it has one
 rate. A stop is a stretch of clocks without a beat, and in one test the
-clock itself. The part has not been placed or timed.
+clock itself.
+
+One end by itself, with two channels of 256 bits and without a
+transceiver, was placed and routed for the FPGA of the AX7A200B. With
+four characters a clock it meets a clock of 125 MHz, which is a line of
+5 Gb/s, by 0.424 ns. With two it does not meet the 250 MHz that the same
+line needs. No full design with the part in it has been timed.
 
 \begin{figure*}[htbp]
 \centering
