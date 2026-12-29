@@ -68,6 +68,12 @@
 //! refused, since the replay would pass and say nothing about that
 //! channel.
 //!
+//! A register or a kept wire the trace does not hold is refused too: the
+//! trace has it under the name the run gave the unit, and with another
+//! name here every frame said "not checked" for it, so the replay
+//! compared the outputs alone (issue 2268). The registers the lowering
+//! makes for itself are the exception, since the run has none of them.
+//!
 //! Form: in VHDL, one procedure holds a tick; a cycle's inputs and
 //! expected values are one string of bits, a frame, kept as hex, and
 //! the replay is a loop over constant arrays of frames, each array a
@@ -131,6 +137,62 @@ fn collisions(read: &[(String, Vec<String>)]) -> Vec<(String, Vec<usize>)> {
 /// then a cycle out for the whole run.
 fn empty_ready(name: &str, dir: &str) -> bool {
     dir == "txin" && name.ends_with("_ready")
+}
+
+/// The first part of every name of the trace that has more than one, once
+/// each: what the run added its units and channels under.
+fn scopes_of(values: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let mut v: Vec<String> = values
+        .keys()
+        .filter_map(|n| n.split_once('.').map(|(s, _)| s.to_string()))
+        .collect();
+    v.dedup();
+    v
+}
+
+/// Whether the lowering made the register `name` for itself, so that the
+/// run has none to compare it with: the number of the wait a process is
+/// at, the counter of a counted loop that waits, and what holds an
+/// output between waits or an `#[axi]` offer until it is taken. `ports`
+/// are the unit's ports with their directions, a channel's by its three
+/// wires.
+fn made(name: &str, ports: &[(&str, &str)]) -> bool {
+    let numbered = |stem: &str| {
+        name.strip_prefix(stem)
+            .is_some_and(|n| n.chars().all(|c| c.is_ascii_digit()))
+    };
+    let of_output = name
+        .strip_suffix("_held")
+        .is_some_and(|p| ports.contains(&(p, "out")));
+    let of_sender = |end: &str| {
+        name.strip_suffix(end).is_some_and(|p| {
+            ports.contains(&(format!("{p}_valid").as_str(), "txout"))
+        })
+    };
+    numbered("at_wait")
+        || (name != "for" && numbered("for"))
+        || of_output
+        || of_sender("_axi_wait")
+        || of_sender("_axi_hold")
+}
+
+/// The registers and kept wires of a unit that the trace does not hold
+/// under `unit` and that the run should have had. What the lowering makes
+/// for itself is a register, on either edge, and never a kept wire.
+fn unseen<'a>(
+    ports: &'a [(String, String, usize)],
+    values: &BTreeMap<String, Vec<String>>,
+    unit: &str,
+) -> Vec<&'a str> {
+    let (own, outside): (Vec<_>, Vec<_>) = ports
+        .iter()
+        .map(|(n, d, _)| (n.as_str(), d.as_str()))
+        .partition(|(_, d)| matches!(*d, "reg" | "regf" | "wire"));
+    own.into_iter()
+        .filter(|(n, _)| !values.contains_key(&format!("{unit}.{n}")))
+        .filter(|(n, d)| *d == "wire" || !made(n, &outside))
+        .map(|(n, _)| n)
+        .collect()
 }
 
 /// The name each register takes in the testbench, where it is read
@@ -552,6 +614,21 @@ fn main() {
             missing.len(),
             missing.join(", "),
             have.join(", ")
+        );
+        std::process::exit(1);
+    }
+    // A register the trace does not hold would never be compared.
+    let lost = unseen(&ports, &values, unit);
+    if !lost.is_empty() {
+        eprintln!(
+            "fst2tb: the trace holds nothing under `{unit}` for {} of \
+             {entity}'s registers and kept wires, so the testbench would \
+             never compare them: {}\nUNIT must be the name that the run \
+             gave the unit in `Wave::add`.\nWhat the trace does hold \
+             units and channels under: {}",
+            lost.len(),
+            lost.join(", "),
+            scopes_of(&values).join(", ")
         );
         std::process::exit(1);
     }
@@ -1163,7 +1240,7 @@ fn halves(period: usize) -> (usize, usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{halves, step_of, visited};
+    use super::{halves, made, scopes_of, step_of, unseen, visited, BTreeMap};
 
     /// Clocks that rise at even ticks are visited every second tick, as
     /// they always were, and one that does not makes it every tick.
@@ -1311,6 +1388,71 @@ mod tests {
 
     fn names(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// The registers no run has, and those that only look like them.
+    #[test]
+    fn a_register_the_lowering_made_is_told_apart() {
+        let ports = [
+            ("req", "in"),
+            ("phase", "out"),
+            ("tx_valid", "txout"),
+            ("rx_valid", "rxin"),
+        ];
+        for n in ["at_wait", "at_wait2", "for0", "for13"] {
+            assert!(made(n, &ports), "{n}");
+        }
+        for n in ["phase_held", "tx_axi_wait", "tx_axi_hold"] {
+            assert!(made(n, &ports), "{n}");
+        }
+        for n in ["for", "format", "at_waiting", "led_held"] {
+            assert!(!made(n, &ports), "{n}");
+        }
+        // The ports that the lowering holds nothing for.
+        for n in ["req_held", "tx_held", "rx_axi_wait", "phase_axi_hold"] {
+            assert!(!made(n, &ports), "{n}");
+        }
+    }
+
+    /// A unit traced under another name, and one that is only partly there.
+    #[test]
+    fn a_register_the_trace_lacks_is_found() {
+        let ports: Vec<(String, String, usize)> = [
+            ("clk", "clock"),
+            ("led", "out"),
+            ("count", "reg"),
+            ("edge", "regf"),
+            ("sum", "wire"),
+            ("at_wait", "reg"),
+            ("led_held", "reg"),
+            ("at_wait2", "regf"),
+        ]
+        .iter()
+        .map(|(n, d)| (n.to_string(), d.to_string(), 1))
+        .collect();
+        let held = |names: &[&str]| -> BTreeMap<String, Vec<String>> {
+            names.iter().map(|n| (n.to_string(), Vec::new())).collect()
+        };
+        let all = held(&["u.count", "u.edge", "u.sum"]);
+        assert!(unseen(&ports, &all, "u").is_empty());
+        let own = ["count", "edge", "sum"];
+        assert_eq!(unseen(&ports, &all, "v"), own);
+        let some = held(&["u.count", "u.sum"]);
+        assert_eq!(unseen(&ports, &some, "u"), ["edge"]);
+        // A kept wire is the unit's own, whatever its name.
+        let kept = [("at_wait".to_string(), "wire".to_string(), 1)];
+        assert_eq!(unseen(&kept, &some, "u"), ["at_wait"]);
+    }
+
+    /// What the refusal offers in place of a name the trace lacks.
+    #[test]
+    fn a_scope_is_named_once() {
+        let values: BTreeMap<String, Vec<String>> =
+            ["go", "pulser.busy", "pulser.runs", "done.x"]
+                .iter()
+                .map(|n| (n.to_string(), Vec::new()))
+                .collect();
+        assert_eq!(scopes_of(&values), ["done", "pulser"]);
     }
 
     /// The case of issue 211: a register called `data` and an

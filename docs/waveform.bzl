@@ -37,7 +37,11 @@ def waveform(
     vectors NAME_tb.hex from fst2tb, a vhdl_test NAME_sim under nvc and
     a cc_test NAME_vsim_test under Verilator. A list of pairs checks
     several units of the one run, the targets then named NAME_sim_ENTITY
-    and NAME_vsim_ENTITY_test.
+    and NAME_vsim_ENTITY_test. `entity` is the name given to
+    `lowered()`, and `unit` the one the example adds the unit to its
+    wave under, which is where the trace has its registers. fst2tb
+    refuses a name under which a register or kept wire of the unit is
+    missing (issue 2268), so a unit that has neither is not checked.
     `until` cuts the figure at that tick, for a run too long to draw
     whole, and `from_tick` starts it at one, a window on one thing the
     run does; `width` is the figure's width in centimetres.

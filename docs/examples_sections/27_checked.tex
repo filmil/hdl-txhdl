@@ -32,6 +32,15 @@ smaller CI runner (issue 601); as a loop it takes 25~MiB and under a
 second. A failed comparison names the signal, the tick, the value
 expected and the value found.
 
+A register or a kept wire the trace does not hold stops the build, since
+the testbench could only skip it and the test would pass all the same.
+That happens when the build looks the unit up under another name than
+the run traced it by, and in thirteen of these examples a unit was once
+checked by its outputs alone for that reason (issue 2268). The registers the
+lowering makes for itself are not in the run and are not compared: the
+number of the wait a process is at, the counter of a loop that waits,
+and what holds an output between waits or an offer until it is taken.
+
 The testbench's timing is the model of time, made literal. One tick is
 one nanosecond and the clock rises at even ticks. An input the trace
 holds at tick $2k$ was set before that edge, so it is applied at
