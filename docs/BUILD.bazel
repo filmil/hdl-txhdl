@@ -1014,6 +1014,25 @@ waveform(
     ],
 )
 
+# Two boards joined by one cable: the first words of a session, and the
+# one that is damaged on the way. Issue 2253.
+waveform(
+    name = "boardlink",
+    example = "//lib/examples:ex_boardlink",
+    lowered = ("board_link", "end"),
+    from_tick = 1544,
+    until = 1648,
+    signals = [
+        "//clocks/clk_host=>clk_host",
+        "//clocks/clk_a=>clk_a",
+        "//channel_up=>channel_up",
+        "//tx_0/rx_valid=>tx_valid",
+        "//tx_0/rx_data=>tx",
+        "//sent_k=>sent_k",
+        "//sent_data=>sent_data",
+    ],
+)
+
 # The RISC-V debug transport on the cable's clock, one tunneled scan of
 # the instruction register as OpenOCD frames it. Issue 154.
 waveform(
@@ -1239,6 +1258,8 @@ latex_document(
         ":flashwin_timing",
         ":remote_run",
         ":remote_timing",
+        ":boardlink_run",
+        ":boardlink_timing",
         ":hostlink_run",
         ":hostlink_timing",
         ":streamlink_run",

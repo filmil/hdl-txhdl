@@ -11,6 +11,7 @@
 // documented by its generator, so the text arrives with the code.
 #![deny(missing_docs)]
 
+pub mod boardlink;
 pub mod buffer;
 // With `#[macro_use]`, so the bus structs' by-name macros are in scope
 // in the modules after it (#1915).

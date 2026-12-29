@@ -7,6 +7,9 @@ load("//tools/vivado:defs.bzl", "vivado_place_and_route2", "vivado_synthesis2")
 rust_library(
     name = "txhdl_parts",
     srcs = [
+        "src/boardlink.rs",
+        "src/boardlink/model.rs",
+        "src/boardlink/tests.rs",
         "src/buffer.rs",
         "src/eth.rs",
         "src/ethdma.rs",
@@ -91,6 +94,18 @@ rust_test(
     args = ["bus::axi::fuzz::"],
     crate = ":txhdl_parts",
     edition = "2021",
+    tags = ["manual"],
+)
+
+# The board link's tests with a fall at each of the 60 moments that a
+# sweep has, where `parts_test` takes every fourth. Manual, since the
+# whole of it is too long for every CI.
+rust_test(
+    name = "boardlink_sweep_test",
+    args = ["boardlink::tests::"],
+    crate = ":txhdl_parts",
+    edition = "2021",
+    env = {"BOARDLINK_STEP": "1"},
     tags = ["manual"],
 )
 
