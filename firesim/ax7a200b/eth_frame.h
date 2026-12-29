@@ -59,6 +59,21 @@ inline void encode_reset(uint8_t f[MIN_FRAME], const uint8_t mac[6],
   f[15] = device;
 }
 
+// A frame as long as Ethernet's longest, of a kind that no unit on the board
+// takes, for a loss on purpose (+drop): the receiver holds two frames, and a
+// row of these comes faster than the link can read them and turn them away.
+constexpr uint8_t KIND_NONE = 0xff;
+constexpr size_t LONG_FRAME = 1514;
+
+inline void encode_long(uint8_t f[LONG_FRAME], const uint8_t mac[6]) {
+  memset(f, 0, LONG_FRAME);
+  memset(f, 0xff, 6);
+  memcpy(f + 6, mac, 6);
+  f[12] = ETHERTYPE >> 8;
+  f[13] = ETHERTYPE & 0xff;
+  f[14] = KIND_NONE;
+}
+
 struct Answer {
   uint8_t device;
   uint8_t tag;

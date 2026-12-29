@@ -45,6 +45,17 @@ int main() {
   expect(f[14] == 0x04 && f[15] == 5, "reset: kind 0x04 and device");
   expect(f[16] == 0 && f[59] == 0, "reset: nothing after the device");
 
+  // A long frame, of a kind that is none of the board's.
+  uint8_t l[LONG_FRAME];
+  memset(l, 0x55, sizeof(l));
+  encode_long(l, mac);
+  expect(l[0] == 0xff && l[6] == 0x02 && l[11] == 0x10, "long: addresses");
+  expect(l[12] == 0x88 && l[13] == 0xb5, "long: type 0x88b5");
+  expect(l[14] != KIND_HOST_ASK && l[14] != KIND_STREAM_ASK &&
+             l[14] != KIND_RESET,
+         "long: a kind that nothing takes");
+  expect(l[15] == 0 && l[LONG_FRAME - 1] == 0, "long: nothing after it");
+
   // An answer, as HostBridge's answer_byte writes one.
   uint8_t in[MIN_FRAME] = {};
   in[12] = 0x88;

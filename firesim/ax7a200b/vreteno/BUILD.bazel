@@ -47,6 +47,19 @@ genrule(
     outs = ["script.txt"],
     cmd = "$(location :vreteno) script 200 > $@",
     tools = [":vreteno"],
+    visibility = ["//firesim/ax7a200b:__pkg__"],
+)
+
+# The same with one wanted value changed, the last. A host that says so has
+# compared.
+genrule(
+    name = "wrong_script",
+    srcs = ["script.txt"],
+    outs = ["wrong_script.txt"],
+    cmd = "awk '{l[NR] = $$0} $$1 == \"want\" {w = NR} " +
+          "END {if (!w) exit 1; split(l[w], n); l[w] = n[1] \" \" (n[2] + 1) % 65536 \" \" n[3]; " +
+          "for (i = 1; i <= NR; i++) print l[i]}' $< > $@",
+    visibility = ["//firesim/ax7a200b:__pkg__"],
 )
 
 # The machine without FireSim, by the same script.
@@ -81,14 +94,23 @@ cc_test(
 )
 
 # The simulator that Golden Gate made for the counter, with the machine in the
-# box, and a model of the 7 series' clock gate.
-verilog_library(
-    name = "sim_v",
+# box, for the board as for a simulation.
+filegroup(
+    name = "box_sources",
     srcs = [
         "vreteno_box.v",
         ":machine_v",
-        "//firesim/ax7a200b/counter:bufgce.v",
         "//firesim/ax7a200b/counter:simulator",
+    ],
+    visibility = ["//firesim/ax7a200b:__pkg__"],
+)
+
+# Verilated, with a model of the 7 series' clock gate.
+verilog_library(
+    name = "sim_v",
+    srcs = [
+        ":box_sources",
+        "//firesim/ax7a200b/counter:bufgce.v",
     ],
     top_module = "FPGATop",
 )
@@ -103,9 +125,10 @@ verilator_cc_library(
 )
 
 # The machine under FireSim, in simulation, by the same script again: for each
-# step that the host asks for, the hart has done exactly as many cycles.
-cc_test(
-    name = "vreteno_sim_test",
+# step that the host asks for, the hart has done exactly as many cycles. And by
+# the script with a wrong value, which the host has to find.
+[cc_test(
+    name = name,
     size = "medium",
     srcs = [
         "//firesim/ax7a200b/counter:simif_verilated.cc",
@@ -115,19 +138,22 @@ cc_test(
         "@firesim_target//:sim/src/main/cc/midasexamples/TestHarness.cc",
     ],
     args = [
-        "+script=$(rootpath script.txt)",
+        "+script=$(rootpath " + script + ")",
         "+nopause",
-    ],
+    ] + args,
     copts = [
         "-std=c++20",
         "-DFIRESIM",
         "-Wno-unused-variable",
     ],
-    data = ["script.txt"],
+    data = [script],
     deps = [
         ":sim_verilated",
         "//firesim/ax7a200b/counter:const",
         "@firesim_target//:examples_driver_hdrs",
         "@firesim_target//:midas_bridges",
     ],
-)
+) for name, script, args in [
+    ("vreteno_sim_test", "script.txt", []),
+    ("vreteno_wrong_sim_test", "wrong_script.txt", ["+wrong=1"]),
+]]

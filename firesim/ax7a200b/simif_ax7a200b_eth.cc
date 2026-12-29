@@ -52,6 +52,9 @@
 //   +timeout_ms=<n>      how long to wait for an answer (default 20)
 //   +retries=<n>         how many times to send an ask (default 50)
 //   +window=<n>          register writes in flight, 1 to 128 (default 32)
+//   +drop=<n>            before the run, send n long frames in a row that
+//                        the board cannot all take, up to 1000, and print how
+//                        many it counts as dropped (default 0, none)
 //   +eth_log=<file>      log every register frame sent, every read's
 //                        word, every stream beat, and a stop on the
 //                        register path to <file>, one line each
@@ -144,6 +147,9 @@ private:
 
   // Sends the reset frame, which gets no answer.
   void send_reset();
+  // Sends `n` long frames in a row, which the board drops some of and
+  // answers none of, and prints what it counted.
+  void drop_some(int n);
   // Opens a raw socket for one EtherType, bound to the interface.
   int open_socket(uint16_t type);
   // Sends the frame `f` on `sock` and resends it until `answered` takes
@@ -201,6 +207,7 @@ simif_ax7a200b_eth_t::simif_ax7a200b_eth_t(
   timeout_ms = plusint(args, "timeout_ms", 20, 1, 60000);
   retries = plusint(args, "retries", 50, 1, 1000000);
   window = plusint(args, "window", 32, 1, 128);
+  const int drop = plusint(args, "drop", 0, 0, 1000);
   const std::string log_name = plusarg(args, "eth_log", "");
   if (!log_name.empty()) {
     log = fopen(log_name.c_str(), "w");
@@ -297,6 +304,9 @@ simif_ax7a200b_eth_t::simif_ax7a200b_eth_t(
   const std::string earlier = board_counts::earlier(lost_before);
   if (!earlier.empty()) {
     fprintf(stdout, "simif_ax7a200b_eth: %s\n", earlier.c_str());
+  }
+  if (drop) {
+    drop_some(drop);
   }
 }
 
@@ -400,6 +410,40 @@ void simif_ax7a200b_eth_t::send_reset() {
   // The reset takes the link within microseconds; an ask sent before
   // it could be answered, and the asks after it lost to the reset.
   std::this_thread::sleep_for(std::chrono::milliseconds(10));
+}
+
+void simif_ax7a200b_eth_t::drop_some(int n) {
+  if (!lost_before.there) {
+    fprintf(stderr, "simif_ax7a200b_eth: +drop needs a bitstream that counts "
+                    "the frames it loses\n");
+    exit(1);
+  }
+  uint8_t f[LONG_FRAME];
+  encode_long(f, mac);
+  struct sockaddr_ll to = {};
+  to.sll_family = AF_PACKET;
+  to.sll_ifindex = ifindex;
+  to.sll_halen = 6;
+  memset(to.sll_addr, 0xff, 6);
+  for (int i = 0; i < n; i++) {
+    if (sendto(fd, f, LONG_FRAME, 0,
+               reinterpret_cast<struct sockaddr *>(&to), sizeof(to)) < 0) {
+      die("send");
+    }
+  }
+  if (log) {
+    fprintf(log, "%.6f sent %d long frames\n", since_start(), n);
+  }
+  // A thousand take 12 ms on the wire.
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  const board_counts::Counts now = read_board_counts();
+  fprintf(stdout, "simif_ax7a200b_eth: %s\n",
+          board_counts::on_purpose(lost_before, now, n).c_str());
+  // So the line at the end is about the run alone. Counts that could not be
+  // read are none to begin from.
+  if (now.there) {
+    lost_before = now;
+  }
 }
 
 int simif_ax7a200b_eth_t::open_socket(uint16_t type) {

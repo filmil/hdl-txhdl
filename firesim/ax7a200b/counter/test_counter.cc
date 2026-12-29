@@ -16,6 +16,7 @@
 //                    counter alone
 //   +wrong           the design has been made wrong: the test is right if every
 //                    value was compared and some were wrong
+//   +wrong=<n>       the same, with exactly n of them wrong
 //
 // A peek after `step(n)` is taken to show the state after n edges, as in
 // Chisel's own tests. That holds if Golden Gate takes the box's outputs as not
@@ -78,6 +79,9 @@ public:
         late = true;
       } else if (a == "+wrong") {
         to_be_wrong = true;
+      } else if (a.rfind("+wrong=", 0) == 0) {
+        to_be_wrong = true;
+        how_many = strtoul(a.c_str() + 7, nullptr, 10);
       }
     }
     // One line for each access would be some 40,000.
@@ -163,6 +167,8 @@ public:
     if (to_be_wrong) {
       printf("some of them have to be wrong\n");
       expect(wrong != 0, "the fault shows nowhere");
+      expect(how_many == 0 || wrong == how_many,
+             "not the number of wrong values that +wrong says");
     }
     if (late) {
       printf("%u of them are not what the script says\n", other);
@@ -183,7 +189,7 @@ public:
 
 private:
   std::string script;
-  uint32_t speed = 0;
+  uint32_t speed = 0, how_many = 0;
   bool fresh = false, pauses = true, late = false, to_be_wrong = false;
 };
 
