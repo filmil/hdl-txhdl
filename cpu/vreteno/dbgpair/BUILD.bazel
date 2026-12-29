@@ -1,0 +1,55 @@
+# SPDX-License-Identifier: Apache-2.0
+# The debug module and the core, as the run has them and as the netlist
+# has them, given the same accesses (issue 2262):
+#   bazel test //cpu/vreteno/dbgpair:compare_test
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("//lib:foreign.bzl", "verilog_unit")
+
+rust_library(
+    name = "dbgpair",
+    srcs = ["dbgpair.rs"],
+    edition = "2021",
+    deps = [
+        "//cpu/vreteno:vreteno32",
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
+rust_binary(
+    name = "gen",
+    srcs = ["gen.rs"],
+    edition = "2021",
+    deps = [
+        ":dbgpair",
+        "//lib:txhdl",
+    ],
+)
+
+genrule(
+    name = "dbgpair_v",
+    outs = ["dbgpair.v"],
+    cmd = "$(location :gen) > $@",
+    tools = [":gen"],
+)
+
+# The netlist, made a unit again by Verilator.
+verilog_unit(
+    name = "dbgpair_verilog",
+    src = ":dbgpair.v",
+    top = "dbgpair",
+)
+
+rust_test(
+    name = "compare_test",
+    srcs = ["compare.rs"],
+    edition = "2021",
+    deps = [
+        ":dbgpair",
+        ":dbgpair_verilog",
+        "//cpu/vreteno:vreteno32",
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
