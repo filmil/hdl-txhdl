@@ -8,6 +8,7 @@
 # else the gate's reason.
 ex_alu	alu	admitted	replayed; signed less-than flipped to unsigned
 ex_arith	arith	admitted	replayed; its difference without the inverted operand, or without the one added to it
+ex_big_const	big_const	an expression form outside the table	a number of 2^31 or more with no width
 ex_blinky	blinky	admitted	same model as blinky_sim, checked; replayed through it
 ex_blinky	blinky_board	admitted	replayed for the first 4 edges; counts by two; its wrap and its LED's turns are shown only through blinky_sim
 ex_blinky	blinky_sim	admitted	replayed; its count wraps one edge late, or its LED stays on one edge long

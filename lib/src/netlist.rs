@@ -5045,6 +5045,11 @@ fn is_signed_mul(t: &str) -> bool {
 fn vexpr(e: &Expr, l: &Lowered) -> String {
     match e {
         Expr::Name(n) => n.clone(),
+        // A number no width is known for. Unsized, one of 2^31 or more
+        // would be negative, and a wider target would take its sign
+        // (issue 2307). With a size it is unsigned, and is widened with
+        // zeros.
+        Expr::Num(k) if *k >= 1 << 31 => vnum(*k, 32),
         Expr::Num(k) => k.to_string(),
         Expr::Bits(w, b) => format!("{w}'b{b}"),
         // A number beside a value of known width is sized to it before
@@ -5246,7 +5251,8 @@ fn hnum(k: u128, w: usize) -> String {
 /// A number as a Verilog value of width `w`. An unsized decimal is a
 /// 32-bit signed integer there, so a number at or above 2^31 overflows
 /// it; every number a width is known for is therefore sized (issue
-/// 130).
+/// 130), and so is one of 2^31 or more that none is known for (issue
+/// 2307).
 fn vnum(k: u128, w: usize) -> String {
     let w = w.max(128 - k.leading_zeros() as usize).max(1);
     format!("{w}'h{k:x}")
@@ -6694,6 +6700,36 @@ mod tests {
         let both = bin(Expr::name("count"), Expr::name("wide"));
         assert_eq!(hbool(&both, &net), "(signed(count) < signed(wide))");
         assert_eq!(vexpr(&both, &net), "($signed(count) < $signed(wide))");
+    }
+
+    /// A number of 2^31 or more has a width in the Verilog where none is
+    /// known for it, so that it is unsigned; a smaller one stays a plain
+    /// decimal (issue 2307).
+    #[test]
+    fn a_large_number_has_a_width_in_verilog() {
+        let net = three_regs();
+        for (k, want) in [
+            (0, "0"),
+            ((1 << 31) - 1, "2147483647"),
+            (1 << 31, "32'h80000000"),
+            ((1 << 32) - 1, "32'hffffffff"),
+            (1 << 32, "33'h100000000"),
+            (u128::MAX, "128'hffffffffffffffffffffffffffffffff"),
+        ] {
+            assert_eq!(vexpr(&Expr::Num(k), &net), want);
+        }
+        let ones = || Box::new(Expr::Num((1 << 32) - 1));
+        let one = || Box::new(Expr::Num(1));
+        let pick = Expr::Cond(Box::new(flag()), ones(), one());
+        assert_eq!(vexpr(&pick, &net), "(flag ? 32'hffffffff : 1)");
+        let sum = Expr::Bin("+", Box::new(pick), one());
+        assert_eq!(vexpr(&sum, &net), "((flag ? 32'hffffffff : 1) + 1)");
+        // Beside a name it has that one's width, or more if it needs it.
+        let beside = Expr::Bin("+", Box::new(Expr::name("count")), ones());
+        assert_eq!(vexpr(&beside, &net), "(count + 32'hffffffff)");
+        let net = led_with(vec![vec![driven("wide", *ones())]]);
+        let v = net.verilog();
+        assert!(v.contains("wide <= 32'hffffffff;"), "{v}");
     }
 
     /// A constant number as a condition is a truth value in VHDL, as a
