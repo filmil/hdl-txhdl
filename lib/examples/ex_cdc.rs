@@ -110,7 +110,8 @@ fn main() {
         join2(source.run((), a_tx), cdc.run(a_rx, b_tx)),
         sink.run(b_rx, ()),
     ));
-    for _ in 0..40 {
+    // Two thirds of it are the two sides' rounds, before a word goes over.
+    for _ in 0..160 {
         sim.cycle();
     }
 

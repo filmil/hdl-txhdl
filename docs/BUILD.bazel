@@ -1012,6 +1012,9 @@ waveform(
         "//out/tx_valid=>out_valid",
         "//out/tx_data=>out",
     ],
+    # The first words, after the two sides' rounds.
+    from_tick = 176,
+    until = 256,
 )
 
 # Two boards joined by one cable: the first words of a session, and the

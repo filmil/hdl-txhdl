@@ -1,7 +1,7 @@
 % SPDX-License-Identifier: Apache-2.0
 % covers: ChanCdc
 \datasheet{ChanCdc}{A channel from one clock to another, with Gray
-coded pointers and two flops each way.}
+coded pointers and synchronisers each way.}
 
 \dsfacts{\code{lib/parts/src/cdc.rs}}{\code{txhdl\_parts::cdc::ChanCdc}}%
 {\code{//docs:examples}}
@@ -16,8 +16,8 @@ channel out on the reading clock, and a memory between them written
 by one side and read by the other.
 
 It is one unit with two processes, one per clock. What crosses
-between them is only the two pointers, each through two flip-flops of
-the clock that reads it.
+between them is the two pointers, each through three flip-flops of the
+clock that reads it, and for a reset three bits each way, through two.
 
 \subsection*{Parameters}
 
@@ -56,12 +56,43 @@ Gray coded, and they are what the other side samples.
 \item \code{rgray\_w1} and \code{rgray\_w2} are the reading pointer
 caught on the writing clock, and \code{wgray\_r1} and \code{wgray\_r2}
 the writing pointer caught on the reading clock. The second of each
-pair is the one its side reads.
-\item Empty is \code{rgray} equal to \code{wgray\_r2}. Full is
-\code{wgray} equal to \code{rgray\_w2} in every bit but the top two.
+pair has settled, and each side reads a third, \code{rgray\_w3} and
+\code{wgray\_r3}, for the sake of a reset.
+\item Empty is \code{rgray} equal to \code{wgray\_r3}. Full is
+\code{wgray} equal to \code{rgray\_w3} in every bit but the top two.
 \item A word is taken when one is offered and it is not full, and
 lands in the memory at the writing pointer. A word is offered out
 when it is not empty, read from the memory at the reading pointer.
+\item From a reset on, and from the start, each side holds: its pointers are
+zero, and it takes and gives nothing. The other side holds too while it sees
+that (\code{w\_shut}, \code{r\_shut}). So a side whose clock stood still
+through the reset is cleared at its third edge when its clock runs again, and no
+word that was taken before comes a second time (issue 2290).
+\item A side lets go after eight rounds. In each it sends a bit, the lowest of
+\code{w\_round} or \code{r\_round}, and waits until the other side has sent
+it back (\code{r\_back}, \code{w\_back}). If a second reset came in the
+middle, old bits may lie in the five flip-flops on that way, so at most five of
+the eight answers are old, and the last three show that the other side has held.
+\item When a side lets go, the other's pointer has been zero for long enough to
+have gone through all three of its stages here.
+\item The other side sends the bit back whatever its own state, so two sides in
+reset never wait for each other for ever.
+\item A side whose clock stands still sends nothing back, so the first does not
+let go before that clock has run.
+\item The reset has to be synchronous to one of the two clocks and at least one
+period of it long. The other side is cleared by the rounds, whether it saw the
+reset, did not see it, or caught it with some of its registers only. Until its
+third edge after that it may still take or give a word, and in the last case any
+word.
+\item A second reset in the middle of that drops what the other side has
+sent since the first, or lets it through, once.
+\item After a reset, and at the start, the first word waits for the rounds. A
+round takes three edges of each clock. That makes some 50 edges if the clocks
+are as fast as each other, some 35 of the slower one if the other is twice as
+fast, and some 25 from four times on.
+\item From a \code{DEPTH} of 8 on, a word goes over at each edge of the slower
+clock. With 4 the crossing waits for its own pointers, unless one clock is much
+faster than the other.
 \end{itemize}
 
 The pointers are Gray coded because a binary pointer changes several
@@ -76,9 +107,24 @@ errs towards refusing work rather than corrupting it.
 The pointers are one bit wider than the address so that full and empty
 are distinguishable, which equal pointers of the same width are not.
 
+A reset takes a pointer from any value to zero at once, which is no Gray
+step. The other side does not look at the pointer then, as it sees the level an
+edge before it. This needs the level and the pointer to arrive less than one
+period of the receiving clock apart, which the constraints of a design have to
+keep and no simulation can show.
+
 \subsection*{Verification}
 
 \begin{itemize}
+\item \code{//lib/parts:parts\_test} resets the crossing after zero to nine
+words, with either clock standing still and with both running, one four times
+the other; and a second time at each tick of what follows. Nothing comes out
+twice, and what is sent after a reset comes in order. It also counts the words
+that go over with a \code{DEPTH} of 4 and of 8, and the edges until the first.
+\item It also resets the crossing with words left in it and either clock standing
+still: each of them comes once at most, and within the reader's first edges.
+\item \code{//lib/parts:cdc\_reset\_test} does the first of these with the
+netlist, under Verilator.
 \item \code{ex\_cdc} runs the writing side on a clock of period four
 and the reading side on one of period six with a phase of two, so the
 edges drift past each other and every relative position happens
@@ -88,7 +134,7 @@ under nvc and under Verilator:
 \code{//docs:cdc\_vsim\_test}.
 \item Those checks reach inside. Every register is compared by
 hierarchical name as well as every port, so both Gray pointers and all
-four synchroniser flops are checked tick by tick, and a pointer that
+the synchroniser flops are checked tick by tick, and a pointer that
 advanced at the wrong moment or a full test off by the wrap bit is a
 failure rather than a difference nobody looks at.
 \end{itemize}

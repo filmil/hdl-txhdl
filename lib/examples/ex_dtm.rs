@@ -79,8 +79,8 @@ fn main() {
     let (tdi_o, tdi) = signal::<Bit, Tck>();
     let (reset_o, reset) = signal::<Bit, Tck>();
     let (tdo_o, tdo) = signal::<Bit, Tck>();
-    let (req_tx, req) = chan::<U<41>, Tck>();
-    let (ans_tx, ans) = chan::<U<34>, Tck>();
+    let (req_tx, req) = chan::<U<46>, Tck>();
+    let (ans_tx, ans) = chan::<U<39>, Tck>();
     let mut dtm = Dtm::default();
 
     if let Some(mut wave) = Wave::from_env() {
@@ -150,13 +150,14 @@ fn main() {
             Tck::rising().await;
             if let Some(r) = req.recv() {
                 let r = r.raw() as u64;
-                let a = (r >> 34) as usize;
+                let (num, a) = (r >> 41, (r >> 34) as usize & 0x7f);
                 if r & 3 == OP_WRITE as u64 {
                     regs[a] = (r >> 2) as u32;
                 }
                 Tck::rising().await;
                 Tck::rising().await;
-                ans_tx.send(U::<34>::from((regs[a] as u64) << 2));
+                ans_tx
+                    .send(U::<39>::from((num << 34) | ((regs[a] as u64) << 2)));
             }
         }
     };
