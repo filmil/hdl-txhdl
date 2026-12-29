@@ -133,7 +133,18 @@
 //! two is refused: the beats and the frames would cross too fast.
 //! A channel has one width, `WIDTH`, the same for both; a user with a
 //! narrower word fills it up.
-//! Nothing here has been placed or timed.
+//!
+//! # Speed
+//!
+//! One end by itself, with two channels of 256 bits and a host's clock
+//! of 50 MHz, was placed and routed in Vivado for an xc7a200tfbg484-2,
+//! without a transceiver and with nothing else on the device. With four
+//! characters a clock it meets a clock of 125 MHz, by 0.424 ns. With two
+//! it does not meet one of 250 MHz. The targets are `boardlink_125_pnr`
+//! and `boardlink_250_pnr`, and `boardlink.xdc.tmpl` has the limits for
+//! the paths between its clocks. The host's channels each have a way
+//! through with no register in it, `command` and `tx` from valid to ready
+//! and `rx` from ready to valid, and a design has to count it.
 use std::marker::PhantomData;
 use txhdl::comp::{mux, Clock, In, Mem, Mems, Out, Reg, Regs, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
