@@ -82,6 +82,10 @@ struct Ran {
     bursts: Vec<BurstSeen>,
     /// The cycle a reset asked for began, when it did.
     reset_from: Option<u64>,
+    /// The first instruction to retire once that reset was over, and where it
+    /// stood in the program: at zero, unless something was left in the core
+    /// (issue 2281).
+    first_after_reset: Option<(u32, u32)>,
     /// What the DDR3 controller's pins owed when that reset began: the
     /// beats of the write being given, the responses and the read beats
     /// outstanding (issue 1532).
@@ -770,8 +774,12 @@ fn run_all_in<const LO: usize, const HI: usize>(
     let (p_cur, p_beats, p_sent) = (ddr3.cur, ddr3.beats, ddr3.sent);
     let (p_bowe, p_rowe) = (ddr3.bowe, ddr3.rowe);
     let mut owed_at_reset = None;
+    let mut first_after_reset = None;
     let (r_tile, r_tiles) = (board.raster.tile, board.raster.tiles);
     let core = &board.cpu.core;
+    // What is in the writeback stage, and what holds it there.
+    let (wb_valid, wb_pc, wb_ir) = (core.wb_valid, core.wb_pc, core.wb_ir);
+    let (dev_wait, scx_wait) = (core.dev_wait, core.scx_wait);
     let (amo_ph, f_wait, p_wait, ic_st) =
         (core.amo_ph, core.f_wait, core.p_wait, core.ic_st);
     let (mut amo_rereads, mut amo_shared) = (0u32, false);
@@ -1037,6 +1045,17 @@ fn run_all_in<const LO: usize, const HI: usize>(
                 ));
                 set_reset(true);
                 rst_o.set(Bit::One);
+            }
+            let retires = wb_valid.get().to_bool()
+                && !dev_wait.get().to_bool()
+                && !scx_wait.get().to_bool()
+                && amo_ph.get().raw() == 0;
+            if reset_from.is_some_and(|f| cycle >= f + cycles)
+                && first_after_reset.is_none()
+                && retires
+            {
+                first_after_reset =
+                    Some((wb_pc.get().raw() as u32, wb_ir.get().raw() as u32));
             }
             if reset_from.map(|f| f + cycles) == Some(cycle) {
                 set_reset(false);
@@ -1408,6 +1427,7 @@ fn run_all_in<const LO: usize, const HI: usize>(
         steps: master.at,
         bursts: master.bursts,
         reset_from,
+        first_after_reset,
         owed_at_reset,
         xfails: xfails.get().raw() as u32,
         htimeouts: htimeouts.get().raw() as u32,
@@ -4646,6 +4666,75 @@ fn the_a_instructions_on_the_ddr3_are_exclusive_pairs() {
     assert!(ran.halted_at.is_some(), "a check failed");
     assert_eq!(ran.xfails, 0, "the second sc.w failed in the core");
     assert_eq!(ran.htimeouts, 0, "every hold ended at its write");
+}
+
+/// A reset of one cycle leaves nothing of the program before it, whatever
+/// waits for the bus as it comes (issue 2281): a load, from the DDR3, the data
+/// memory or the timer; an AMO and an exclusive `sc.w` on the DDR3; and a
+/// write to the timer (issue 2289). The reset lands at each cycle of the
+/// program in turn. The first instruction to retire after it has to be the one
+/// at zero, so nothing is left in any stage of the core, and the program has to
+/// run again to its end: it halts only if its checks pass, and not before as
+/// many cycles as it has instructions.
+#[test]
+fn a_reset_of_one_cycle_leaves_nothing_to_retire() {
+    use vreteno32::isa::{addi, amoadd_w, disasm, lr_w, lw, sc_w, sw};
+    let p = Checked::new()
+        .li(5, 0x4000_0000)
+        .li(6, 5)
+        .op(sw(6, 5, 0))
+        .op(lw(10, 5, 0))
+        .eq(10, 5)
+        .op(lr_w(7, 5))
+        .li(8, 9)
+        .op(sc_w(9, 5, 8))
+        .eq(9, 0)
+        .li(12, 3)
+        .op(amoadd_w(13, 5, 12))
+        .eq(13, 9)
+        // The data memory.
+        .li(15, 0x1000)
+        .op(sw(6, 15, 0))
+        .op(lw(16, 15, 0))
+        .eq(16, 5)
+        // The timer: the compare's low word, whose high word is all ones, so
+        // no interrupt is near; then the count.
+        .li(20, 0x0200_4000)
+        .op(sw(6, 20, 0))
+        .op(lw(21, 20, 0))
+        .eq(21, 5)
+        .li(22, 0x0200_c000)
+        .op(lw(23, 22, -8))
+        .op(addi(23, 23, 0))
+        .done();
+    let whole = run_debugged(&p, &[], 20_000, &[]);
+    let end = whole.halted_at.expect("a check failed without a reset");
+    // All but the last, where a check that fails goes round.
+    let instructions = p.len() as u64 - 1;
+    let mut wrong = Vec::new();
+    for from in 1..end {
+        let net = Net {
+            reset_at: Some((from, 1)),
+            ..Net::default()
+        };
+        let ran = run_all(&p, &[], b"", &[], from + 4 * end, net, &[]);
+        assert_eq!(ran.reset_from, Some(from), "the reset began");
+        match ran.first_after_reset {
+            Some((0, _)) => {}
+            Some((pc, ir)) => {
+                wrong.push(format!("{from}: {} at {pc:#x} is left", disasm(ir)))
+            }
+            None => wrong.push(format!("{from}: nothing retires after it")),
+        }
+        if ran.halted_at.is_none_or(|at| at < from + instructions) {
+            wrong.push(format!("{from}: halts at {:?}", ran.halted_at));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "of {end} cycles, at\n{}",
+        wrong.join("\n")
+    );
 }
 
 /// Another host's write breaks a reservation (issue 1408). The program

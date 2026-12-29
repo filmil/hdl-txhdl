@@ -221,9 +221,15 @@ module flagship (
     brk <= (low_for >= 22'd2_000_000) && (low_for < 22'd2_100_000);
   end
   wire calib;
+  // The keys and the serial line, on the design's clock and held for 16
+  // cycles at least: a key that bounces can give a reset of one (issue 2281).
+  (* ASYNC_REG = "TRUE" *) reg [1:0] key_sync = 2'b11;
+  wire asked;
+  always @(posedge clk) key_sync <= {key_sync[0], ~(reset_n & key1) | brk};
+  reset_hold ask_hold (.clk(clk), .ask(key_sync[1]), .rst(asked));
   reg [1:0] core_sync = 2'b11;
   always @(posedge clk) begin
-    core_sync <= {core_sync[0], ~(reset_n & key1 & ~ui_rst & calib) | brk};
+    core_sync <= {core_sync[0], ~(~ui_rst & calib) | asked};
   end
   wire rst = core_sync[1];
 
@@ -365,11 +371,15 @@ module flagship (
   // clock manager's lock, since the halves are nothing until their
   // clocks are. Each goes through two flip-flops in its own domain, so
   // that its release lands on an edge of the clock it releases; the
-  // core's `rst` is not wired across, since it is on the core's clock
-  // (issue 509). The receive clock is the PHY's and does not run until
-  // the PHY does, so its synchroniser holds the reset from its initial
-  // value until the first edges arrive.
-  wire eth_rst_ask = ~(reset_n & key1 & eth_locked) | brk;
+  // core's `rst` is not wired across, since it waits for the memory
+  // (issue 509). `asked` is, as the serial line's pulse always was: its
+  // 16 cycles are four of the pixel clock's and twenty of the PHY's at
+  // gigabit, so neither side of a crossing misses it (issue 2281). With
+  // no clock from the memory's controller it stays high, and these
+  // resets with it. The receive clock is the PHY's and does not run
+  // until the PHY does, so its synchroniser holds the reset from its
+  // initial value until the first edges arrive.
+  wire eth_rst_ask = ~eth_locked | asked;
   (* ASYNC_REG = "TRUE" *) reg [1:0] rx_rst_sync = 2'b11;
   (* ASYNC_REG = "TRUE" *) reg [1:0] tx_rst_sync = 2'b11;
   always @(posedge rx_clk) rx_rst_sync <= {rx_rst_sync[0], eth_rst_ask};
@@ -478,7 +488,7 @@ module flagship (
   // video clock manager's lock. A press of the button therefore
   // re-runs the encoder's configuration, since the master drives the
   // chip's reset from its own (issue 509).
-  wire vid_rst_ask = ~(reset_n & key1 & vid_locked) | brk;
+  wire vid_rst_ask = ~vid_locked | asked;
   (* ASYNC_REG = "TRUE" *) reg [1:0] pix_rst_sync = 2'b11;
   always @(posedge pixclk) pix_rst_sync <= {pix_rst_sync[0], vid_rst_ask};
   wire pix_rst = pix_rst_sync[1];

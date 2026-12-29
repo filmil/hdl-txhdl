@@ -70,6 +70,7 @@ vivado_synthesis2(
         "//hdmi:scan_v",
         "//lib/board:chan_cdc",
         "//lib/board:bscan_user4",
+        "//lib/board:reset_hold",
         "//eth:eth_rgmii",
         "board/flagship.v",
         ":clk_eth.v",

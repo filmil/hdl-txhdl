@@ -170,9 +170,15 @@ module vreteno_board_ila (
     brk <= (low_for >= 22'd2_000_000) && (low_for < 22'd2_100_000);
   end
   wire calib;
+  // The keys and the serial line, on the design's clock and held for 16
+  // cycles at least: a key that bounces can give a reset of one (issue 2281).
+  (* ASYNC_REG = "TRUE" *) reg [1:0] key_sync = 2'b11;
+  wire asked;
+  always @(posedge clk) key_sync <= {key_sync[0], ~(reset_n & key1) | brk};
+  reset_hold ask_hold (.clk(clk), .ask(key_sync[1]), .rst(asked));
   reg [1:0] core_sync = 2'b11;
   always @(posedge clk) begin
-    core_sync <= {core_sync[0], ~(reset_n & key1 & ~ui_rst & calib) | brk};
+    core_sync <= {core_sync[0], ~(~ui_rst & calib) | asked};
   end
   wire rst = core_sync[1];
 

@@ -20,6 +20,7 @@ vivado_library(
         "//ddr3:hdl",
         "//lib/parts:hdl",
         "//lib/board:bscan_user4",
+        "//lib/board:reset_hold",
     ],
     tags = ["manual"],
     deps = [
