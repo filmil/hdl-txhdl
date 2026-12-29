@@ -100,12 +100,16 @@ create_generated_clock -name sd_clk -divide_by 4 \
     -source [get_pins -hierarchical -filter {NAME =~ */sd/half_reg/C}] \
     [get_ports sd_clk]
 
-# The SD Physical Layer Simplified Specification's default-speed
-# interface timing: the card takes the host's lines with a setup of
-# 5 ns and a hold of 5 ns to the rising clock (tISU, tIH), and drives
-# its own within 0 to 14 ns of the falling clock (tODLY). The traces
-# from the slot to bank 16 are a few centimetres, matched to within
-# half a nanosecond, which each bound is widened by.
+# The SD card's default-speed interface timing: the card takes the
+# host's lines with a setup and a hold of at least 5 ns about the rising
+# clock, and changes its own lines from 0 to 14 ns after the falling
+# clock. These numbers are on the waveforms of Figures 6-10 and 6-11,
+# section 6.6.6 "Bus Timing (Default)", page 207, of the SD
+# Specifications Part 1, Physical Layer Simplified Specification,
+# Version 6.00 (SD Card Association, 10 April 2017). Not every edition
+# holds them: 3.01 leaves the section blank, and 9.10 marks it removed.
+# The traces from the slot to bank 16 are a few centimetres, matched to
+# within half a nanosecond, which each bound is widened by.
 set sd_trace 0.5
 set_output_delay -clock sd_clk -max [expr {5.0 + $sd_trace}] \
     [get_ports {sd_cmd sd_dat[*]}]
