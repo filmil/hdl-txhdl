@@ -3575,7 +3575,11 @@ impl<
                     self.amo_b <= b;
                     self.wb_stop <= halting
                 },
-                _ if (self.dev_wait | amo_busy | scx_wait).to_bool() => {},
+                // What waits here for its answer stays, but not through a
+                // reset, which ends the wait and would leave it to retire
+                // in the cycle after (issue 2281).
+                _ if (!rst & (self.dev_wait | amo_busy | scx_wait))
+                    .to_bool() => {},
                 _ => {
                     self.wb_valid <= Bit::Zero;
                     self.wb_rd <= 0;

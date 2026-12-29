@@ -6,7 +6,7 @@
 
 # The asynchronous pins. The reset key, KEY1 and the serial line are
 # brought into the design's clock through two flip-flops in the top
-# (core_sync and rx_sync); the LEDs and the serial line out are levels
+# (key_sync and rx_sync); the LEDs and the serial line out are levels
 # nothing times against a clock; D02 and D03, the flash's write
 # protect and hold, are tied high.
 set_false_path -from [get_ports {reset_n key1 uart_rx}]
