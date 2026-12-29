@@ -653,16 +653,19 @@ const HAND_PLACE: [usize; 4] = [2, 0, 3, 1];
 /// A lit LED's glow on its neighbour, as a part of the step from dark to
 /// lit: what the first real film showed.
 ///
-/// The limit (issue 2297): the reader finds the LEDs' order only where,
-/// in each LED's slot of a calibration, the others are surely dark. In
-/// this model, with a glow of 0.22 on both sides the order was found but
-/// lost when the LEDs were read, and with 0.35 not found at all, so no
-/// glow was taken out. The real film, with shares of 0.16 to 0.36 that
-/// differ side to side, was read in order.
+/// A stronger glow makes a lit LED's neighbours read lit in its slot of
+/// the calibration, so that the strict rule may find no order; the rule
+/// by rise is tried then (issue 2297). `a_handheld_film_through_a_strong_glow`
+/// reads this film at 0.22, and at 0.35 names the limit.
 const GLOW: f64 = 0.12;
 
 impl HandFilm {
     fn new(leds: &Leds, times: &[f64], seed: u64) -> Self {
+        Self::glowing(leds, times, seed, GLOW)
+    }
+
+    /// The film with `glow` at the next LED.
+    fn glowing(leds: &Leds, times: &[f64], seed: u64, glow: f64) -> Self {
         let (width, height) = (480usize, 270usize);
         let mut rng = Rng(seed);
         // The board's ground, larger than the picture by the drift.
@@ -682,7 +685,7 @@ impl HandFilm {
             .collect();
         // The glow falls off so that it is GLOW at the next LED.
         let sigma2 = (LED_STEP / 1.5).powi(2);
-        let glow_amp = GLOW / (-(LED_STEP * LED_STEP) / (2.0 * sigma2)).exp();
+        let glow_amp = glow / (-(LED_STEP * LED_STEP) / (2.0 * sigma2)).exp();
         let exposure = 0.01;
         let mut pictures = Vec::with_capacity(times.len());
         for (i, &t) in times.iter().enumerate() {
@@ -820,11 +823,21 @@ fn a_glow_is_measured_and_taken_out() {
         for seed in [42, 43, 44] {
             let (s, _) = film_glowing(&leds, PHONE, secs, seed, glow);
             let r = decode(&s, SYMBOL);
-            let Some(g) = r.glow.filter(|_| r.ordered) else {
-                println!("glow {name}, seed {seed}: not ordered or no glow");
-                failed.push(format!("{name} {seed}: not ordered or no glow"));
-                continue;
+            let why = if r.calibrations == 0 {
+                Some("no calibration found".to_string())
+            } else if !r.ordered {
+                Some(format!("{} calibrations, none in order", r.calibrations))
+            } else if r.glow.is_none() {
+                Some(format!("in order by {:?}, no glow measured", r.rule))
+            } else {
+                None
             };
+            if let Some(why) = why {
+                println!("glow {name}, seed {seed}: {why}");
+                failed.push(format!("{name} {seed}: {why}"));
+                continue;
+            }
+            let g = r.glow.expect("measured");
             // The errors with their sign, measured less put in: if they
             // lean one way in every case, the choice of the purest
             // picture biases them; if both ways, it is noise.
@@ -861,10 +874,11 @@ fn a_glow_is_measured_and_taken_out() {
                 .map(|(_, l)| l.frames)
                 .sum();
             println!(
-                "glow {name}, seed {seed}: shares off by {signed:+.3} at \
-                 most, that of LED {} in LED {}, {:.3} for {:.3}, and by \
+                "glow {name}, seed {seed}, in order by {:?}: shares off by \
+                 {signed:+.3} at most, that of LED {} in LED {}, {:.3} for {:.3}, and by \
                  {:+.3} on the mean of the twelve; {frames} frames taken \
                  out, {left_frames} left in",
+                r.rule.expect("ordered"),
                 at.0,
                 at.1,
                 g[at.0][at.1],
@@ -884,6 +898,104 @@ fn a_glow_is_measured_and_taken_out() {
             "{name} {seed}: {frames} against {left_frames}"
         );
     }
+}
+
+/// A film held by hand through a glow stronger than the real film's on
+/// both sides, where the strict rule may find no order (issue 2297).
+///
+/// At 0.22 at the next LED: the LEDs are found and put in order, every
+/// line reads right, and the glow is measured within GLOW_OFF of what was
+/// put in, on the next LED, and under it on the others. The first run
+/// measured one share at 0.310 for 0.22, 0.09 off and so just inside.
+///
+/// At 0.35 it is a limit, not a pass: the first run found and followed
+/// the four but read them in no order, with one spot seven pixels where
+/// the others were nine. Only that no text is wrong is asked, every text
+/// read on any line being one some LED sent; what was found is printed.
+#[test]
+fn a_handheld_film_through_a_strong_glow() {
+    let secs = 40.0;
+    let leds = run_part(secs + 1.0, 21);
+    let (s, _) = film(&leds, PHONE, secs, 22);
+    let mut failed: Vec<String> = Vec::new();
+    for glow in [0.22, 0.35] {
+        let limit = glow > 0.3;
+        let hand = HandFilm::glowing(&leds, &s.times, 23, glow);
+        let read = track::read_film(
+            &hand,
+            &s.times,
+            SYMBOL,
+            &track::Options::default(),
+        );
+        let (r, found, _) = match read {
+            Ok(x) => x,
+            Err(e) => {
+                println!("strong glow {glow}: {e}");
+                if !limit {
+                    failed.push(format!("glow {glow}: {e}"));
+                }
+                continue;
+            }
+        };
+        println!(
+            "strong glow {glow}: {:?}, in order by {:?}, places {:?}",
+            found.method, r.rule, found.places
+        );
+        // No text wrong, whatever the order: each read on any line was
+        // sent by some LED.
+        for (k, l) in r.lines.iter().enumerate() {
+            for p in &l.payloads {
+                let sent = !p.is_empty()
+                    && leds
+                        .sent
+                        .iter()
+                        .any(|sent| sent.windows(p.len()).any(|w| w == &p[..]));
+                if !sent {
+                    failed.push(format!(
+                        "glow {glow}, line {k}: {:?} was never sent",
+                        String::from_utf8_lossy(p)
+                    ));
+                }
+            }
+            println!("  line {k}: {} frames", l.frames);
+        }
+        if limit {
+            continue;
+        }
+        if !r.ordered {
+            failed.push(format!("glow {glow}: not in order"));
+            continue;
+        }
+        let Some(g) = r.glow else {
+            failed.push(format!("glow {glow}: no glow measured"));
+            continue;
+        };
+        for j in 0..4 {
+            for k in (0..4).filter(|&k| k != j) {
+                let share = g[r.order[j]][r.order[k]];
+                let apart = HAND_PLACE[j].abs_diff(HAND_PLACE[k]);
+                println!("  line {j} in line {k}, {apart} apart: {share:.3}");
+                let want = if apart == 1 { glow } else { 0.0 };
+                if (share - want).abs() >= GLOW_OFF {
+                    failed.push(format!(
+                        "glow {glow}: line {j} in {k}: {share:.3} for {want}"
+                    ));
+                }
+            }
+        }
+        for (k, l) in r.lines.iter().enumerate() {
+            if let Err(e) = check_sent(l, &leds.sent[k]) {
+                failed.push(format!("glow {glow}, line {k}: {e}"));
+            }
+            if l.frames < 2 {
+                failed.push(format!(
+                    "glow {glow}, line {k}: {} frames",
+                    l.frames
+                ));
+            }
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
 }
 
 /// The unmixing undoes a mix that is strongly one-sided, 0.4 one way and
@@ -935,10 +1047,12 @@ fn unglow_undoes_a_one_sided_mix() {
 
 /// How far a share measured in the calibrations may be from the one put
 /// in. The camera's exposure of 20 ms, its rolling shutter and its noise
-/// move the purest picture of a slot: the first run gave 0.082 for one
-/// case, and the bound stands a little over the largest of all six. It
-/// guards against a change that makes the measuring worse; the texts
-/// read guard the rest.
+/// move the purest picture of a slot. The first run of the cases that
+/// were read in order gave a largest error of +0.082, +0.054 and −0.066,
+/// and means over the twelve shares of +0.005, +0.013 and −0.007: both
+/// ways, so noise and no bias from choosing the purest picture. The
+/// bound stands a little over the largest. It guards against a change
+/// that makes the measuring worse; the texts read guard the rest.
 const GLOW_OFF: f64 = 0.1;
 
 /// A film held by hand is followed, and its LEDs are chosen by their
@@ -954,8 +1068,9 @@ fn a_handheld_film_with_a_screen() {
         track::read_film(&hand, &s.times, SYMBOL, &track::Options::default())
             .expect("read");
     println!(
-        "handheld: {:?}, moved {} px, {} candidates, places {:?}",
-        found.method, found.moved, found.candidates, found.places
+        "handheld: {:?}, moved {} px, {} candidates, places {:?}, in \
+         order by {:?}",
+        found.method, found.moved, found.candidates, found.places, r.rule
     );
     assert_eq!(found.method, track::Method::Followed);
     assert!(r.ordered, "a calibration in order");
@@ -1266,7 +1381,6 @@ fn handheld_part(what: &str, series: &Series) -> (Report, usize, usize) {
         r.calibrations,
         if r.glow.is_some() { "taken out" } else { "not measured" }
     );
-    assert!(r.ordered, "{what}: a calibration in order");
     assert!(out >= kept, "{what}: {out} texts against {kept}");
     (r, out, kept)
 }
@@ -1296,6 +1410,7 @@ fn one_calibration_is_enough_and_does_no_harm() {
         ("second half", handheld_cut(&series, mid, f64::MAX)),
     ] {
         let (r, out, _) = handheld_part(what, &part);
+        assert!(r.ordered, "{what}: the calibration in order");
         assert_eq!(r.calibrations, 1, "{what}: one calibration");
         assert!(r.glow.is_some(), "{what}: the glow measured from it");
         assert!(out > 0, "{what}: no texts");
@@ -1332,6 +1447,12 @@ fn a_calibration_read_wrong_does_no_harm() {
         }
         let (r, _, _) =
             handheld_part(&format!("a calibration read wrong {what}"), &half);
+        // Spoiled by a half, the calibration may give no order at all,
+        // as the doc above allows; by a fifth it must still give one.
+        if by < 0.3 {
+            assert!(r.ordered, "{what}: the calibration in order");
+        }
+        println!("  {what}: in order by {:?}", r.rule);
         if let Some(g) = r.glow {
             println!("  share of line 0 in line 1 measured {:.3}", g[a][b]);
         }
