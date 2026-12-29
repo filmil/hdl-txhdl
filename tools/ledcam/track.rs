@@ -40,7 +40,9 @@
 //! When no tile shows a calibration, the reader falls back to the rule
 //! for a camera that stands still, the four widest-changing places in
 //! the unfollowed pictures, and says so.
-use super::{binarize, calibrations, decode, order_from, runs, Picture};
+use super::{
+    binarize, calibrations, decode, order_by_rise, order_from, runs, Picture,
+};
 use super::{Ranges, Report, Series, Spot, WINDOW};
 
 /// A film: its pictures, one at a time, as often as they are wanted, so
@@ -715,6 +717,9 @@ fn levels_of(
 
 /// The four candidates that show the most calibrations in order, as
 /// indices into `levels`, with how many; `None` when no four show one.
+/// The strict rule is tried over all of them first; only if it puts no
+/// four in order is `order_by_rise` tried, which a screen's letters or a
+/// lamp could pass more easily (issue 2297).
 fn choose(
     times: &[f64],
     levels: &[Vec<f32>],
@@ -725,39 +730,57 @@ fn choose(
         levels.iter().map(|l| binarize(times, l, window)).collect();
     let per: Vec<Vec<(bool, f64, f64)>> =
         states.iter().map(|s| runs(times, s)).collect();
-    let series = Series {
+    let n = levels.len();
+    let bare = Series {
         times: times.to_vec(),
         levels: Default::default(),
     };
-    let n = levels.len();
-    let mut found: Option<(usize, [usize; 4])> = None;
-    for a in 0..n {
-        for b in a + 1..n {
-            for c in b + 1..n {
-                for d in c + 1..n {
-                    let four = [a, b, c, d];
-                    let p4: [Vec<(bool, f64, f64)>; 4] =
-                        std::array::from_fn(|k| per[four[k]].clone());
-                    let cals = calibrations(&p4, symbol);
-                    if cals.is_empty() {
-                        continue;
-                    }
-                    let s4: Vec<Vec<Option<bool>>> =
-                        four.iter().map(|&k| states[k].clone()).collect();
-                    let good = cals
-                        .iter()
-                        .filter(|&&(t, _)| {
-                            order_from(&series, &s4, t, symbol).is_some()
-                        })
-                        .count();
-                    if good > 0 && found.is_none_or(|f| good > f.0) {
-                        found = Some((good, four));
+    let pass = |strict: bool| {
+        let mut found: Option<(usize, [usize; 4])> = None;
+        for a in 0..n {
+            for b in a + 1..n {
+                for c in b + 1..n {
+                    for d in c + 1..n {
+                        let four = [a, b, c, d];
+                        let p4: [Vec<(bool, f64, f64)>; 4] =
+                            std::array::from_fn(|k| per[four[k]].clone());
+                        let cals = calibrations(&p4, symbol);
+                        if cals.is_empty() {
+                            continue;
+                        }
+                        let good = if strict {
+                            let s4: Vec<Vec<Option<bool>>> = four
+                                .iter()
+                                .map(|&k| states[k].clone())
+                                .collect();
+                            cals.iter()
+                                .filter(|&&(t, _)| {
+                                    order_from(&bare, &s4, t, symbol).is_some()
+                                })
+                                .count()
+                        } else {
+                            let series = Series {
+                                times: times.to_vec(),
+                                levels: std::array::from_fn(|k| {
+                                    levels[four[k]].clone()
+                                }),
+                            };
+                            cals.iter()
+                                .filter(|&&(t, _)| {
+                                    order_by_rise(&series, t, symbol).is_some()
+                                })
+                                .count()
+                        };
+                        if good > 0 && found.is_none_or(|f| good > f.0) {
+                            found = Some((good, four));
+                        }
                     }
                 }
             }
         }
-    }
-    found
+        found
+    };
+    pass(true).or_else(|| pass(false))
 }
 
 /// The window for the fine shift: the box of the four spots, widened on
