@@ -1033,6 +1033,25 @@ waveform(
     ],
 )
 
+# The characters of a recovered line put in order: the line comes in order
+# in the second position, and a frame. Issue 2312.
+waveform(
+    name = "lineorder",
+    example = "//lib/examples:ex_lineorder",
+    lowered = ("line_order", "line_order"),
+    from_tick = 20,
+    until = 40,
+    signals = [
+        "//clocks/clk=>clk",
+        "//data=>data",
+        "//k=>k",
+        "//line_valid=>line_valid",
+        "//line_data=>line_data",
+        "//line_k=>line_k",
+        "//turn=>turn",
+    ],
+)
+
 # The RISC-V debug transport on the cable's clock, one tunneled scan of
 # the instruction register as OpenOCD frames it. Issue 154.
 waveform(
@@ -1262,6 +1281,8 @@ latex_document(
         ":remote_timing",
         ":boardlink_run",
         ":boardlink_timing",
+        ":lineorder_run",
+        ":lineorder_timing",
         ":hostlink_run",
         ":hostlink_timing",
         ":streamlink_run",
