@@ -197,6 +197,25 @@ fn film(
     seconds: f64,
     seed: u64,
 ) -> (Series, Vec<f64>) {
+    film_glowing(leds, cam, seconds, seed, &NO_GLOW)
+}
+
+/// No LED's light in another's level.
+const NO_GLOW: [[f64; 4]; 4] = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+    [0.0, 0.0, 0.0, 1.0],
+];
+
+/// `film`, with a part `glow[j][m]` of LED j's light in LED m's level.
+fn film_glowing(
+    leds: &Leds,
+    cam: Camera,
+    seconds: f64,
+    seed: u64,
+    glow: &[[f64; 4]; 4],
+) -> (Series, Vec<f64>) {
     let mut rng = Rng(seed);
     let mut s = Series::default();
     let mut even = Vec::new();
@@ -220,11 +239,14 @@ fn film(
         let levels = if let (true, Some(l)) = (rng.unit() < cam.repeat, last) {
             l
         } else {
-            std::array::from_fn(|k| {
+            let on: [f64; 4] = std::array::from_fn(|k| {
                 let at = t + k as f64 * cam.roll;
-                let on = leds.lit(k, at - cam.exposure, at);
+                leds.lit(k, at - cam.exposure, at)
+            });
+            std::array::from_fn(|m| {
+                let light: f64 = (0..4).map(|j| glow[j][m] * on[j]).sum();
                 let v =
-                    gain * (0.1 + 0.8 * on) + 0.8 * cam.noise * rng.normal();
+                    gain * (0.1 + 0.8 * light) + 0.8 * cam.noise * rng.normal();
                 v as f32
             })
         };
@@ -630,6 +652,13 @@ const LED_R: f64 = 2.5;
 const HAND_PLACE: [usize; 4] = [2, 0, 3, 1];
 /// A lit LED's glow on its neighbour, as a part of the step from dark to
 /// lit: what the first real film showed.
+///
+/// The limit (issue 2297): the reader finds the LEDs' order only where,
+/// in each LED's slot of a calibration, the others are surely dark. In
+/// this model, with a glow of 0.22 on both sides the order was found but
+/// lost when the LEDs were read, and with 0.35 not found at all, so no
+/// glow was taken out. The real film, with shares of 0.16 to 0.36 that
+/// differ side to side, was read in order.
 const GLOW: f64 = 0.12;
 
 impl HandFilm {
@@ -758,6 +787,160 @@ impl track::Film for HandFilm {
     }
 }
 
+/// The share of each LED in each other's level that the reader measured
+/// in the real film's two calibrations, `[j][m]` that of LED j in LED m.
+const REAL_GLOW: [[f64; 4]; 4] = [
+    [1.0, 0.25, 0.06, 0.09],
+    [0.17, 1.0, 0.36, 0.13],
+    [0.06, 0.16, 1.0, 0.20],
+    [0.03, 0.05, 0.18, 1.0],
+];
+
+/// The real film's shares turned end for end, so that the larger lie on
+/// the other side, and a test does not rest on one film's numbers.
+const OTHER_GLOW: [[f64; 4]; 4] = [
+    [1.0, 0.18, 0.05, 0.03],
+    [0.20, 1.0, 0.16, 0.06],
+    [0.13, 0.36, 1.0, 0.17],
+    [0.09, 0.06, 0.25, 1.0],
+];
+
+/// Levels filmed with each glow and several noise seeds: the glow the
+/// reader measures in the calibrations is the one put in, every line is
+/// read right, and more frames come with it taken out than left in.
+#[test]
+fn a_glow_is_measured_and_taken_out() {
+    let secs = 60.0;
+    let leds = run_part(secs + 1.0, 41);
+    // Every case is read and printed before any is judged, so that a
+    // failure shows all six.
+    let mut cases = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    for (name, glow) in [("real", &REAL_GLOW), ("other", &OTHER_GLOW)] {
+        for seed in [42, 43, 44] {
+            let (s, _) = film_glowing(&leds, PHONE, secs, seed, glow);
+            let r = decode(&s, SYMBOL);
+            let Some(g) = r.glow.filter(|_| r.ordered) else {
+                println!("glow {name}, seed {seed}: not ordered or no glow");
+                failed.push(format!("{name} {seed}: not ordered or no glow"));
+                continue;
+            };
+            // The errors with their sign, measured less put in: if they
+            // lean one way in every case, the choice of the purest
+            // picture biases them; if both ways, it is noise.
+            let (mut worst, mut at, mut sum) = (0.0f64, (0, 0), 0.0f64);
+            for j in 0..4 {
+                for m in (0..4).filter(|&m| m != j) {
+                    let e = g[j][m] - glow[j][m];
+                    sum += e;
+                    if e.abs() > worst {
+                        (worst, at) = (e.abs(), (j, m));
+                    }
+                }
+            }
+            let signed = g[at.0][at.1] - glow[at.0][at.1];
+            let mut frames = 0;
+            for (k, l) in r.lines.iter().enumerate() {
+                if let Err(e) = check_sent(l, &leds.sent[k]) {
+                    failed.push(format!("{name} {seed}, line {k}: {e}"));
+                }
+                if l.frames < 2 {
+                    failed.push(format!(
+                        "{name} {seed}, line {k}: {} frames",
+                        l.frames
+                    ));
+                }
+                frames += l.frames;
+            }
+            let left = decode_at(&s, SYMBOL, true, false);
+            let left_frames: usize = left
+                .lines
+                .iter()
+                .enumerate()
+                .filter(|(k, l)| check_sent(l, &leds.sent[*k]).is_ok())
+                .map(|(_, l)| l.frames)
+                .sum();
+            println!(
+                "glow {name}, seed {seed}: shares off by {signed:+.3} at \
+                 most, that of LED {} in LED {}, {:.3} for {:.3}, and by \
+                 {:+.3} on the mean of the twelve; {frames} frames taken \
+                 out, {left_frames} left in",
+                at.0,
+                at.1,
+                g[at.0][at.1],
+                glow[at.0][at.1],
+                sum / 12.0
+            );
+            cases.push((name, seed, worst, frames, left_frames));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+    for (name, seed, worst, frames, left_frames) in cases {
+        assert!(worst < GLOW_OFF, "{name} {seed}: shares off by {worst:.3}");
+        // More frames with the glow taken out than with it left in:
+        // the first run read 27 against 5.
+        assert!(
+            frames > left_frames,
+            "{name} {seed}: {frames} against {left_frames}"
+        );
+    }
+}
+
+/// The unmixing undoes a mix that is strongly one-sided, 0.4 one way and
+/// nothing the other, so that a transposed or scaled inverse would show:
+/// levels mixed by it come back as they were. A mix too near singular is
+/// refused.
+#[test]
+fn unglow_undoes_a_one_sided_mix() {
+    let mut shares = NO_GLOW;
+    shares[0][1] = 0.4;
+    shares[1][2] = 0.4;
+    shares[2][3] = 0.4;
+    let dark = [0.1, 0.12, 0.08, 0.11];
+    let own: [Vec<f32>; 4] = [
+        vec![0.0, 0.8, 0.0, 0.8],
+        vec![0.0, 0.0, 0.7, 0.7],
+        vec![0.6, 0.0, 0.0, 0.6],
+        vec![0.0, 0.5, 0.5, 0.0],
+    ];
+    let mixed = Series {
+        times: vec![0.0, 0.1, 0.2, 0.3],
+        levels: std::array::from_fn(|m| {
+            (0..4)
+                .map(|i| {
+                    let light: f64 =
+                        (0..4).map(|j| shares[j][m] * own[j][i] as f64).sum();
+                    (dark[m] + light) as f32
+                })
+                .collect()
+        }),
+    };
+    let back = unglow(&mixed, &shares, &dark).expect("undone");
+    for m in 0..4 {
+        for i in 0..4 {
+            let want = dark[m] as f32 + own[m][i];
+            assert!(
+                (back.levels[m][i] - want).abs() < 1e-5,
+                "LED {m}, picture {i}: {} for {want}",
+                back.levels[m][i]
+            );
+        }
+    }
+    // Two LEDs each wholly in the other: no inverse.
+    let mut singular = NO_GLOW;
+    singular[0][1] = 1.0;
+    singular[1][0] = 1.0;
+    assert!(unglow(&mixed, &singular, &dark).is_none());
+}
+
+/// How far a share measured in the calibrations may be from the one put
+/// in. The camera's exposure of 20 ms, its rolling shutter and its noise
+/// move the purest picture of a slot: the first run gave 0.082 for one
+/// case, and the bound stands a little over the largest of all six. It
+/// guards against a change that makes the measuring worse; the texts
+/// read guard the rest.
+const GLOW_OFF: f64 = 0.1;
+
 /// A film held by hand is followed, and its LEDs are chosen by their
 /// calibration from among the letters of a screen and steady lights;
 /// the rule for a camera that stands still reads next to nothing of it.
@@ -776,6 +959,24 @@ fn a_handheld_film_with_a_screen() {
     );
     assert_eq!(found.method, track::Method::Followed);
     assert!(r.ordered, "a calibration in order");
+    // The glow is measured: GLOW on the next LED on the board, and next
+    // to nothing on the others.
+    let g = r.glow.expect("the glow measured");
+    for j in 0..4 {
+        for k in (0..4).filter(|&k| k != j) {
+            let share = g[r.order[j]][r.order[k]];
+            let apart = HAND_PLACE[j].abs_diff(HAND_PLACE[k]);
+            println!("handheld glow of line {j} in line {k}, {apart} apart: {share:.3}");
+            if apart == 1 {
+                assert!(
+                    (share - GLOW).abs() < 0.08,
+                    "line {j} in {k}: {share:.3}"
+                );
+            } else {
+                assert!(share < 0.08, "line {j} in {k}: {share:.3}");
+            }
+        }
+    }
     // The film drifts by more than an LED is wide, and the four places
     // are the row of LEDs: on one line, LED_STEP apart.
     assert!(found.moved >= 10, "moved only {} px", found.moved);
@@ -990,13 +1191,14 @@ fn a_red_led_is_read_by_its_colour() {
 const HANDHELD_RED: &str = include_str!("testdata/handheld-red-levels.txt");
 
 /// The fewest texts the levels of the real film must give: a little
-/// under the 20 that the reader read from them.
-const HANDHELD_FLOOR: usize = 18;
+/// under the 28 that the reader read from them with the glow taken out,
+/// all there are. With it left in, it read 20. The way the glow is
+/// measured was worked out on this same film, though from its
+/// calibrations and not from its texts.
+const HANDHELD_FLOOR: usize = 26;
 
-/// The real film's levels decode to the texts the board sent, each with
-/// its own LED's digit and the counts rising, and none wrong.
-#[test]
-fn a_real_handheld_film_in_red() {
+/// The real film's levels, as a series in line order.
+fn handheld_red() -> Series {
     let mut times = Vec::new();
     let mut levels: [Vec<f32>; 4] = Default::default();
     for (n, line) in HANDHELD_RED.lines().enumerate() {
@@ -1007,8 +1209,12 @@ fn a_real_handheld_film_in_red() {
             levels[k].push(f[k + 1].parse::<f32>().expect("a level"));
         }
     }
-    let r = decode(&Series { times, levels }, SYMBOL);
-    assert!(r.ordered, "a calibration in order");
+    Series { times, levels }
+}
+
+/// The texts of a reading of the real film, counted: each must be its
+/// own LED's digit and a count above the one before, or the test fails.
+fn handheld_texts(r: &Report, what: &str) -> usize {
     let mut texts = 0;
     for (k, l) in r.lines.iter().enumerate() {
         let mut last: Option<u8> = None;
@@ -1017,17 +1223,119 @@ fn a_real_handheld_film_in_red() {
             let count = text
                 .strip_prefix(&format!("L{k} "))
                 .and_then(|c| u8::from_str_radix(c, 16).ok())
-                .unwrap_or_else(|| panic!("line {k}: {text:?} is wrong"));
+                .unwrap_or_else(|| {
+                    panic!("{what}, line {k}: {text:?} is wrong")
+                });
             assert!(
                 last.is_none_or(|n| count > n),
-                "line {k}: {count:02x} after {last:?}"
+                "{what}, line {k}: {count:02x} after {last:?}"
             );
             last = Some(count);
             texts += 1;
         }
+    }
+    texts
+}
+
+/// The real film's levels decode to the texts the board sent, each with
+/// its own LED's digit and the counts rising, and none wrong.
+#[test]
+fn a_real_handheld_film_in_red() {
+    let series = handheld_red();
+    let r = decode(&series, SYMBOL);
+    assert!(r.ordered, "a calibration in order");
+    println!("real film, glow measured: {:?}", r.glow);
+    assert!(r.glow.is_some(), "the glow measured in the calibrations");
+    let left = decode_at(&series, SYMBOL, true, false);
+    let left_texts = handheld_texts(&left, "glow left in");
+    for (k, l) in r.lines.iter().enumerate() {
         println!("real film, line {k}: {} texts", l.payloads.len());
     }
+    let texts = handheld_texts(&r, "glow taken out");
+    println!("real film: {texts} texts, {left_texts} with the glow left in");
     assert!(texts >= HANDHELD_FLOOR, "{texts} texts");
+}
+
+/// A part of the real film, read with the glow taken out and left in: the first must give no fewer texts, and none wrong.
+fn handheld_part(what: &str, series: &Series) -> (Report, usize, usize) {
+    let r = decode(series, SYMBOL);
+    let left = decode_at(series, SYMBOL, true, false);
+    let (out, kept) = (handheld_texts(&r, what), handheld_texts(&left, what));
+    println!(
+        "{what}: {} calibrations, glow {}, {out} texts taken out, {kept} left in",
+        r.calibrations,
+        if r.glow.is_some() { "taken out" } else { "not measured" }
+    );
+    assert!(r.ordered, "{what}: a calibration in order");
+    assert!(out >= kept, "{what}: {out} texts against {kept}");
+    (r, out, kept)
+}
+
+fn handheld_cut(series: &Series, from: f64, to: f64) -> Series {
+    let idx: Vec<usize> = (0..series.times.len())
+        .filter(|&i| (from..to).contains(&series.times[i]))
+        .collect();
+    Series {
+        times: idx.iter().map(|&i| series.times[i]).collect(),
+        levels: std::array::from_fn(|k| {
+            idx.iter().map(|&i| series.levels[k][i]).collect()
+        }),
+    }
+}
+
+/// Each half of the real film holds one calibration: the glow is then
+/// measured from that one alone, and neither half reads worse for it.
+#[test]
+fn one_calibration_is_enough_and_does_no_harm() {
+    let series = handheld_red();
+    let at = decode_at(&series, SYMBOL, true, false).calibrations_at;
+    assert_eq!(at.len(), 2, "two calibrations in the film: {at:?}");
+    let mid = (at[0] + at[1]) / 2.0;
+    for (what, part) in [
+        ("first half", handheld_cut(&series, 0.0, mid)),
+        ("second half", handheld_cut(&series, mid, f64::MAX)),
+    ] {
+        let (r, out, _) = handheld_part(what, &part);
+        assert_eq!(r.calibrations, 1, "{what}: one calibration");
+        assert!(r.glow.is_some(), "{what}: the glow measured from it");
+        assert!(out > 0, "{what}: no texts");
+    }
+}
+
+/// A calibration read wrong: in the second half, with its one
+/// calibration, the next LED is made to rise with the first in the
+/// first's slot. By half the first's rise, more than any glow seen, the
+/// share is over GLOW_MAX or the order is lost, and nothing is taken
+/// out. By a fifth, the share is measured wrong but taken, and the
+/// unmixing runs on it. Either way the film must read no worse than
+/// with the glow left in.
+#[test]
+fn a_calibration_read_wrong_does_no_harm() {
+    let series = handheld_red();
+    let at = decode_at(&series, SYMBOL, true, false).calibrations_at;
+    let mut half = handheld_cut(&series, (at[0] + at[1]) / 2.0, f64::MAX);
+    let plain = decode_at(&half, SYMBOL, true, false);
+    assert!(plain.ordered, "the half's calibration in order");
+    let (a, b) = (plain.order[0], plain.order[1]);
+    let start =
+        plain.calibrations_at[0] + plain.symbol * (CAL_ON + CAL_OFF) as f64;
+    let dark = half.levels[a].iter().copied().fold(f32::MAX, f32::min);
+    let clean = half.clone();
+    for (what, by) in [("by a half", 0.5f32), ("by a fifth", 0.2)] {
+        half = clean.clone();
+        for i in 0..half.times.len() {
+            let t = half.times[i];
+            if (start - plain.symbol..start + plain.symbol * 3.0).contains(&t) {
+                let rise = (half.levels[a][i] - dark).max(0.0);
+                half.levels[b][i] += by * rise;
+            }
+        }
+        let (r, _, _) =
+            handheld_part(&format!("a calibration read wrong {what}"), &half);
+        if let Some(g) = r.glow {
+            println!("  share of line 0 in line 1 measured {:.3}", g[a][b]);
+        }
+    }
 }
 
 /// The board's design, `LedBoard`, run for `seconds`: its LEDs as the

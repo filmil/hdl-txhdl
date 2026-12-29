@@ -27,7 +27,8 @@
 //! chooses the LEDs by their calibration, as `track` says, and prints
 //! where it looked; `OUT/places.pgm` is the first picture with the four
 //! places marked, and `OUT/levels.txt` each picture's time and the four
-//! levels read. The pictures are read a few times over, one at a time,
+//! levels read, in line order, as read: before any glow is taken out,
+//! which happens only in the decoding. The pictures are read a few times over, one at a time,
 //! so a long video in pictures does not have to fit in memory. Colour
 //! pictures (PPM) are best: the reader tries grey, red, green and blue
 //! by itself and says which it read by; `--colour` tries only one.
@@ -316,6 +317,10 @@ pub struct Report {
     pub ordered: bool,
     /// For each line, the index of the series it was read from.
     pub order: [usize; 4],
+    /// Each series' share in each other's level, `glow[j][k]` that of
+    /// series j in series k, as the calibrations measured it, when the
+    /// levels were read again with it taken out.
+    pub glow: Option<[[f64; 4]; 4]>,
 }
 
 /// The threshold follows the lowest and highest level within this many
@@ -521,14 +526,208 @@ fn order_from(
 
 /// Decodes four LEDs' brightness over time.
 pub fn decode(series: &Series, symbol: f64) -> Report {
-    decode_at(series, symbol, true)
+    decode_at(series, symbol, true, true)
+}
+
+/// A share of a lit LED in its neighbour's level larger than this is
+/// not glow, but a picture that falls across two slots: the real film's
+/// shares to the neighbours were 0.16 to 0.36.
+const GLOW_MAX: f64 = 0.6;
+
+/// How much of each LED's light falls in each other's level, from the
+/// calibrations that put the LEDs in order. In LED j's own slot, of the
+/// pictures that show it the brightest of the four, the one where the
+/// others rise least with it gives j's rise and theirs over the levels
+/// of the calibration's dark stretch; `shares[j][k]` is k's rise over
+/// j's. Each share is the median over the calibrations, and the dark
+/// levels with it. Measured on the film itself, one LED lit at a time,
+/// so nothing is fitted to the texts (issue 2283).
+#[allow(clippy::type_complexity)]
+fn glow(
+    series: &Series,
+    states: &[Vec<Option<bool>>],
+    cals: &[(f64, f64)],
+    symbol: f64,
+) -> Option<([[f64; 4]; 4], [f64; 4])> {
+    let mut seen: [[Vec<f64>; 4]; 4] = Default::default();
+    let mut darks: [Vec<f64>; 4] = Default::default();
+    let within = |a: f64, b: f64| {
+        (0..series.times.len())
+            .filter(move |&i| (a..=b).contains(&series.times[i]))
+    };
+    for &(at, _) in cals {
+        let Some(order) = order_from(series, states, at, symbol) else {
+            continue;
+        };
+        // The dark stretch, less a symbol at each end for the edges.
+        let dark: Vec<usize> = within(
+            at + symbol * (CAL_ON + 1) as f64,
+            at + symbol * (CAL_ON + CAL_OFF - 1) as f64,
+        )
+        .collect();
+        if dark.is_empty() {
+            continue;
+        }
+        let d: [f64; 4] = std::array::from_fn(|m| {
+            dark.iter()
+                .map(|&i| series.levels[m][i] as f64)
+                .sum::<f64>()
+                / dark.len() as f64
+        });
+        let mut rows = [[0.0; 4]; 4];
+        let mut all = true;
+        for (k, &j) in order.iter().enumerate() {
+            let start = at + symbol * (CAL_ON + CAL_OFF + CAL_EACH * k) as f64;
+            let best = within(
+                start - symbol / 2.0,
+                start + symbol * (CAL_EACH as f64 + 0.5),
+            )
+            .filter_map(|i| {
+                let v: [f64; 4] =
+                    std::array::from_fn(|m| series.levels[m][i] as f64 - d[m]);
+                // Only a picture that shows j lit, not one at the slot's
+                // edge where noise alone puts j above the others.
+                let brightest = (0..4).all(|m| v[m] <= v[j]);
+                let lit = states[j][i] == Some(true);
+                (brightest && lit && v[j] > 0.0).then(|| {
+                    let s: [f64; 4] = std::array::from_fn(|m| v[m] / v[j]);
+                    let worst = (0..4)
+                        .filter(|&m| m != j)
+                        .map(|m| s[m])
+                        .fold(f64::MIN, f64::max);
+                    (worst, s)
+                })
+            })
+            .min_by(|a, b| a.0.partial_cmp(&b.0).expect("finite"));
+            match best {
+                Some((_, s)) => rows[j] = s,
+                None => all = false,
+            }
+        }
+        if !all {
+            continue;
+        }
+        for j in 0..4 {
+            for m in 0..4 {
+                seen[j][m].push(rows[j][m]);
+            }
+            darks[j].push(d[j]);
+        }
+    }
+    if darks[0].is_empty() {
+        return None;
+    }
+    // The median, and of an even count the mean of the middle two, so
+    // that of two calibrations neither outweighs the other.
+    let median = |v: &[f64]| {
+        let mut v = v.to_vec();
+        v.sort_by(|a, b| a.partial_cmp(b).expect("finite"));
+        let h = v.len() / 2;
+        if v.len().is_multiple_of(2) {
+            (v[h - 1] + v[h]) / 2.0
+        } else {
+            v[h]
+        }
+    };
+    let mut shares = [[0.0; 4]; 4];
+    for j in 0..4 {
+        for m in 0..4 {
+            shares[j][m] = if j == m {
+                1.0
+            } else {
+                median(&seen[j][m]).max(0.0)
+            };
+            if shares[j][m] > GLOW_MAX && j != m {
+                return None;
+            }
+        }
+    }
+    Some((shares, std::array::from_fn(|m| median(&darks[m]))))
+}
+
+/// The smallest pivot the unmixing takes: a mix nearer singular than
+/// this would turn the pictures' noise into large swings, and is not
+/// taken out at all. The real film's mix has pivots of 0.94 and more.
+const PIVOT_MIN: f64 = 0.3;
+
+/// The inverse of the mix, `a[m][j] = shares[j][m]`, by Gauss-Jordan
+/// with partial pivoting, or None where a pivot is under `PIVOT_MIN`.
+fn unmix(shares: &[[f64; 4]; 4]) -> Option<[[f64; 4]; 4]> {
+    let mut a: [[f64; 8]; 4] = std::array::from_fn(|m| {
+        let mut r = [0.0; 8];
+        for j in 0..4 {
+            r[j] = shares[j][m];
+        }
+        r[4 + m] = 1.0;
+        r
+    });
+    for c in 0..4 {
+        let p = (c..4)
+            .max_by(|&x, &y| {
+                a[x][c].abs().partial_cmp(&a[y][c].abs()).expect("finite")
+            })
+            .expect("a row");
+        if !a[p][c].is_finite() || a[p][c].abs() < PIVOT_MIN {
+            return None;
+        }
+        a.swap(c, p);
+        let d = a[c][c];
+        for q in 0..8 {
+            a[c][q] /= d;
+        }
+        for r in 0..4 {
+            if r != c {
+                let f = a[r][c];
+                for q in 0..8 {
+                    a[r][q] -= f * a[c][q];
+                }
+            }
+        }
+    }
+    Some(std::array::from_fn(|m| {
+        std::array::from_fn(|q| a[m][4 + q])
+    }))
+}
+
+/// The levels with the glow taken out: each picture's rises over the
+/// dark levels are the LEDs' own light mixed by the shares, and the
+/// mix is undone with its inverse; None where the mix is too near
+/// singular to undo.
+fn unglow(
+    series: &Series,
+    shares: &[[f64; 4]; 4],
+    dark: &[f64; 4],
+) -> Option<Series> {
+    let inv = unmix(shares)?;
+    let mut levels: [Vec<f32>; 4] = Default::default();
+    for i in 0..series.times.len() {
+        let y: [f64; 4] =
+            std::array::from_fn(|m| series.levels[m][i] as f64 - dark[m]);
+        for j in 0..4 {
+            let x: f64 = (0..4).map(|m| inv[j][m] * y[m]).sum();
+            levels[j].push((x + dark[j]) as f32);
+        }
+    }
+    Some(Series {
+        times: series.times.clone(),
+        levels,
+    })
 }
 
 /// `decode` with one symbol time. When the calibrations measure one far
 /// from it, the pictures are read once more with the measured one, from
 /// the start, since the thresholds and the calibrations were found with
 /// the first; never a third time.
-fn decode_at(series: &Series, symbol: f64, again: bool) -> Report {
+///
+/// With `unglow_too`, when a calibration puts the LEDs in order, the
+/// share of each in the others' levels is measured there and taken out,
+/// and the levels are read once more without it.
+fn decode_at(
+    series: &Series,
+    symbol: f64,
+    again: bool,
+    unglow_too: bool,
+) -> Report {
     let window = symbol * WINDOW;
     let states: Vec<Vec<Option<bool>>> = series
         .levels
@@ -554,7 +753,7 @@ fn decode_at(series: &Series, symbol: f64, again: bool) -> Report {
         // taken only where it is far off.
         if (m - symbol).abs() > symbol * FAR {
             if again {
-                return decode_at(series, m, false);
+                return decode_at(series, m, false, unglow_too);
             }
             report.symbol = m;
         }
@@ -568,6 +767,23 @@ fn decode_at(series: &Series, symbol: f64, again: bool) -> Report {
     report.order = order;
     for (k, &spot) in order.iter().enumerate() {
         report.lines[k] = decode_line(&per[spot], &series.times, sym);
+    }
+    // The glow taken out, and the levels read again. That reading is
+    // kept only if it still puts the LEDs in order and finds no fewer
+    // calibrations: a guard against a calibration read so wrong that it
+    // spoils them. It does not compare the texts read, which would be
+    // choosing by them; a share measured wrong but under GLOW_MAX that
+    // keeps the calibrations may still read worse.
+    if unglow_too && report.ordered {
+        if let Some((shares, dark)) = glow(series, &states, &cals, sym) {
+            if let Some(clear) = unglow(series, &shares, &dark) {
+                let mut r = decode_at(&clear, sym, false, false);
+                if r.ordered && r.calibrations >= report.calibrations {
+                    r.glow = Some(shares);
+                    return r;
+                }
+            }
+        }
     }
     report
 }
@@ -912,6 +1128,24 @@ fn run() -> Result<(), String> {
         }
     }
     println!("calibrations {}, symbol {:.4} s", r.calibrations, r.symbol);
+    if let Some(g) = &r.glow {
+        // In line order: the share of line j's LED in line k's level.
+        let o = r.order;
+        let rows: Vec<String> = (0..4)
+            .map(|j| {
+                (0..4)
+                    .filter(|&k| k != j)
+                    .map(|k| format!("{k} {:.2}", g[o[j]][o[k]]))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            })
+            .map(|t| format!("[{t}]"))
+            .collect();
+        println!(
+            "glow taken out, each line's share in the others: {}",
+            rows.join(" ")
+        );
+    }
     for (k, l) in r.lines.iter().enumerate() {
         let f = Path::new(out).join(format!("line{k}.bin"));
         std::fs::write(&f, &l.bytes)
