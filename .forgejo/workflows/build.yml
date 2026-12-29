@@ -19,6 +19,17 @@ on:
     - cron: '17 * * * *'
   workflow_dispatch:
 
+# A new run of a pull request cancels the one before it, and nothing else
+# cancels a build. By the forge's default an hourly run counts as a push,
+# and cancels the hourly run before it, also when main has not moved: a
+# build of main that takes over an hour never ended (#2318).
+#
+# There is no `group`, so no run waits for another, only for a free runner,
+# and a third does not take the place of a second that waits. Two builds of
+# main can so have both big runners for a time.
+concurrency:
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # What to build, as a JSON list for the matrix below. For a pull
   # request it is ["pr"], the pull request itself, and the job ends there.
@@ -83,6 +94,10 @@ jobs:
     # The big runners only, eph2 and eph4 (serving#135): one build of the
     # tree peaks at about 30 GiB, more than eph1's runner has (#1792).
     runs-on: big
+    # For a build that hangs, which would hold its runner for the 6 hours
+    # the runner itself allows. The longest of a pull request took 56
+    # minutes, and one of main was cancelled at 60 with work left (#2318).
+    timeout-minutes: 150
     steps:
       # Every run records how long its steps took and how much Bazel ran
       # (#940): each step below writes the time it ended, and the last
