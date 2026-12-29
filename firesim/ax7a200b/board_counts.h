@@ -103,23 +103,34 @@ inline std::string report(const Counts &before, const Counts &after) {
          std::to_string(lost) + " times";
 }
 
-// What the board says of `sent` frames that were meant to be too many for it:
-// some were dropped for want of room, and nothing else was lost. With those,
-// one line; if it is not so, the line is a warning.
+// What the board counted of `sent` frames that were meant to be too many for
+// it, in one line. Wanted is that some were dropped for want of room and that
+// nothing else was lost; if it is not so, the line is a warning with all of the
+// counts. `before` has to be there.
 inline std::string on_purpose(const Counts &before, const Counts &after,
                               int sent) {
-  const int room = static_cast<uint16_t>(after.room - before.room);
-  const bool rest = after.there && after.check == before.check &&
-                    after.size == before.size && after.lost == before.lost;
-  const std::string said =
-      "of " + std::to_string(sent) +
-      " frames sent to be too many, the board dropped " + std::to_string(room) +
-      " for want of room";
-  if (!before.there || !rest || room < 1 || room > sent) {
-    return "WARNING: " + said + "; wanted were 1 to " + std::to_string(sent) +
-           ", with the other counts as they were";
+  const std::string frames =
+      std::to_string(sent) + " frames sent to be too many";
+  if (!after.there) {
+    return "WARNING: the board's counts could not be read after " + frames;
   }
-  return said + ", and the other counts are as they were";
+  const auto since = [](uint16_t a, uint16_t b) {
+    return static_cast<uint16_t>(b - a);
+  };
+  const uint16_t room = since(before.room, after.room);
+  const uint16_t check = since(before.check, after.check);
+  const uint16_t size = since(before.size, after.size);
+  const uint16_t lost = since(before.lost, after.lost);
+  const std::string said = "of " + frames + ", the board dropped " +
+                           std::to_string(room) + " for want of room";
+  if (room < 1 || room > sent || check || size || lost) {
+    return "WARNING: " + said + ", " + std::to_string(check) +
+           " for a bad check and " + std::to_string(size) +
+           " for their size, and lost the PHY's clock " +
+           std::to_string(lost) + " times; wanted were 1 to " +
+           std::to_string(sent) + " for want of room and nothing else";
+  }
+  return said + " and lost nothing else";
 }
 
 } // namespace board_counts

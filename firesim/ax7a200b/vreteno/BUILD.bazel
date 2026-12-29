@@ -57,7 +57,7 @@ genrule(
     srcs = ["script.txt"],
     outs = ["wrong_script.txt"],
     cmd = "awk '{l[NR] = $$0} $$1 == \"want\" {w = NR} " +
-          "END {split(l[w], n); l[w] = n[1] \" \" (n[2] + 1) % 65536 \" \" n[3]; " +
+          "END {if (!w) exit 1; split(l[w], n); l[w] = n[1] \" \" (n[2] + 1) % 65536 \" \" n[3]; " +
           "for (i = 1; i <= NR; i++) print l[i]}' $< > $@",
     visibility = ["//firesim/ax7a200b:__pkg__"],
 )
@@ -155,5 +155,5 @@ verilator_cc_library(
     ],
 ) for name, script, args in [
     ("vreteno_sim_test", "script.txt", []),
-    ("vreteno_wrong_sim_test", "wrong_script.txt", ["+wrong"]),
+    ("vreteno_wrong_sim_test", "wrong_script.txt", ["+wrong=1"]),
 ]]

@@ -69,7 +69,7 @@ For each, the design's own Rust run writes the script that the host follows, in 
 Vreteno's holds a reset for two cycles at least (#2281), and is for one program, `hello`.
 The script and the bitstream have to hold the same build of that program.
 So `//firesim/ax7a200b:vreteno_board` packs both, with the host's program and their hashes, into one archive.
-`wrong_script.txt` in it has one wanted value changed: a run with it has to report exactly one wrong value, which shows that the host compares.
+`wrong_script.txt` in it has one wanted value changed: a run with it has to report exactly one wrong value and end with an error, which shows that the host compares.
 
 Milestone 2's streams have their path over frames (#1984).
 FireSim's driver moves a CPU-managed stream with `cpu_managed_axi4_read` and `cpu_managed_axi4_write`, on `FPGATop`'s 128-bit AXI4 port.
@@ -119,6 +119,8 @@ Each has 16 bits and wraps, so a run that loses more than 65,535 frames of one k
 A bitstream from before #2259 has no counts, and the driver says so.
 `+drop=64` loses some frames on purpose before the run, to see the first count move: 64 of the longest frames in a row, of a kind that nothing on the board takes.
 The driver prints how many the board dropped, which depends on the gaps between them, and warns if it was none or if another count moved.
+On a bitstream without the counts, `+drop` ends the program.
+No board has been seen to take such a burst yet.
 
 Linux boots on the Rocket design (#2015).
 `//firesim/ax7a200b/linux:rocket_linux` is one ELF: OpenSBI 1.6, with Linux 6.18.55 inside it and a BusyBox initramfs inside that.

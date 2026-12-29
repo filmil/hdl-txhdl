@@ -72,27 +72,45 @@ int main() {
   expect(has(said, "clock 1 times"), "the clock's difference");
 
   // A loss on purpose: some dropped for want of room, and nothing else.
-  Counts after = before;
-  after.room += 40;
-  expect(!has(on_purpose(before, after, 64), "WARNING") &&
-             has(on_purpose(before, after, 64), "dropped 40 for want"),
-         "40 of 64 dropped");
+  const auto dropped = [&](int n) {
+    Counts c = before;
+    c.room = static_cast<uint16_t>(c.room + n);
+    return c;
+  };
+  for (int n : {1, 40, 64}) {
+    expect(on_purpose(before, dropped(n), 64) ==
+               "of 64 frames sent to be too many, the board dropped " +
+                   std::to_string(n) +
+                   " for want of room and lost nothing else",
+           "a loss on purpose");
+  }
   Counts wrapped = before;
   wrapped.room = 0xffff;
-  expect(!has(on_purpose(wrapped, before, 64), "WARNING") &&
-             has(on_purpose(wrapped, before, 64), "dropped 4 for want"),
+  expect(on_purpose(wrapped, before, 64) == on_purpose(before, dropped(4), 64),
          "a count that wrapped, on purpose");
   expect(has(on_purpose(before, before, 64), "WARNING"), "none dropped");
-  expect(has(on_purpose(before, after, 39), "WARNING"), "more than were sent");
-  for (uint16_t Counts::*other :
-       {&Counts::check, &Counts::size, &Counts::lost}) {
-    Counts more = after;
-    more.*other += 1;
-    expect(has(on_purpose(before, more, 64), "WARNING"), "another loss too");
-  }
-  Counts away = after;
-  away.there = false;
-  expect(has(on_purpose(before, away, 64), "WARNING"), "the counts went away");
+  expect(has(on_purpose(before, dropped(65), 64), "WARNING"),
+         "more than were sent");
+  // Another count that moved is said, and by how much.
+  Counts more = dropped(40);
+  more.check += 2;
+  expect(has(on_purpose(before, more, 64), "WARNING") &&
+             has(on_purpose(before, more, 64), ", 2 for a bad check"),
+         "bad checks too");
+  more = dropped(40);
+  more.size += 3;
+  expect(has(on_purpose(before, more, 64), "WARNING") &&
+             has(on_purpose(before, more, 64), " 3 for their size"),
+         "sizes too");
+  more = dropped(40);
+  more.lost += 1;
+  expect(has(on_purpose(before, more, 64), "WARNING") &&
+             has(on_purpose(before, more, 64), "clock 1 times"),
+         "the clock too");
+  expect(on_purpose(before, Counts(), 64) ==
+             "WARNING: the board's counts could not be read after 64 frames "
+             "sent to be too many",
+         "no number when the counts are gone");
 
   // A bitstream from before the registers answers from address 0. It is
   // asked once, since a read elsewhere might do something.

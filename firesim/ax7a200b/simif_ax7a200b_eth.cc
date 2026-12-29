@@ -416,7 +416,6 @@ void simif_ax7a200b_eth_t::drop_some(int n) {
   if (!lost_before.there) {
     fprintf(stderr, "simif_ax7a200b_eth: +drop needs a bitstream that counts "
                     "the frames it loses\n");
-    stopped = true;
     exit(1);
   }
   uint8_t f[LONG_FRAME];
@@ -440,8 +439,11 @@ void simif_ax7a200b_eth_t::drop_some(int n) {
   const board_counts::Counts now = read_board_counts();
   fprintf(stdout, "simif_ax7a200b_eth: %s\n",
           board_counts::on_purpose(lost_before, now, n).c_str());
-  // So the line at the end is about the run alone.
-  lost_before = now;
+  // So the line at the end is about the run alone. Counts that could not be
+  // read are none to begin from.
+  if (now.there) {
+    lost_before = now;
+  }
 }
 
 int simif_ax7a200b_eth_t::open_socket(uint16_t type) {

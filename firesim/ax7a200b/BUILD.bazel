@@ -236,21 +236,25 @@ genrule(
         "//firesim/ax7a200b/vreteno:script.txt",
         "//firesim/ax7a200b/vreteno:wrong_script.txt",
     ],
-    outs = ["vreteno_board.tar"],
+    outs = [
+        "vreteno_board/SHA256SUMS",
+        "vreteno_board.tar",
+    ],
     cmd = """
         set -eu
-        d=$$(mktemp -d)
+        bit=
         for f in $(locations :vreteno_eth_pnr); do
-            case $$f in *.bit) cp -L $$f $$d/vreteno_eth.bit;; esac
+            case $$f in *.bit) bit="$$bit $$f";; esac
         done
-        cp -L $(location :counter_eth_driver) $$d/counter_eth_driver
-        cp -L $(location //firesim/ax7a200b/vreteno:script.txt) \\
-            $(location //firesim/ax7a200b/vreteno:wrong_script.txt) $$d/
-        (cd $$d && sha256sum vreteno_eth.bit counter_eth_driver script.txt \\
-            wrong_script.txt > SHA256SUMS)
-        tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner \\
-            -cf $@ -C $$d .
-        rm -r $$d
+        [ $$(echo $$bit | wc -w) = 1 ] || { echo "not one .bit:$$bit" >&2; exit 1; }
+        files="$$bit $(location :counter_eth_driver) \\
+            $(location //firesim/ax7a200b/vreteno:script.txt) \\
+            $(location //firesim/ax7a200b/vreteno:wrong_script.txt)"
+        sums=$(location vreteno_board/SHA256SUMS)
+        sha256sum $$files | sed 's|  .*/|  |' > $$sums
+        tar --mtime=@0 --owner=0 --group=0 --numeric-owner --mode=u=rwX,go=rX \\
+            --dereference --transform='s|.*/||' \\
+            -cf $(location vreteno_board.tar) $$sums $$files
     """,
     tags = ["manual"],
 )
