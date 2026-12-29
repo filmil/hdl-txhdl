@@ -38,7 +38,7 @@ pub struct MacIn {
 /// The multiplier never waits: every product has its cell in the station.
 /// Its three stages are registers around a product. Whether they become a
 /// multiplier block's own is for the synthesis to say.
-#[derive(Trace, Default)]
+#[derive(Trace)]
 pub struct Mac<const LINES: usize> {
     /// The line of the next call, and the line whose result leaves next.
     pub tag: Reg<U<2>>,
@@ -60,6 +60,31 @@ pub struct Mac<const LINES: usize> {
     pub wait0_has_p: Reg<U<LINES>>,
     pub wait0_c: Mem<U<64>, LINES>,
     pub wait0_p: Mem<U<64>, LINES>,
+}
+
+/// What `#[derive(Default)]` writes, with the number of lines checked where
+/// the type is made: a line's number has two bits.
+impl<const LINES: usize> Default for Mac<LINES> {
+    fn default() -> Self {
+        const { assert!(LINES != 0 && LINES < 5, "Mac: one to four lines") };
+        Mac {
+            tag: Default::default(),
+            head: Default::default(),
+            p0_v: Default::default(),
+            p0_tag: Default::default(),
+            p0: Default::default(),
+            p1_v: Default::default(),
+            p1_tag: Default::default(),
+            p1: Default::default(),
+            p2_v: Default::default(),
+            p2_tag: Default::default(),
+            p2: Default::default(),
+            wait0_busy: Default::default(),
+            wait0_has_p: Default::default(),
+            wait0_c: Default::default(),
+            wait0_p: Default::default(),
+        }
+    }
 }
 
 #[lower]
