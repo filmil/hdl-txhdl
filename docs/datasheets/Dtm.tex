@@ -91,7 +91,17 @@ a write of \code{dtmcs} sets \code{dmireset}, which clears it, or
 \code{dmihardreset}, which clears it, with a failure that was kept, and drops
 the access in flight.
 \item The \code{reset} pin, the device's test-logic reset, selects
-\code{idcode} again.
+\code{idcode} again and drops the access in flight and every error, as
+\code{dmihardreset} does. This is a debugger's way back from a failed access.
+OpenOCD 0.12.0, as its source shows, clears busy but never failed, so such an
+access ends its session. It goes through the test-logic reset when it starts, so
+a new session is clean.
+\item A reset of the system leaves this unit as it is (issue 2326). The debug
+specification asks for that, and otherwise the debugger would lose the register
+that it selected and read zeros, which say done. The unit declares \code{rst}
+and does not act on it. Its registers have their first values from the FPGA's
+configuration. \code{ir} is 0 then, which selects no register, until the port's
+first test-logic reset, with which a debugger begins.
 \item A \code{dmi} capture shows the address and the word of the last
 access, with busy as its op while an access is in flight and
 \code{dmistat} otherwise.
@@ -110,8 +120,11 @@ flight, which is still busy then; and a reset under an access fails it.
 A failure, of either kind, is told to a debugger that polls, whenever it
 comes.
 \item It also joins this unit to both crossings and the bridge and resets the
-system at each tick of an access's way there and back: the access ends with its
-own word or as failed, and the next one is right.
+system at each tick of an access's way there and back for one period of its
+clock, and at every third for 5 and 20: the access ends with its own word or as
+failed, and the next one is right. An error that stands is still there after
+such a reset. After a test-logic reset it is not, and an answer from before that
+is dropped, wherever on its way it was.
 \item \code{//lib/examples:ex\_dtm}, and the build simulates the
 netlist against its run under nvc and Verilator
 (\code{//docs:dtm\_sim\_dtm\_tb\_test}, \code{//docs:dtm\_vsim\_test}).
@@ -130,8 +143,8 @@ the debug module through \code{DtmBridge}.
 
 \subsection*{Limits}
 
-A reset of the system resets this unit too if the cable's clock has an edge in
-it, and then nothing tells the debugger (issue 2326).
+An access that a reset of the system cancelled ends a session of OpenOCD 0.12.0
+as failed. Starting OpenOCD again is the way back.
 
 One access in flight at a time, which is all the specification's
 \code{dmi} has. Only the nested-TAP framing OpenOCD 0.12.0 uses by default is understood.
