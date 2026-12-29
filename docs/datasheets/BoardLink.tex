@@ -1,0 +1,329 @@
+% SPDX-License-Identifier: Apache-2.0
+% covers: BoardLink
+\datasheet{BoardLink}{One end of a link between two boards, over one
+lane of a serial transceiver each way: every word once, unchanged and in
+order, or the session is over.}
+
+\dsfacts{\code{lib/parts/src/boardlink.rs}}{\code{txhdl\_parts::boardlink::BoardLink}}%
+{\code{//docs:examples}}
+
+\subsection*{Function}
+
+Each end takes the host's words on one or two channels and gives them to
+the host at the other end. While \code{channel\_up} is high at both ends
+a word is never lost, doubled, changed or out of order. Where the link
+cannot keep to that it falls: the session is over, and the words still on
+the way are dropped.
+
+On the side of the line it gives and takes the characters of a
+transceiver with 8b/10b coding, two or four of them a clock. It does the
+frames, the CRC-32, the numbers, the sending again, the grants and the
+sessions. The transceiver is outside it, and so is the finding of the
+characters' edges. The transceiver has to give each start character, and
+so each \code{K28.5}, as the lowest character of a clock: a start in
+another place is not taken for one.
+
+\subsection*{Parameters}
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}lp{0.7\textwidth}@{}}
+\toprule
+Parameter & Meaning \\
+\midrule
+\code{Config} & The times and the counts, a \code{LinkConfig}. Both ends
+have the same. \code{Standard} has the defaults below. \\
+\code{CHANNELS} & One or two. \\
+\code{WIDTH} & The bits of a word, the same for both channels: a multiple
+of \code{LINE}, and at least \code{LINE}. A narrower word is filled up by
+its user. \\
+\code{LIMBS} & \code{WIDTH / 128}, rounded up. \\
+\code{BODY} & \code{WIDTH + 32}, a frame without its CRC. \\
+\code{BODY\_LIMBS} & \code{BODY / 128}, rounded up. \\
+\code{CHARS} & The characters a clock, two or four. \\
+\code{LINE} & \code{8 * CHARS}. \\
+\code{SESSION} & The bits of a session's number, 3 to 16. \\
+\code{ADDR} & 2 or 3. \\
+\code{DEPTH} & \code{1 << ADDR}: the words a channel holds each way. \\
+\code{PTRS} & \code{ADDR + 1}. \\
+\code{HostClock} & The clock of the words, the command and the status. \\
+\code{BoardClock} & The board's own clock, which is the transmitter's. \\
+\code{LineClock} & The clock the receiver recovers from the line. Its period
+and \code{BoardClock}'s are within a factor of two. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+All are stated, because stable Rust cannot write one from another in a
+type, and \code{BoardLink![...]} takes them by name. \code{default()}
+checks the rules above and the times below, so an end that breaks one does
+not compile. A netlist written by a program that builds no end is not
+checked.
+
+\subsection*{The times}
+
+The consts of \code{LinkConfig}. \code{RESEND}, \code{ACK\_EVERY},
+\code{DOWN\_EVERY}, \code{SILENCE} and \code{WAY} are in clocks of the
+board's own. The longest frame, $f$ below, is one with a word. It takes
+\code{(BODY + 32) / LINE + 1} clocks, the idle one after it included, and
+at most 255, which bounds \code{WIDTH}. \code{least\_times} gives the least
+\code{RESEND}, \code{QUIET} and \code{SILENCE} for a frame.
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}lrp{0.31\textwidth}p{0.32\textwidth}@{}}
+\toprule
+Const & Default & Meaning & Allowed \\
+\midrule
+\code{WINDOW} & 4 & Words sent and not acknowledged, of both channels. &
+1 to 7 \\
+\code{TRIES} & 16 & Times in a row that words are sent again before the
+link falls. & 1 to 255 \\
+\code{RESEND} & 256 & How long the oldest word waits before it and all
+after it are sent again. & At least $2\,\code{WAY} + 4f +
+\max(\code{ACK\_EVERY}, f)$ \\
+\code{ACK\_EVERY} & 64 & How often an end in a session sends a frame, at
+the least. & At least \code{DOWN\_EVERY} \\
+\code{DOWN\_EVERY} & 16 & How often an end out of a session sends Down or
+Hello. & 1 to \code{ACK\_EVERY} \\
+\code{SILENCE} & 1024 & How long an end hears nothing good before it
+falls. & At least $\code{WAY} + 4\,(\code{ACK\_EVERY} + f)$ \\
+\code{QUIET} & 1024 & How long an end is quiet after a fall, in beats of
+the line. & At least $2\,\code{WAY} + 3f + \code{DOWN\_EVERY} + 16$, at
+most 65528 \\
+\code{WAY} & 50 & The longest way from one end's serialiser to the other
+end's protocol, through both transceivers, the cable and the part's own
+registers. & At least 8, the part's own \\
+\code{BLIND} & false & Takes a frame with a wrong CRC. Only the test that
+shows what the CRC is for sets it. & \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\code{RESEND} and \code{SILENCE} fit 16 bits. The least values take the
+two boards' clocks as equal, so a time wants a margin over its least
+value. For the frame of the tables below, four clocks, and the defaults,
+the least values are 180 for \code{RESEND}, 144 for \code{QUIET} and 322
+for \code{SILENCE}.
+
+\subsection*{The frame}
+
+The start character \code{K27.7}, three bytes of header, the word if there
+is one, and a CRC-32 over all of these, the one Ethernet has. The lowest
+byte goes first. Between two frames each beat is \code{K28.5} and then
+\code{D16.2} to its end. The first 32 bits are these.
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}lp{0.68\textwidth}@{}}
+\toprule
+Bits & What \\
+\midrule
+0 to 7 & The start character, \code{0xfb}. \\
+8 to 9 & The kind: a word 0, an acknowledgement 1, Down 2, Hello 3. \\
+10 & The word's channel. \\
+11 to 13 & The word's number. \\
+14 to 16 & The number expected next from the other end. \\
+17 to 19 & The grant of channel 0. \\
+20 to 22 & The grant of channel 1. \\
+23 to 30 & The low eight bits of the session's number. \\
+31 & Zero. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Bits 10 to 31 are so in a word and in an acknowledgement. In Down and in
+Hello the session's number is in bits 10 to 25, and bits 26 to 31 are zero.
+A frame without a word is 64 bits with its CRC.
+
+\subsection*{What the ports are for}
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}llp{0.6\textwidth}@{}}
+\toprule
+Port & Clock & What \\
+\midrule
+\code{command} & host & The number of the session the host opens. Zero opens
+nothing. A number is taken when the board has answered the one before. \\
+\code{tx} & host & The words to send, an array of \code{CHANNELS}. \\
+\code{restart} & board & While it is high the end is quiet. It ends the
+session and clears its number, \code{reason} and \code{resends}. \\
+\code{line\_data} & line & The characters received, the first one lowest. \\
+\code{line\_k} & line & Which of them are control characters, one bit for
+each, the lowest for the first. \\
+\code{line\_bad} & line & At least one of them could not be read. \\
+\code{line\_valid} & line & Low where the clock runs on without new
+characters. The receiver then stands still. \\
+\code{rx} & host & The words received, an array of \code{CHANNELS}. \\
+\code{status} & host & A \code{LinkStatus}, below. \\
+\code{channel\_up} & host & The link takes words to send and gives the words
+received. They cross once the other end is open too. \\
+\code{sent\_data} & board & The characters to send, the first one lowest. \\
+\code{sent\_k} & board & Which of them are control characters, as in
+\code{line\_k}. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection*{The status}
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}lp{0.72\textwidth}@{}}
+\toprule
+Field & What \\
+\midrule
+\code{session} & The session's number when \code{up}, else the last one's or
+the next one's. \\
+\code{up} & The end is in a session. \\
+\code{open} & The host has opened the session at this end.
+\code{channel\_up} is high before this is, and falls some clocks before this
+does. \\
+\code{reason} & Why the last session ended: 0 a restart, or there was none; 1
+silence; 2 the other end said so; 3 words sent again too many times. \\
+\code{resends} & How many times words were sent again since the last
+restart, modulo $2^{16}$. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The tables below use one channel of 32-bit words, four characters a
+clock and eight words in a channel, as \code{ex\_boardlink} does. Its
+times are shorter than \code{Standard}'s, which changes no port and no
+register. The arrays have one entry here, \code{tx\_0} and \code{rx\_0}.
+
+\dstables{BoardLink}
+
+\subsection*{Behaviour}
+
+\begin{itemize}
+\item A frame is dropped where its CRC is wrong, where it ends early, or
+where a character of it could not be read. Nothing says so to the other
+end.
+\item A word has a number, counted modulo eight, and both channels share
+the count. The receiver takes only the number that is due. The sender
+keeps a word until it is acknowledged, and after \code{RESEND} clocks
+sends the oldest and all after it again.
+\item A grant is the count, modulo eight, of the words the other end may
+have sent on that channel in the session, so a lost frame costs nothing.
+The first grant is every place, or seven of eight. A user that does not
+take its words stops its channel and loses nothing.
+\item When both channels have a word, the one that did not send last goes
+first.
+\item Words cross between the host's clock and the board's in memories
+with Gray coded pointers, as in \code{ChanCdc}, and so do the frames that
+came between the line's clock and the board's.
+\end{itemize}
+
+\code{b\_state} is the end's state.
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}llp{0.66\textwidth}@{}}
+\toprule
+Value & State & What the end does \\
+\midrule
+0 & Quiet & Sends Down and heeds nothing, for \code{QUIET} beats of the
+line, counted by eights, and until the host's side has seen the link shut
+and the crossings to and from the host hold no word. \\
+1 & Listening & Sends Down until it hears a Down or a Hello, and then calls.
+On a Down it takes the number after the later
+of the two ends' last ones. On a Hello it takes the number proposed, or the
+one after its own last if that is later. With no last number of its own it
+takes the one proposed. \\
+2 & Calling & Sends Hello with its number, and takes a later one it hears
+proposed. A Down with the same number or a later one makes it take the one
+after. \\
+3 & Up & In a session. It heard a Hello with its own number, or a word or
+an acknowledgement with the low eight bits of it. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+A session's number goes round. Zero is no session, one comes after the
+largest, and of two numbers the later is the one less than half the way
+round ahead. Of two that are half the way round apart it is the larger.
+A Down has the number of the sender's last session, or zero.
+
+The link falls when \code{restart} is high at either end, when an end
+hears nothing good for \code{SILENCE} clocks, when the other end sends
+Down or another session's Hello, and when \code{TRIES} times of sending
+again had no answer. The quiet time is counted in beats of the line
+because a line that stands still keeps what is on it and gives it out when
+it goes on.
+
+\subsection*{How a host opens a session}
+
+After a fall the link comes up again by itself, but closed: words pass
+only when the host has written the session's number to both ends.
+
+\begin{enumerate}
+\item Hold the users of the link at both ends in reset.
+\item Read \code{status} at both ends until both are \code{up} with the
+same \code{session}.
+\item Write that number to \code{command} at both ends. A number that is not
+the session's opens nothing.
+\item Read \code{status} again until both ends are \code{open}. If an end
+is no longer \code{up}, or has another number, the link fell in between:
+go back to the second step.
+\item Let the users go, once for each write. \code{channel\_up} falls
+before \code{status} says so, so a host that looks in between still reads
+that both are open, in a session that is over.
+\end{enumerate}
+
+After a restart of both ends the numbers begin at one again, so the host
+first sees that none of its earlier writes is still on the way. Two ends
+that are up with different numbers do not mend by themselves, and the host
+restarts one of them. The host has to reach \code{command} and
+\code{status} while the users are in reset.
+
+While \code{channel\_up} is low the link takes every word it is offered and
+drops it, and gives none. A word that was given in the clocks before the
+fall may still wait at the user, which has to take it and drop it. So a user
+in reset drops what it has been given while \code{channel\_up} is low. While
+it is high the user in reset takes nothing: the first word of the other
+end's user may come before this one is let go. If the link falls in the
+clocks after the host opened it, \code{channel\_up} may be high for a short
+while only.
+
+\subsection*{Verification}
+
+\begin{itemize}
+\item \code{//lib/parts:parts\_test} runs two ends joined by a line that
+does damage, with one channel and two, two characters a clock and four,
+words of one limb and of two, and hosts slower and faster than the board.
+Among its tests are \code{the\_recovered\_clock\_stops\_and\_comes\_back},
+\code{a\_line\_that\_stands\_still\_brings\_no\_old\_session} and
+\code{a\_late\_write\_opens\_nothing}.
+\item In the same target a model of the protocol is taken through every
+order of its steps. It has one channel, numbers of three bits and no
+crossings.
+\item Both can fail. With \code{BLIND} set a wrong word comes, and the
+model finds the fault of a quiet time that goes on while the line stands
+still.
+\item The sweeps try a fall or a restart at every fourth moment. The manual
+\code{//lib/parts:boardlink\_sweep\_test} tries every one.
+\item \code{//lib/examples:ex\_boardlink} joins two ends with a cable that
+damages one word. The build checks the netlist of one of them against that
+run, at the ports and at every register, under nvc in
+\code{//docs:boardlink\_sim\_board\_link\_tb\_test} and under Verilator in
+\code{//docs:boardlink\_vsim\_test}. In that run \code{r\_bad},
+\code{r\_heads}, \code{b\_reason} and \code{b\_chans} hold one value.
+\end{itemize}
+
+\subsection*{Used by}
+
+\code{ex\_boardlink}, in the section ``A Link Between Two Boards'' of the
+examples document.
+
+\subsection*{Limits}
+
+No transceiver and no cable was part of any check, and nothing here has
+been placed or timed. In simulation the recovered clock has one rate; a
+stop is a stretch of clocks without a beat, and in one test the clock
+itself.
+
+A word and an acknowledgement have only the low eight bits of the session's
+number. With a \code{SESSION} of more than eight bits, an end that is
+calling therefore takes the frames of one that is up 256 sessions on for
+its own. No word passes, since the host compares the whole numbers and
+opens neither.
+
+As for \code{ChanCdc}, the flops between two clocks are an argument about
+silicon that no simulation makes. The tree has no timing constraints for
+these crossings yet, and a design with this part has to bring its own.
