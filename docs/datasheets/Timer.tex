@@ -38,8 +38,8 @@ It is the peripheral client of an \code{AxiPer}, and its link is one
 port, \code{bus}, a \code{PerPort} of the four channels: requests
 come on \code{bus\_req} and write beats on \code{bus\_w}, and answers
 go out on \code{bus\_ans} and \code{bus\_r}. The input \code{rst}
-clears the count and sets both compares to all ones (issue 419), and
-does nothing else.
+clears the count, sets both compares to all ones (issue 419) and drops
+the access in progress (issue 2289), and does nothing else.
 
 \subsection*{Parameters}
 
@@ -110,7 +110,10 @@ output, so a core sees in one cycle what the timer decided in the
 cycle before.
 \item \code{rst} sets both compares to all ones, so a compare left by
 the previous program does not fire once the count reaches it
-(issue 419).
+(issue 419). It also drops a write that waits for its beat and a read
+burst being refused, since the same reset empties the bus's channels
+(issue 2289). \code{msip}, \code{msip1} and the mailbox keep their
+values.
 \item \code{sirq} is \code{msip} itself and \code{sirq1} is
 \code{msip1}, with no register between, so a core sees a software
 interrupt in the cycle the write lands rather than the cycle after.
@@ -142,6 +145,9 @@ controller alone, and \code{hart\_ones\_words\_and\_the\_mailbox}
 writes hart 1's \code{msip} at \code{0x0004}, which raises its line
 and not hart 0's, and reads back its compare at \code{0x4008} and the
 mailbox at \code{0xc000} and \code{0xc004}.
+\code{a\_reset\_leaves\_nothing\_waiting} resets the controller at each
+step around a write and around a refused burst of either kind, for 1, 2
+and 1000 steps, and has the next accesses answered.
 \item \code{//cpu/vreteno:pair\_test} and \code{//cpu/vreteno:board\_test}
 run the controller on a bus beside a core, though neither is about it.
 In \code{board\_test}, \code{hart\_one\_starts\_twice}\allowbreak
