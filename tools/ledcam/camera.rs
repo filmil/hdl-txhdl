@@ -605,3 +605,256 @@ fn a_late_flag_end_is_still_a_flag() {
         assert_eq!((l.lost, l.bad), (0, 0), "{late} pictures late");
     }
 }
+
+/// The board's design, `LedBoard`, run for `seconds`: its LEDs as the
+/// board lights them, a pin low for a lit LED, and the pins as they
+/// are, which a design of the wrong polarity would show.
+fn run_board(seconds: f64) -> (Leds, Leds) {
+    use txhdl_parts::ledcam::board::{LedBoard, POL};
+    let (own_o, own) = signal::<U<4>, DefaultClock>();
+    let (take_o, take) = signal::<U<4>, DefaultClock>();
+    let (pins_o, pins) = signal::<U<4>, DefaultClock>();
+    let mut board = LedBoard::<SYM>::default();
+    own_o.set(U::from(0u8));
+    take_o.set(U::from(15u8));
+    let mut sim = Running::new(board.run((own, take), pins_o));
+    let empty = || Leds {
+        changes: Default::default(),
+        sent: Default::default(),
+        ends: Default::default(),
+    };
+    let (mut lit, mut raw) = (empty(), empty());
+    let (mut prev_lit, mut prev_raw) = (0u8, 0u8);
+    for c in 0..(seconds / CYCLE) as usize {
+        sim.cycle();
+        let p = pins.get().raw() as u8;
+        let t = c as f64 * CYCLE;
+        for (leds, prev, cur) in [
+            (&mut lit, &mut prev_lit, p ^ POL as u8),
+            (&mut raw, &mut prev_raw, p),
+        ] {
+            for (k, ch) in leds.changes.iter_mut().enumerate() {
+                if (cur ^ *prev) >> k & 1 != 0 {
+                    ch.push((t, cur >> k & 1 != 0));
+                }
+            }
+            *prev = cur;
+        }
+    }
+    (lit, raw)
+}
+
+/// The count a payload carries if it is exactly line `k`'s text, as
+/// the board sends it: `L<k> ` and two lowercase hexadecimal digits.
+fn board_count(p: &[u8], k: usize) -> Option<u8> {
+    let s = std::str::from_utf8(p).ok()?;
+    let n = s.strip_prefix(&format!("L{k} "))?;
+    let n = u8::from_str_radix(n, 16).ok()?;
+    (txhdl_parts::ledcam::board::text(k, n) == p).then_some(n)
+}
+
+/// The counts of line `k`'s texts, in the order read; an error for any
+/// payload that is not one.
+fn board_counts(line: &Line, k: usize) -> Result<Vec<u8>, String> {
+    line.payloads
+        .iter()
+        .map(|p| {
+            board_count(p, k).ok_or_else(|| {
+                format!(
+                    "line {k}: {:?} is not its text",
+                    String::from_utf8_lossy(p)
+                )
+            })
+        })
+        .collect()
+}
+
+/// Every text read is line `k`'s, the counts rise, by no more than the
+/// texts a line can send in `seconds`, and where the reader found no
+/// gap the counts it skipped are the frames it counts lost. Returns how
+/// many texts were read.
+fn check_board_line(line: &Line, k: usize, seconds: f64) -> usize {
+    let n = board_counts(line, k).unwrap_or_else(|e| panic!("{e}"));
+    // A text is at least 60 symbols, 4 s.
+    let most = (seconds / 4.0) as usize + 1;
+    let mut skipped = 0;
+    for w in n.windows(2) {
+        let d = w[1].wrapping_sub(w[0]) as usize;
+        assert!(
+            (1..=most).contains(&d),
+            "line {k}: count {} after {}, in {seconds} s",
+            w[1],
+            w[0]
+        );
+        skipped += d - 1;
+    }
+    if line.gaps == 0 {
+        assert_eq!(skipped, line.lost, "line {k}: skipped and lost");
+    }
+    n.len()
+}
+
+/// A payload is a text only as the board writes it: an uppercase
+/// digit, another line's digit or a short count is not, and says so.
+#[test]
+fn board_text_is_exact() {
+    assert_eq!(board_count(b"L2 1f", 2), Some(0x1f));
+    for p in [&b"L2 1F"[..], b"L3 1f", b"L2 f", b"L2 1f "] {
+        assert_eq!(board_count(p, 2), None, "{p:?}");
+    }
+    let line = Line {
+        payloads: vec![b"L2 1F".to_vec()],
+        ..Line::default()
+    };
+    assert!(board_counts(&line, 2).is_err());
+}
+
+/// The board's design filmed by a clean camera for a minute: the
+/// calibrations order the LEDs, and every text sent while filmed is
+/// read, on its own line, none lost.
+#[test]
+fn board_clean_camera() {
+    let secs = 60.0;
+    let (leds, _) = run_board(secs);
+    let (s, _) = film(&leds, CLEAN, secs - 1.0, 11);
+    let r = decode(&s, SYMBOL);
+    assert!(r.ordered, "the calibration orders the LEDs");
+    assert!(r.calibrations >= 2, "{} calibrations", r.calibrations);
+    for (k, l) in r.lines.iter().enumerate() {
+        let n = check_board_line(l, k, secs);
+        println!(
+            "clean, line {k}: {n} texts, {} lost, {} bad: {:?}",
+            l.lost,
+            l.bad,
+            String::from_utf8_lossy(&l.bytes)
+        );
+        assert_eq!((l.lost, l.bad), (0, 0), "line {k}");
+        assert!(n >= 8, "line {k}: {n} texts");
+    }
+}
+
+/// The same with the phone of the design, for a minute, and for the
+/// half minute the operator films, from 37 s in, so that the film
+/// starts in the middle of things.
+#[test]
+fn board_phone() {
+    let secs = 75.0;
+    let (leds, _) = run_board(secs);
+    let (s, _) = film(&leds, PHONE, secs - 1.0, 12);
+    let r = decode(&s, SYMBOL);
+    assert!(r.ordered);
+    for (k, l) in r.lines.iter().enumerate() {
+        let n = check_board_line(l, k, secs);
+        println!(
+            "phone, line {k}: {n} texts, {} lost, {} bad, {} gaps",
+            l.lost, l.bad, l.gaps
+        );
+        // The floors are from the model's own numbers on this 74 s
+        // film, 11 or 12 texts, at most 2 lost and 3 bad a line, with
+        // room for a change of the model's noise.
+        assert!(n >= 9, "line {k}: {n} texts");
+        assert!(l.lost <= 4, "line {k}: {} lost", l.lost);
+        assert!(l.bad <= 5, "line {k}: {} bad", l.bad);
+    }
+    let keep: Vec<usize> = (0..s.times.len())
+        .filter(|&i| s.times[i] >= 37.0 && s.times[i] < 67.0)
+        .collect();
+    let half = Series {
+        times: keep.iter().map(|&i| s.times[i]).collect(),
+        levels: std::array::from_fn(|k| {
+            keep.iter().map(|&i| s.levels[k][i]).collect()
+        }),
+    };
+    let r = decode(&half, SYMBOL);
+    assert!(r.ordered, "a calibration in the half minute");
+    for (k, l) in r.lines.iter().enumerate() {
+        let n = check_board_line(l, k, 30.0);
+        println!("phone, 30 s, line {k}: {n} texts, {} lost", l.lost);
+        assert!(n >= 2, "line {k}: {n} texts in 30 s");
+    }
+}
+
+/// A fault planted: the pins filmed as if a high pin lit the LED, the
+/// design of the wrong polarity. No text comes out, so a board whose
+/// polarity is wrong fails the test rather than passing it.
+#[test]
+fn board_wrong_polarity_reads_nothing() {
+    let secs = 60.0;
+    let (_, raw) = run_board(secs);
+    let (s, _) = film(&raw, CLEAN, secs - 1.0, 13);
+    let r = decode(&s, SYMBOL);
+    // Each payload on its own, against all four lines' texts.
+    let mut good = 0;
+    for (k, l) in r.lines.iter().enumerate() {
+        let here = l
+            .payloads
+            .iter()
+            .filter(|p| (0..4).any(|j| board_count(p, j).is_some()))
+            .count();
+        println!("inverted, line {k}: {} frames, {here} texts", l.frames);
+        good += here;
+    }
+    assert_eq!(good, 0, "texts read with the wrong polarity");
+}
+
+/// A fault planted: LEDs 1 and 2 change places in the picture, as two
+/// wires swapped would put them. The calibration puts them right, and
+/// each line still reads its own text.
+#[test]
+fn board_two_leds_exchanged() {
+    let secs = 60.0;
+    let (leds, _) = run_board(secs);
+    let (mut s, _) = film(&leds, CLEAN, secs - 1.0, 14);
+    s.levels.swap(1, 2);
+    let r = decode(&s, SYMBOL);
+    assert!(r.ordered, "the calibration orders the LEDs");
+    for (k, l) in r.lines.iter().enumerate() {
+        let n = check_board_line(l, k, secs);
+        assert!(n >= 8, "line {k}: {n} texts");
+    }
+}
+
+/// Pictures of the board's design as the phone of the design films it,
+/// for 40 s, written as PGM files with a list of their times, for a
+/// video made from them to try the steps that turn a phone's video
+/// into pictures (ledcam/FILMING.md). Only when `LEDCAM_PICTURES` is
+/// set, into the test's undeclared outputs: a run that makes the video
+/// asks for them, and CI does not.
+#[test]
+fn board_pictures_for_a_video() {
+    if std::env::var_os("LEDCAM_PICTURES").is_none() {
+        return;
+    }
+    let dir = PathBuf::from(
+        std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR").expect("outputs"),
+    )
+    .join("pictures");
+    std::fs::create_dir_all(&dir).expect("the directory");
+    let secs = 41.0;
+    let (leds, _) = run_board(secs);
+    let (s, _) = film(&leds, PHONE, secs - 1.0, 15);
+    let mut rng = Rng(16);
+    // Each LED a square of six by six, not in their order from the
+    // left, on a dim and noisy board.
+    const PLACE: [usize; 4] = [1, 3, 0, 2];
+    let (w, h) = (160, 90);
+    let mut times = String::new();
+    for (i, &t) in s.times.iter().enumerate() {
+        let mut grey: Vec<f32> = (0..w * h)
+            .map(|_| 0.1 + 0.01 * rng.normal() as f32)
+            .collect();
+        for (k, level) in s.levels.iter().enumerate() {
+            for dy in 0..6 {
+                for dx in 0..6 {
+                    grey[(42 + dy) * w + 30 + 30 * PLACE[k] + dx] = level[i];
+                }
+            }
+        }
+        let mut pgm = format!("P5\n{w} {h}\n255\n").into_bytes();
+        pgm.extend(grey.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8));
+        let name = format!("{:06}.pgm", i + 1);
+        std::fs::write(dir.join(&name), pgm).expect("a picture");
+        times.push_str(&format!("{name} {t:.6}\n"));
+    }
+    std::fs::write(dir.join("model_times.txt"), times).expect("the times");
+}
