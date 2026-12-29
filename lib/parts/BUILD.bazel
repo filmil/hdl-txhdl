@@ -52,6 +52,8 @@ rust_library(
         "src/i2c.rs",
         "src/ledcam.rs",
         "src/ledcam/board.rs",
+        "src/lineorder.rs",
+        "src/lineorder/tests.rs",
         "src/mdio.rs",
         "src/mmu.rs",
         "src/mmu/tests.rs",

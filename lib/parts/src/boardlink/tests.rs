@@ -2,10 +2,13 @@
 //! Two ends of the link with a cable between them, a host that opens it
 //! and users that check every word.
 use super::*;
+use crate::lineorder::LineOrder;
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
-use txhdl::comp::{chan, chans, now, rising, settle, signal, Running, Tick};
+use txhdl::comp::{
+    chan, chans, now, rising, settle, signal, tie, Running, Tick,
+};
 
 /// A small random source with a fixed seed, splitmix64.
 struct Rng(u64);
@@ -92,6 +95,19 @@ impl<const FRAME: usize> LinkConfig for Least<FRAME> {
     const SILENCE: usize = least_times::<Self>(FRAME)[2];
     const QUIET: usize = least_times::<Self>(FRAME)[1];
     const WAY: usize = Short::WAY;
+}
+
+/// The least times for a frame of five clocks, on a way that is longer by
+/// [`LineOrder`]: by its register, and by the half of a beat that waits.
+struct Ordered;
+impl LinkConfig for Ordered {
+    const TRIES: usize = Short::TRIES;
+    const RESEND: usize = least_times::<Self>(5)[0];
+    const ACK_EVERY: usize = Short::ACK_EVERY;
+    const DOWN_EVERY: usize = Short::DOWN_EVERY;
+    const SILENCE: usize = least_times::<Self>(5)[2];
+    const QUIET: usize = least_times::<Self>(5)[1];
+    const WAY: usize = Short::WAY + 2;
 }
 
 /// Those of `Short`, but an end waits long on a line that says nothing.
@@ -268,6 +284,9 @@ struct User {
 struct World {
     lanes: [RefCell<Lane>; 2],
     users: [RefCell<User>; 2],
+    /// The receiver of this lane puts the first character on character 2.
+    /// Only [`ordered`] has such a receiver.
+    high: [Cell<bool>; 2],
     /// Restart this end.
     restart: [Cell<bool>; 2],
     session: [Cell<u64>; 2],
@@ -291,6 +310,7 @@ impl World {
         Rc::new(World {
             lanes: [seed, !seed].map(|s| RefCell::new(Lane::new(s))),
             users: Default::default(),
+            high: Default::default(),
             restart: Default::default(),
             session: Default::default(),
             up: Default::default(),
@@ -520,6 +540,58 @@ async fn lane<C: Clock, D: Clock, const LINE: usize, const CHARS: usize>(
     }
 }
 
+/// The same with four characters a clock and a receiver that does not know
+/// which of them is the first, and with [`LineOrder`] behind it. A beat has
+/// to come in every clock.
+async fn ordered<C: Clock, D: Clock>(
+    world: Rc<World>,
+    end: usize,
+    sent: (In<U<32>, C>, In<U<4>, C>),
+    line: (Out<U<32>, D>, Out<U<4>, D>, Out<Bit, D>, Out<Bit, D>),
+) {
+    let (data, data_in) = signal::<U<32>, D>();
+    let (k, k_in) = signal::<U<4>, D>();
+    let (bad, bad_in) = signal::<Bit, D>();
+    let (on, on_in) = signal::<Bit, D>();
+    let (at, at_in) = signal::<U<32>, D>();
+    let (at_k, at_k_in) = signal::<U<4>, D>();
+    let (at_bad, at_bad_in) = signal::<U<4>, D>();
+    let (search, _search_in) = signal::<Bit, D>();
+    let (turn, _turn_in) = signal::<Bit, D>();
+    let mut order = <LineOrder![LOST = 64, Domain = D]>::default();
+    let receiver = async {
+        // Each of the three has a part for every character.
+        let mut held = [0; 3];
+        loop {
+            D::rising().await;
+            assert!(on_in.get().to_bool(), "a beat in every clock");
+            let bad = 15 * bad_in.get().to_bool() as u128;
+            let beat = [data_in.get().raw(), k_in.get().raw(), bad];
+            let half = [16, 2, 2];
+            let [d, k, b] = std::array::from_fn(|i| {
+                if world.high[end].get() {
+                    beat[i] << half[i] | held[i] >> half[i]
+                } else {
+                    beat[i]
+                }
+            });
+            held = beat;
+            at.set(U::<32>::from(d & 0xffff_ffff));
+            at_k.set(U::<4>::from(k & 15));
+            at_bad.set(U::<4>::from(b & 15));
+        }
+    };
+    join!(
+        lane(world.clone(), end, sent, (data, k, bad, on)),
+        receiver,
+        order.run(
+            (at_in, at_k_in, at_bad_in, tie(Bit::One)),
+            (line.0, line.1, line.2, line.3, search, turn),
+        ),
+    )
+    .await;
+}
+
 /// The restart of one end, held for one clock.
 async fn restart<C: Clock>(world: Rc<World>, end: usize, out: Out<Bit, C>) {
     loop {
@@ -554,7 +626,8 @@ macro_rules! link {
 }
 
 /// A pair of ends of the sizes given, with a cable, a host and users.
-/// The clock end 0 recovers may be given.
+/// The clock end 0 recovers may be given, and after it the function that
+/// is a lane.
 macro_rules! pair {
     ($world:expr, $times:ty, $channels:literal, $width:literal,
      $body:literal, $chars:literal, $session:literal, $host:ty) => {
@@ -572,7 +645,23 @@ macro_rules! pair {
     };
     ($world:expr, $times:ty, $channels:literal, $width:literal,
      $body:literal, $chars:literal, $session:literal, $host:ty,
-     $heard:ty) => {{
+     $heard:ty) => {
+        pair!(
+            $world,
+            $times,
+            $channels,
+            $width,
+            $body,
+            $chars,
+            $session,
+            $host,
+            $heard,
+            lane
+        )
+    };
+    ($world:expr, $times:ty, $channels:literal, $width:literal,
+     $body:literal, $chars:literal, $session:literal, $host:ty,
+     $heard:ty, $lane:ident) => {{
         let world: Rc<World> = $world.clone();
         async move {
             const N: usize = $channels;
@@ -632,11 +721,11 @@ macro_rules! pair {
                     ),
                     (all!(b_rx), b_status, b_up, b_data, b_k),
                 ),
-                lane(
+                $lane(
                     world.clone(), 0, (a_data_in, a_k_in),
                     (at_b, at_b_k, at_b_bad, at_b_on),
                 ),
-                lane(
+                $lane(
                     world.clone(), 1, (b_data_in, b_k_in),
                     (at_a, at_a_k, at_a_bad, at_a_on),
                 ),
@@ -756,6 +845,33 @@ words_pass!(
     2,
     Fast
 );
+
+/// With [`LineOrder`] before each end words pass wherever the receivers put
+/// the first character, and nothing is sent twice. They pass again after
+/// both places have changed in a session, and with damage.
+#[test]
+fn words_pass_from_either_place() {
+    for places in 0..4 {
+        let world = World::new(40 + places);
+        let high = [places & 1 != 0, places & 2 != 0];
+        world.high[0].set(high[0]);
+        world.high[1].set(high[1]);
+        let mut run = Running::new(pair!(
+            world, Ordered, 2, 64, 96, 4, 16, Slow, Second, ordered
+        ));
+        settles(&mut run, &world);
+        ticks(&mut run, &world, 20_000);
+        settles(&mut run, &world);
+        assert_eq!(world.runs.get(), 1, "the link stayed up");
+        assert_eq!(world.resends(), 0, "nothing was lost");
+        world.high[0].set(!high[0]);
+        world.high[1].set(!high[1]);
+        settles(&mut run, &world);
+        world.errors(200);
+        ticks(&mut run, &world, 20_000);
+        settles(&mut run, &world);
+    }
+}
 
 /// Damage of every kind, at rates from one beat in twenty, where the
 /// link hardly stays up, to one in two thousand, where it never falls.
