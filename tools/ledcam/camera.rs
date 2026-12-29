@@ -8,6 +8,7 @@
 //! that films each LED at a slightly different time, dropped and
 //! repeated pictures, noise, and an exposure that drifts. Its random
 //! numbers come from a fixed seed, so a run is the same every time.
+use super::track::{self, Film};
 use super::*;
 use txhdl::comp::{chan, signal, DefaultClock, Running, Unit};
 use txhdl::types::U;
@@ -393,6 +394,7 @@ fn spots_in_pictures() {
                 width: w,
                 height: h,
                 grey,
+                rgb: Vec::new(),
             }
         })
         .collect();
@@ -604,6 +606,428 @@ fn a_late_flag_end_is_still_a_flag() {
         );
         assert_eq!((l.lost, l.bad), (0, 0), "{late} pictures late");
     }
+}
+
+/// A film as a phone held by hand gives it, made up: a board with the
+/// four LEDs and two steady lights beside them on a textured ground, a
+/// screen nearer the phone, full of sharp letters, that moves by a third
+/// more than the board and changes its page every few seconds, the glow
+/// of a lit LED on its neighbours, a drift of some 20 pixels and a turn
+/// of about a degree, a drifting exposure and noise (issue 2283).
+struct HandFilm {
+    width: usize,
+    height: usize,
+    pictures: Vec<Vec<u8>>,
+}
+
+/// The LEDs in the board's pixels: LED k is at column `LED_X +
+/// LED_STEP * HAND_PLACE[k]`, so that left to right they are not in
+/// their order.
+const LED_X: f64 = 200.0;
+const LED_Y: f64 = 160.0;
+const LED_STEP: f64 = 10.0;
+const LED_R: f64 = 2.5;
+const HAND_PLACE: [usize; 4] = [2, 0, 3, 1];
+/// A lit LED's glow on its neighbour, as a part of the step from dark to
+/// lit: what the first real film showed.
+const GLOW: f64 = 0.12;
+
+impl HandFilm {
+    fn new(leds: &Leds, times: &[f64], seed: u64) -> Self {
+        let (width, height) = (480usize, 270usize);
+        let mut rng = Rng(seed);
+        // The board's ground, larger than the picture by the drift.
+        let (bw, bh) = (width + 80, height + 80);
+        let ph: [f64; 4] = std::array::from_fn(|_| rng.unit() * 6.3);
+        let ground: Vec<f32> = (0..bw * bh)
+            .map(|i| {
+                let (x, y) = ((i % bw) as f64, (i / bw) as f64);
+                (0.22
+                    + 0.07
+                        * (x * 0.21 + ph[0]).sin()
+                        * (y * 0.17 + ph[1]).sin()
+                    + 0.05 * ((x + y) * 0.43 + ph[2]).sin()
+                    + 0.04 * ((x - 2.0 * y) * 0.11 + ph[3]).sin())
+                    as f32
+            })
+            .collect();
+        // The glow falls off so that it is GLOW at the next LED.
+        let sigma2 = (LED_STEP / 1.5).powi(2);
+        let glow_amp = GLOW / (-(LED_STEP * LED_STEP) / (2.0 * sigma2)).exp();
+        let exposure = 0.01;
+        let mut pictures = Vec::with_capacity(times.len());
+        for (i, &t) in times.iter().enumerate() {
+            let mut prng = Rng(seed ^ (i as u64).wrapping_mul(0x9e37_79b9));
+            let tau = std::f64::consts::TAU;
+            let dx = 12.0 * (tau * t / 9.0).sin()
+                + 5.0 * (tau * t / 3.7).sin()
+                + 0.7 * prng.normal();
+            let dy = 8.0 * (tau * t / 7.0 + 1.0).sin()
+                + 3.0 * (tau * t / 2.3).sin()
+                + 0.7 * prng.normal();
+            let turn = 0.017 * (tau * t / 11.0).sin();
+            let (c, s) = (turn.cos(), turn.sin());
+            let gain = 1.0 + 0.2 * (tau * t / 7.0).sin();
+            let lit: [f64; 4] =
+                std::array::from_fn(|k| leds.lit(k, t - exposure, t));
+            let page = (t / 6.0) as u64;
+            let (cx, cy) = (width as f64 / 2.0, height as f64 / 2.0);
+            let mut pic = Vec::with_capacity(width * height);
+            for v in 0..height {
+                for u in 0..width {
+                    // The picture's pixel, turned back about the middle.
+                    let (ru, rv) = (u as f64 - cx, v as f64 - cy);
+                    let (tx, ty) =
+                        (c * ru + s * rv + cx, -s * ru + c * rv + cy);
+                    // On the screen, which moves by a third more.
+                    let (sx, sy) = (tx - dx * 4.0 / 3.0, ty - dy * 4.0 / 3.0);
+                    let level = if (20.0..150.0).contains(&sx)
+                        && (20.0..120.0).contains(&sy)
+                    {
+                        // Letters: cells of 4 by 6, each a 3 by 5 glyph of
+                        // bits from the page and the cell.
+                        let (cxl, cyl) = ((sx as i64) / 4, (sy as i64) / 6);
+                        let (gx, gy) = ((sx as i64) % 4, (sy as i64) % 6);
+                        let mut h = Rng((cxl as u64).wrapping_mul(73_856_093)
+                            ^ (cyl as u64).wrapping_mul(19_349_663)
+                            ^ page.wrapping_mul(83_492_791));
+                        let bits = h.next();
+                        let on = gx < 3
+                            && gy < 5
+                            && (bits >> (gy * 3 + gx)) & 1 == 1;
+                        (0.8 + 0.05 * (t * 0.7).sin())
+                            * if on { 0.95 } else { 0.2 }
+                    } else {
+                        let (bx, by) = (tx - dx + 40.0, ty - dy + 40.0);
+                        let g = if bx >= 0.0
+                            && by >= 0.0
+                            && (bx as usize) < bw
+                            && (by as usize) < bh
+                        {
+                            ground[by as usize * bw + bx as usize] as f64
+                        } else {
+                            0.2
+                        };
+                        let (lx, ly) = (tx - dx, ty - dy);
+                        let mut val = g;
+                        // Two steady lights.
+                        for ax in [LED_X - 25.0, LED_X + 55.0] {
+                            let d = ((lx - ax).powi(2) + (ly - LED_Y).powi(2))
+                                .sqrt();
+                            val += 0.7 * (3.5 - d).clamp(0.0, 1.0);
+                        }
+                        for (k, &l) in lit.iter().enumerate() {
+                            let ex = LED_X + LED_STEP * HAND_PLACE[k] as f64;
+                            let d2 = (lx - ex).powi(2) + (ly - LED_Y).powi(2);
+                            let disc =
+                                (LED_R + 0.5 - d2.sqrt()).clamp(0.0, 1.0);
+                            val += 0.7 * l * disc;
+                            val += 0.7
+                                * l
+                                * glow_amp
+                                * (-d2 / (2.0 * sigma2)).exp()
+                                * (1.0 - disc);
+                        }
+                        val
+                    };
+                    let x = gain * level + 0.02 * prng.normal();
+                    pic.push((x.clamp(0.0, 1.0) * 255.0) as u8);
+                }
+            }
+            pictures.push(pic);
+        }
+        HandFilm {
+            width,
+            height,
+            pictures,
+        }
+    }
+}
+
+impl track::Film for HandFilm {
+    fn count(&self) -> usize {
+        self.pictures.len()
+    }
+    fn picture(&self, i: usize) -> Result<Picture, String> {
+        Ok(Picture {
+            width: self.width,
+            height: self.height,
+            grey: self.pictures[i].iter().map(|&b| b as f32 / 255.0).collect(),
+            rgb: Vec::new(),
+        })
+    }
+}
+
+/// A film held by hand is followed, and its LEDs are chosen by their
+/// calibration from among the letters of a screen and steady lights;
+/// the rule for a camera that stands still reads next to nothing of it.
+#[test]
+fn a_handheld_film_with_a_screen() {
+    let secs = 40.0;
+    let leds = run_part(secs + 1.0, 21);
+    let (s, _) = film(&leds, PHONE, secs, 22);
+    let hand = HandFilm::new(&leds, &s.times, 23);
+    let (r, found, _) =
+        track::read_film(&hand, &s.times, SYMBOL, &track::Options::default())
+            .expect("read");
+    println!(
+        "handheld: {:?}, moved {} px, {} candidates, places {:?}",
+        found.method, found.moved, found.candidates, found.places
+    );
+    assert_eq!(found.method, track::Method::Followed);
+    assert!(r.ordered, "a calibration in order");
+    // The film drifts by more than an LED is wide, and the four places
+    // are the row of LEDs: on one line, LED_STEP apart.
+    assert!(found.moved >= 10, "moved only {} px", found.moved);
+    let mut xs: Vec<f32> = found.places.iter().map(|p| p.0).collect();
+    xs.sort_by(|a, b| a.partial_cmp(b).expect("finite"));
+    for k in 1..4 {
+        let gap = xs[k] - xs[k - 1];
+        assert!((gap - LED_STEP as f32).abs() <= 2.0, "places {xs:?}");
+    }
+    let ys: Vec<f32> = found.places.iter().map(|p| p.1).collect();
+    let (lo, hi) = ys
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(a, b), &y| (a.min(y), b.max(y)));
+    assert!(hi - lo <= 3.0, "rows {ys:?}");
+    let mut frames = 0;
+    for (k, l) in r.lines.iter().enumerate() {
+        let n = check_sent(l, &leds.sent[k])
+            .unwrap_or_else(|e| panic!("line {k}: {e}"));
+        println!(
+            "handheld, line {k}: {n} bytes, {} frames, {} lost, {} bad",
+            l.frames, l.lost, l.bad
+        );
+        frames += l.frames;
+        assert!(l.frames >= 2, "line {k}: {} frames", l.frames);
+    }
+    // Today's rule, the four widest-changing places, unfollowed.
+    let mut ranges = Ranges::default();
+    for i in 0..hand.count() {
+        ranges
+            .add(&hand.picture(i).expect("picture"))
+            .expect("same size");
+    }
+    let spots = ranges.spots().expect("four places");
+    let mut levels: [Vec<f32>; 4] = Default::default();
+    for i in 0..hand.count() {
+        let p = hand.picture(i).expect("picture");
+        for (k, spot) in spots.iter().enumerate() {
+            levels[k].push(spot.level(&p));
+        }
+    }
+    let series = Series {
+        times: s.times.clone(),
+        levels,
+    };
+    let old = decode(&series, SYMBOL);
+    let old_frames: usize = old.lines.iter().map(|l| l.frames).sum();
+    println!("handheld, read as standing still: {old_frames} frames");
+    assert!(old_frames * 4 <= frames, "{old_frames} against {frames}");
+}
+
+/// A still film read the new way finds the same LEDs as before: the
+/// still camera loses nothing by the following.
+#[test]
+fn a_still_film_is_followed_by_nothing() {
+    struct Still {
+        pics: Vec<Picture>,
+    }
+    impl track::Film for Still {
+        fn count(&self) -> usize {
+            self.pics.len()
+        }
+        fn picture(&self, i: usize) -> Result<Picture, String> {
+            Ok(self.pics[i].clone())
+        }
+    }
+    let secs = 30.0;
+    let leds = run_part(secs, 5);
+    let (s, _) = film(&leds, CLEAN, secs - 1.0, 6);
+    let mut rng = Rng(7);
+    let (w, h) = (48, 16);
+    const PLACE: [usize; 4] = [2, 0, 3, 1];
+    // A ground with no period, so that only one shift fits it.
+    let ground: Vec<f32> =
+        (0..w * h).map(|_| 0.1 + 0.05 * rng.unit() as f32).collect();
+    let pics: Vec<Picture> = (0..s.times.len())
+        .map(|i| {
+            let mut grey: Vec<f32> = ground
+                .iter()
+                .map(|g| g + 0.01 * rng.normal() as f32)
+                .collect();
+            for (k, level) in s.levels.iter().enumerate() {
+                for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    grey[(6 + dy) * w + 6 + 9 * PLACE[k] + dx] = level[i];
+                }
+            }
+            Picture {
+                width: w,
+                height: h,
+                grey,
+                rgb: Vec::new(),
+            }
+        })
+        .collect();
+    let film = Still { pics };
+    let (r, found, _) =
+        track::read_film(&film, &s.times, SYMBOL, &track::Options::default())
+            .expect("read");
+    assert_eq!(found.method, track::Method::Followed);
+    assert_eq!(found.moved, 0);
+    assert!(r.ordered);
+    for (k, l) in r.lines.iter().enumerate() {
+        check_sent(l, &leds.sent[k])
+            .unwrap_or_else(|e| panic!("line {k}: {e}"));
+        assert!(l.frames >= 2, "line {k}: {} frames", l.frames);
+        let (x, _, _) = found.places[k];
+        let want = (6 + 9 * PLACE[k]) as f32 + 0.5;
+        assert!((x - want).abs() <= 1.0, "line {k} at {x}, not {want}");
+    }
+}
+
+/// A red LED as a phone sees it: lit, white in the middle, where the
+/// camera is full, and red around it; dark, it gives back the white
+/// light of the room, by as much as the hand turns it, a different
+/// amount in every picture. In grey a dark LED then flickers over most
+/// of the range a lit one has, and the reader reads at most a quarter
+/// as much; in red a dark LED is near 0, and it reads every line.
+#[test]
+fn a_red_led_is_read_by_its_colour() {
+    struct Colour {
+        pics: Vec<Picture>,
+    }
+    impl track::Film for Colour {
+        fn count(&self) -> usize {
+            self.pics.len()
+        }
+        fn picture(&self, i: usize) -> Result<Picture, String> {
+            Ok(self.pics[i].clone())
+        }
+    }
+    let secs = 30.0;
+    let leds = run_part(secs, 11);
+    let (s, _) = film(&leds, CLEAN, secs - 1.0, 12);
+    let mut rng = Rng(13);
+    let (w, h) = (48, 16);
+    const PLACE: [usize; 4] = [2, 0, 3, 1];
+    let ground: Vec<f32> =
+        (0..w * h).map(|_| 0.1 + 0.05 * rng.unit() as f32).collect();
+    let pics: Vec<Picture> = (0..s.times.len())
+        .map(|i| {
+            let mut rgb: Vec<f32> = ground
+                .iter()
+                .flat_map(|&g| {
+                    let g = g + 0.01 * rng.normal() as f32;
+                    [g, g, g]
+                })
+                .collect();
+            for (k, level) in s.levels.iter().enumerate() {
+                let lit = level[i].clamp(0.0, 1.0);
+                let shine = 0.3 + 0.6 * rng.unit() as f32;
+                let (cx, cy) = ((7 + 9 * PLACE[k]) as i32, 7i32);
+                for dy in -1i32..=1 {
+                    for dx in -1i32..=1 {
+                        let at =
+                            ((cy + dy) as usize * w + (cx + dx) as usize) * 3;
+                        let on = if (dx, dy) == (0, 0) {
+                            [1.0, 1.0, 1.0]
+                        } else {
+                            [0.9, 0.15, 0.15]
+                        };
+                        let off = if (dx, dy) == (0, 0) {
+                            shine
+                        } else {
+                            0.8 * shine
+                        };
+                        for c in 0..3 {
+                            rgb[at + c] = lit * on[c] + (1.0 - lit) * off;
+                        }
+                    }
+                }
+            }
+            let grey = rgb
+                .chunks_exact(3)
+                .map(|c| c.iter().sum::<f32>() / 3.0)
+                .collect();
+            Picture {
+                width: w,
+                height: h,
+                grey,
+                rgb,
+            }
+        })
+        .collect();
+    let film = Colour { pics };
+    let (r, found, _) =
+        track::read_film(&film, &s.times, SYMBOL, &track::Options::default())
+            .expect("read");
+    assert_eq!(found.method, track::Method::Followed);
+    assert_eq!(found.plane, track::Plane::Red);
+    assert!(r.ordered);
+    let mut frames = 0;
+    for (k, l) in r.lines.iter().enumerate() {
+        check_sent(l, &leds.sent[k])
+            .unwrap_or_else(|e| panic!("line {k}: {e}"));
+        assert!(l.frames >= 2, "line {k}: {} frames", l.frames);
+        frames += l.frames;
+    }
+    let grey_only = track::Options {
+        planes: vec![track::Plane::Grey],
+        ..Default::default()
+    };
+    let (g, _, _) =
+        track::read_film(&film, &s.times, SYMBOL, &grey_only).expect("read");
+    let grey_frames: usize = g.lines.iter().map(|l| l.frames).sum();
+    println!("red LEDs: {frames} frames in red, {grey_frames} in grey alone");
+    assert!(grey_frames * 4 <= frames, "{grey_frames} against {frames}");
+}
+
+/// The four levels the reader took from a real film of the board, in
+/// the red plane, one line a picture: its time and the four levels, in
+/// line order. The phone was held by hand; the operator allowed these
+/// numbers, and nothing else of the film, into the repository.
+const HANDHELD_RED: &str = include_str!("testdata/handheld-red-levels.txt");
+
+/// The fewest texts the levels of the real film must give: a little
+/// under the 20 that the reader read from them.
+const HANDHELD_FLOOR: usize = 18;
+
+/// The real film's levels decode to the texts the board sent, each with
+/// its own LED's digit and the counts rising, and none wrong.
+#[test]
+fn a_real_handheld_film_in_red() {
+    let mut times = Vec::new();
+    let mut levels: [Vec<f32>; 4] = Default::default();
+    for (n, line) in HANDHELD_RED.lines().enumerate() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        assert_eq!(f.len(), 5, "line {}: {line}", n + 1);
+        times.push(f[0].parse::<f64>().expect("a time"));
+        for k in 0..4 {
+            levels[k].push(f[k + 1].parse::<f32>().expect("a level"));
+        }
+    }
+    let r = decode(&Series { times, levels }, SYMBOL);
+    assert!(r.ordered, "a calibration in order");
+    let mut texts = 0;
+    for (k, l) in r.lines.iter().enumerate() {
+        let mut last: Option<u8> = None;
+        for p in &l.payloads {
+            let text = String::from_utf8_lossy(p);
+            let count = text
+                .strip_prefix(&format!("L{k} "))
+                .and_then(|c| u8::from_str_radix(c, 16).ok())
+                .unwrap_or_else(|| panic!("line {k}: {text:?} is wrong"));
+            assert!(
+                last.is_none_or(|n| count > n),
+                "line {k}: {count:02x} after {last:?}"
+            );
+            last = Some(count);
+            texts += 1;
+        }
+        println!("real film, line {k}: {} texts", l.payloads.len());
+    }
+    assert!(texts >= HANDHELD_FLOOR, "{texts} texts");
 }
 
 /// The board's design, `LedBoard`, run for `seconds`: its LEDs as the

@@ -30,6 +30,9 @@ the time is not running this design.
    so that all four LEDs are in the picture and take up at least a third
    of its width. Do not zoom. Ordinary room light, with no lamp shining
    on the LEDs.
+   Held by hand works too: a film held by hand, with the four LEDs
+   about 12 pixels apart in the reader's pictures, gave 20 of its 28
+   whole texts and none wrong. Something firm gives more.
 3. If the camera can lock its exposure and focus (on most phones, a long
    press on the LEDs in the picture), lock them.
 4. Start recording and do not touch the phone or the board for 60
@@ -49,17 +52,23 @@ so nothing is downloaded:
     bazel run //ledcam:video -- VIDEO WORKDIR
 
 WORKDIR is a new directory, and may be deleted once the texts are read.
-It holds a grey picture of at most 640 pixels either way for each picture
-of the film, 640 by 360 for a phone's 16:9, 230 KB, held sideways or
-upright: 60 s at 30 a second is 1,800 pictures, about 415 MB, and at 60
-a second twice that.
+It holds a colour picture of at most 640 pixels either way for each
+picture of the film, 640 by 360 for a phone's 16:9, 690 KB, held
+sideways or upright: 60 s at 30 a second is 1,800 pictures, about
+1.25 GB, and at 60 a second twice that.
 
-The script turns every picture of the video into a grey PGM file, with
+The script turns every picture of the video into a colour PPM file, with
 nothing added or dropped, and takes each picture's time as the video
 stores it, in the same pass, since phones film at a rate that varies.
-Then it runs the reader with those times, and prints what each LED said,
-for example `L2 0aL2 0bL2 0c`, and the reader prints how many frames it
-read, lost and found bad on each line.
+Then it runs the reader with those times. The reader follows the
+picture, as a phone held by hand moves it, and finds the LEDs by their
+calibration in grey, red, green or blue, whichever shows it best; a red
+LED is often white in the middle on a phone, and stands out in red. It
+says which tile and plane it read by. On a film of 39 s at 30 a second
+it takes about a minute and a half, and twice that and more on a longer
+or faster film; it prints a line as it goes. Then the script prints
+what each LED said, for example `L2 0aL2 0bL2 0c`, and the reader
+prints how many frames it read, lost and found bad on each line.
 
 The film worked when each LED's texts carry its own digit, and their
 counts go up by one, or by the number the reader says it lost.

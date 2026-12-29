@@ -12,14 +12,21 @@ rust_binary(
     srcs = [
         "camera.rs",
         "main.rs",
+        "track.rs",
     ],
     edition = "2021",
+    # Following a film compares every picture with the first, many times
+    # over: unoptimized, a minute of film takes minutes.
+    rustc_flags = ["-Copt-level=3"],
     deps = ["//lib/parts:txhdl_parts"],
 )
 
 rust_test(
     name = "ledcam_test",
+    # The levels of a real film, numbers only (issue 2283).
+    compile_data = ["testdata/handheld-red-levels.txt"],
     crate = ":ledcam",
     edition = "2021",
+    rustc_flags = ["-Copt-level=3"],
     deps = ["//lib:txhdl"],
 )
