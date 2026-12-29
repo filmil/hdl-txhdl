@@ -15,7 +15,7 @@ fn main() {
     while i < args.len() {
         if args[i] == "--symbol" {
             symbol = match args.get(i + 1).and_then(|v| v.parse::<f64>().ok()) {
-                Some(s) if s > 0.0 => s,
+                Some(s) if s.is_finite() && s > 0.0 => s,
                 _ => {
                     eprintln!("--symbol needs a time over 0\n{usage}");
                     std::process::exit(2);

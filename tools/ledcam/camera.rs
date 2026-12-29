@@ -1792,9 +1792,10 @@ fn a_film_of_brightness_levels_is_read_and_counted() {
     // calibration.
     for (j, pj) in HAND_PLACE.iter().enumerate() {
         for (k, pk) in HAND_PLACE.iter().enumerate().skip(j + 1) {
-            assert_eq!(
-                found.places[j].0 < found.places[k].0,
-                pj < pk,
+            let (xj, xk) = (found.places[j].0, found.places[k].0);
+            let right = if pj < pk { xj < xk } else { xj > xk };
+            assert!(
+                right,
                 "lines {j} and {k} at {:?}, the LEDs at {HAND_PLACE:?}",
                 found.places
             );

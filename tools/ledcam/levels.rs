@@ -29,6 +29,11 @@ use txhdl_parts::ledcam::{CAL_LEN, CAL_OFF, CAL_ON};
 /// Symbols at each end of a step whose pictures are left out: a picture
 /// there may take in two steps.
 const EDGE: f64 = 2.0;
+/// How far, in symbols, the mixed pictures across an edge may reach
+/// from the last picture before it: a symbol, and a hundredth over it,
+/// so that two pictures at 30 a second, whose times are rounded, are
+/// not cut off by the rounding.
+const ACROSS: f64 = 1.01;
 
 /// One step of one LED in one round.
 #[derive(Clone, Debug, PartialEq)]
@@ -65,6 +70,9 @@ pub fn parse(text: &str) -> Result<Film, String> {
         if f.len() != 5 {
             return Err(format!("line {}: a time and four levels", n + 1));
         }
+        if f.iter().any(|x| !x.is_finite()) {
+            return Err(format!("line {}: a number not finite", n + 1));
+        }
         film.times.push(f[0]);
         for k in 0..4 {
             film.levels[k].push(f[k + 1]);
@@ -93,6 +101,9 @@ fn within(film: &Film, a: f64, b: f64) -> Vec<usize> {
 /// for 16 symbols, but is longer than that and has row 1 after it,
 /// where the four are never all dark.
 pub fn calibrations(film: &Film, symbol: f64) -> Vec<f64> {
+    if !symbol.is_finite() || symbol <= 0.0 {
+        return Vec::new();
+    }
     let n = film.times.len();
     let mid: Vec<[f64; 4]> = (0..n)
         .map(|i| {
@@ -139,7 +150,7 @@ pub fn calibrations(film: &Film, symbol: f64) -> Vec<f64> {
         while d < n
             && !over[d]
             && !under[d]
-            && film.times[d] - film.times[j - 1] <= symbol
+            && film.times[d] - film.times[j - 1] <= ACROSS * symbol
         {
             d += 1;
         }
@@ -153,7 +164,7 @@ pub fn calibrations(film: &Film, symbol: f64) -> Vec<f64> {
                 while g < n
                     && !over[g]
                     && !under[g]
-                    && film.times[g] - film.times[e - 1] <= symbol
+                    && film.times[g] - film.times[e - 1] <= ACROSS * symbol
                 {
                     g += 1;
                 }
@@ -190,11 +201,16 @@ pub fn steps(film: &Film, symbol: f64) -> Vec<Step> {
         if stairs + symbol * (STEPS * STEP) as f64 > end {
             continue;
         }
-        let lit = within(film, at + symbol, at + symbol * (CAL_ON - 1) as f64);
+        // The start is the first picture over the middle, which may be
+        // up to two symbols late, as `calibrations` takes an all-lit of
+        // more than 8 of its 10: so each stretch keeps three symbols
+        // from its far edge, and the dark starts three after the lit's
+        // end, so that neither reaches the next.
+        let lit = within(film, at + symbol, at + symbol * (CAL_ON - 3) as f64);
         let dark = within(
             film,
-            at + symbol * (CAL_ON + 1) as f64,
-            at + symbol * (CAL_ON + CAL_OFF - 1) as f64,
+            at + symbol * (CAL_ON + 3) as f64,
+            at + symbol * (CAL_ON + CAL_OFF - 3) as f64,
         );
         if lit.is_empty() || dark.is_empty() {
             continue;
@@ -328,6 +344,9 @@ pub fn levels(steps: &[Step]) -> Vec<Level> {
             }
             let all: Vec<f64> =
                 v.iter().flat_map(|s| s.shares.iter().copied()).collect();
+            if all.is_empty() {
+                continue;
+            }
             let (share, spread_all) = mean_spread(&all);
             let spread_in_step =
                 v.iter().map(|s| s.spread).sum::<f64>() / v.len() as f64;
@@ -410,7 +429,8 @@ mod tests {
     fn the_levels_of_a_made_up_film_are_its_duties() {
         let film = made_up(0.0, 3);
         let st = steps(&film, 1.0 / 15.0);
-        assert!(st.len() >= 2 * 16, "{} steps", st.len());
+        // Four LEDs of STEPS steps each, in two rounds at least.
+        assert!(st.len() >= 2 * 4 * STEPS, "{} steps", st.len());
         for s in &st {
             let want = DUTY[s.level] as f64 / PERIOD as f64;
             assert!((s.share - want).abs() < 0.02, "{s:?}");
