@@ -13,7 +13,13 @@ value on the take. It is the sender's side of \code{rx.wait()}, and
 it is \code{until(C::rising, || tx.ready().to\_bool())} and then
 \code{tx.send(v)}, in that order. The word is a closure, read at the
 edge as \code{until} reads its condition, since a word read where
-\code{put} is called is read before the address has moved. In the
+\code{put} is called is read before the address has moved. A closure
+that only returns a value read or worked out from a register before
+the call is the same mistake, though it is a closure: with
+\code{let w = self.table.read(self.at.get());} before it,
+\code{out.put(|| w)} offers the old word again. The closure has to
+read the registers itself, as the walker's does,
+\code{out.put(|| self.table.read(self.at.get()))} (issue 2280). In the
 netlist the offer's \code{valid} is the state's condition, and the
 state is left on \code{ready}.
 
