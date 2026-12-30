@@ -62,6 +62,8 @@ rust_library(
         "src/ledcam/levels.rs",
         "src/ledcam/pictures.rs",
         "src/ledcam/round.rs",
+        "src/ledcam/table.rs",
+        "src/ledcam/text.rs",
         "src/mdio.rs",
         "src/mmu.rs",
         "src/mmu/tests.rs",
