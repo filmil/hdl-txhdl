@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-# The four LEDs of the AX7A200B as serial lines a phone can film (issue
+# The four LEDs of the AX7A200B as serial lines a phone can record (issue
 # 2247): `LedBoard`, the part and a text on each line, on the board.
 #
 #   bazel build //ledcam:ledcam_pnr       the bitstream, ledcam_pnr.bit
-#   bazel test //tools/ledcam:ledcam_test the design filmed and read
+#   bazel test //tools/ledcam:ledcam_test the design recorded and read
 #
-# FILMING.md says how the film becomes pictures and what the reader
+# VIDEO.md says how the video becomes pictures and what the reader
 # makes of them.
 load("@rules_rust//rust:defs.bzl", "rust_binary")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//docs:waveform.bzl", "waveform")
 load("//tools/vivado:defs.bzl", "vivado_place_and_route2", "vivado_synthesis2")
 
@@ -287,8 +288,22 @@ vivado_place_and_route2(
 sh_binary(
     name = "video",
     srcs = ["video.sh"],
-    args = ["$(rootpath //tools/ledcam:ledcam)"],
-    data = ["//tools/ledcam:ledcam"],
+    args = [
+        "$(rootpath //tools/ledcam:ledcam)",
+        "$(rootpath :read.sh)",
+    ],
+    data = [
+        ":read.sh",
+        "//tools/ledcam:ledcam",
+    ],
 )
 
-exports_files(["FILMING.md"])
+# What the reader read, printed as read.sh says, with stand-in readers.
+sh_test(
+    name = "read_test",
+    srcs = ["read_test.sh"],
+    args = ["$(rootpath :read.sh)"],
+    data = [":read.sh"],
+)
+
+exports_files(["VIDEO.md"])

@@ -1726,7 +1726,7 @@ fn board_two_leds_exchanged() {
 /// Pictures of the board's design as the phone of the design films it,
 /// for 40 s, written as PGM files with a list of their times, for a
 /// video made from them to try the steps that turn a phone's video
-/// into pictures (ledcam/FILMING.md). Only when `LEDCAM_PICTURES` is
+/// into pictures (ledcam/VIDEO.md). Only when `LEDCAM_PICTURES` is
 /// set, into the test's undeclared outputs: a run that makes the video
 /// asks for them, and CI does not.
 #[test]
