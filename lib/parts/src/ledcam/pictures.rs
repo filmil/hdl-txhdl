@@ -129,16 +129,14 @@ fn seen(frames: &[Frame], grid: &Grid, a: f64, b: f64) -> Option<[f64; 4]> {
         .map(|f| f.level)
 }
 
-/// Each LED's middle between its darkest and brightest in the video,
-/// taken as the 2nd and 98th hundredths, so that a few noisy pictures do
-/// not move it.
-fn middles(frames: &[Frame]) -> [f64; 4] {
-    std::array::from_fn(|k| {
-        let mut v: Vec<f64> = frames.iter().map(|f| f.level[k]).collect();
-        v.sort_by(f64::total_cmp);
-        let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize];
-        (at(0.02) + at(0.98)) / 2.0
-    })
+/// The darkest and brightest the four together showed in the video,
+/// taken as the 2nd and 98th hundredths of their sum, so that a few
+/// noisy pictures do not move them.
+fn sum_bounds(frames: &[Frame]) -> (f64, f64) {
+    let mut v: Vec<f64> = frames.iter().map(|f| f.level.iter().sum()).collect();
+    v.sort_by(f64::total_cmp);
+    let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize];
+    (at(0.02), at(0.98))
 }
 
 /// The time of the edge where the pictures change from one side to the
@@ -172,11 +170,16 @@ pub fn marks(frames: &[Frame], grid: &Grid) -> Vec<f64> {
     if frames.len() < 3 {
         return Vec::new();
     }
-    let mid = middles(frames);
+    // All four lit or all dark, by their sum: each LED's own middle moves
+    // with its gain, which a hand-held phone swings by a fifth, and an LED
+    // lit alone at a low gain can fall under it. All four lit stays over
+    // half the way, and one lit stays under a quarter.
+    let (lo, hi) = sum_bounds(frames);
     let state = |f: &Frame| -> Option<bool> {
-        if f.level.iter().zip(&mid).all(|(v, m)| v > m) {
+        let s: f64 = f.level.iter().sum();
+        if s > lo + 0.5 * (hi - lo) {
             Some(true)
-        } else if f.level.iter().zip(&mid).all(|(v, m)| v < m) {
+        } else if s < lo + 0.25 * (hi - lo) {
             Some(false)
         } else {
             None
@@ -624,6 +627,26 @@ mod tests {
             let read = got
                 .as_ref()
                 .map_or(0, |g| g.groups.iter().filter(|g| g.is_some()).count());
+            // Each round's groups on their own, before the rounds mend one
+            // another: the figure to set against the comparison's table.
+            let each = super::super::round::read(&on);
+            let sent_groups = groups(&t);
+            let read_each = each
+                .iter()
+                .filter(|(_, g)| {
+                    g.as_ref().is_ok_and(|(g, _)| {
+                        sent_groups[g.count as usize % 8] == *g
+                    })
+                })
+                .count();
+            let wrong_each = each
+                .iter()
+                .filter(|(_, g)| {
+                    g.as_ref().is_ok_and(|(g, _)| {
+                        sent_groups[g.count as usize % 8] != *g
+                    })
+                })
+                .count();
             // From the hand-held video's table on #2282: by the halo, one
             // picture's spread is 0.05 to 0.14 of the way from dark to
             // full; by the core, 0.08 to 0.18.
@@ -638,7 +661,7 @@ mod tests {
             let worst =
                 learned.iter().map(|l| l.pattern_error).fold(0.0, f64::max);
             println!(
-                "pictures, noise {noise}{case}{lost}: {} prefixes, symbols {} of {} wrong ({:.2} %), patterns off by {worst:.3} at most; text: {read} of 8 groups, {wrong_groups} WRONG, whole {}",
+                "pictures, noise {noise}{case}{lost}: {} prefixes, symbols {} of {} wrong ({:.2} %), patterns off by {worst:.3} at most; groups of all 48 read {read_each}, WRONG {wrong_each}; text: {read} of 8 groups, {wrong_groups} WRONG, whole {}",
                 learned.len(),
                 wrong,
                 want.len(),
@@ -647,6 +670,7 @@ mod tests {
             );
             assert!(on.len() >= want.len(), "noise {noise}: the grid");
             assert_eq!(wrong_groups, 0, "noise {noise}");
+            assert_eq!(wrong_each, 0, "noise {noise}");
             if noise <= 0.1 && !drops {
                 assert!(whole(&got, &t, 8), "noise {noise}");
             }
@@ -676,6 +700,7 @@ mod tests {
         };
         let len = r.len();
         let mut longest = 0;
+        let mut failed: Vec<String> = Vec::new();
         for a in (len..2 * len).step_by(N / 2) {
             let from = a as f64 * GRID.symbol;
             let holds = |l: usize| {
@@ -689,7 +714,32 @@ mod tests {
                 );
                 whole(&text_of(&symbols(&frames, &GRID, LIT).0), &t, n)
             };
-            assert!(holds(2 * len), "from {a}");
+            if !holds(2 * len) {
+                let frames = video(
+                    &sent,
+                    0.0,
+                    from,
+                    2.0 * len as f64 * GRID.symbol,
+                    h,
+                    a as u64,
+                );
+                let (on, learned) = symbols(&frames, &GRID, LIT);
+                let starts: Vec<f64> = learned
+                    .iter()
+                    .map(|l| (l.start - from) / GRID.symbol)
+                    .collect();
+                let got = text_of(&on);
+                failed.push(format!(
+                    "from {a}: marks at {:?} symbols in, prefixes at {starts:.2?}, {} symbols, text {:?}",
+                    marks(&frames, &GRID)
+                        .iter()
+                        .map(|t| ((t - from) / GRID.symbol * 100.0).round() / 100.0)
+                        .collect::<Vec<_>>(),
+                    on.len(),
+                    got.map(|g| (g.end_known, g.groups.iter().map(|x| x.is_some()).collect::<Vec<_>>()))
+                ));
+                continue;
+            }
             let (mut lo, mut hi) = (0, 2 * len);
             while lo + 1 < hi {
                 let mid = (lo + hi) / 2;
@@ -706,6 +756,7 @@ mod tests {
             longest - len,
             longest as f64 * GRID.symbol
         );
+        assert!(failed.is_empty(), "not held by two rounds: {failed:#?}");
         assert!(longest <= len + PREFIX, "{longest}");
     }
 
@@ -733,8 +784,14 @@ mod tests {
         // The middle of the third group of the second round: one symbol's
         // two pictures.
         let at = (r.len() + PREFIX + 2 * N + N / 2) as f64 * GRID.symbol;
+        // The pictures are taken every thirtieth from 0, two to a symbol:
+        // those that begin at the symbol's start and halfway through it.
+        let first = (at * 30.0).round() as i64;
         let before = frames.len();
-        frames.retain(|f| f.t + GRID.exposure < at || f.t >= at + GRID.symbol);
+        frames.retain(|f| {
+            let i = (f.t * 30.0).round() as i64;
+            i != first && i != first + 1
+        });
         assert_eq!(before - frames.len(), 2, "two pictures taken out");
         let (on, _) = symbols(&frames, &GRID, LIT);
         let want: Vec<[bool; 4]> =
