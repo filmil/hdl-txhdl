@@ -516,6 +516,19 @@ rust_test(
     ],
 )
 
+# No load finds an old word once another host's write is answered:
+#   bazel test //cpu/vreteno:snoop_test
+rust_test(
+    name = "snoop_test",
+    srcs = ["tests/snoop.rs"],
+    edition = "2021",
+    deps = [
+        ":vreteno32",
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
+
 filegroup(
     name = "sources",
     srcs = glob([
