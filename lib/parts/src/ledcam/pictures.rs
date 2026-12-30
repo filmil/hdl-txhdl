@@ -392,6 +392,27 @@ mod tests {
         }
     }
 
+    /// Prints how long a test took when it ends, passed or failed, so
+    /// that a slower test shows in the log: parts_test is one target, and
+    /// a CI host is about three times slower than a quiet one.
+    struct Timed(&'static str, std::time::Instant);
+
+    impl Timed {
+        fn new(name: &'static str) -> Self {
+            Timed(name, std::time::Instant::now())
+        }
+    }
+
+    impl Drop for Timed {
+        fn drop(&mut self) {
+            println!(
+                "pictures: {} took {:.1} s",
+                self.0,
+                self.1.elapsed().as_secs_f64()
+            );
+        }
+    }
+
     /// The lit levels of the tests, none of them the board's choice.
     const LIT: [u16; 3] = [200, 500, FULL];
     /// 15 symbols a second, a picture every thirtieth taking in a
@@ -498,6 +519,7 @@ mod tests {
     /// right, the glow is learned, and the text is whole.
     #[test]
     fn clean_pictures_are_read() {
+        let _t = Timed::new("clean_pictures_are_read");
         let t = message(8);
         let r = round(&t, LIT);
         let mut sent = Vec::new();
@@ -538,6 +560,7 @@ mod tests {
     /// read wrong; at the noises up to 0.1 of a rise, every text whole.
     #[test]
     fn handheld_pictures_are_read_and_counted() {
+        let _t = Timed::new("handheld_pictures_are_read_and_counted");
         let t = message(8);
         let r = round(&t, LIT);
         let mut sent = Vec::new();
@@ -592,6 +615,7 @@ mod tests {
     /// needed too, so about a round and 80 symbols. Printed.
     #[test]
     fn a_video_of_a_round_and_80_symbols_holds_the_text() {
+        let _t = Timed::new("a_video_of_a_round_and_80_symbols_holds_the_text");
         let n = 8;
         let t = message(n);
         let r = round(&t, LIT);
