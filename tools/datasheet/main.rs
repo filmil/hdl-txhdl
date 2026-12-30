@@ -48,6 +48,7 @@ use txhdl_parts::flashwin::FlashWin;
 use txhdl_parts::gpio::Gpio;
 use txhdl_parts::hdmi::{vga, Hdmi, I2cInit};
 use txhdl_parts::i2c::I2c;
+use txhdl_parts::lineorder::LineOrder;
 use txhdl_parts::mdio::Mdio;
 use txhdl_parts::mmu::Mmu8;
 use txhdl_parts::plic::Plic3;
@@ -512,6 +513,11 @@ fn main() {
         <LineFetch![ADDR = 32, ID = 2, BEATS = 16, COUNT = 16]>::lowered(
             "linefetch",
         ),
+    );
+    sheet(
+        "LineOrder",
+        "LineOrder<64, Domain<ClkLine>>",
+        <LineOrder![LOST = 64, Domain = ClkLine]>::lowered("line_order"),
     );
     sheet(
         "LinePair",
