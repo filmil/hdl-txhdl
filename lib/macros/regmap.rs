@@ -506,10 +506,16 @@ pub(crate) fn regmap(input: TokenStream) -> TokenStream {
             // calls one, which is lowered on its own and cannot inline
             // from the file, reaches it by `f::lowered` (issue 697).
             let mut out = expand(&d);
+            // Its functions call one another by names that no file has.
+            crate::scope::enter(None);
+            let made: Vec<TokenTree> = out
+                .parse::<TokenStream>()
+                .map(|t| t.into_iter().collect())
+                .unwrap_or_default();
             for h in helpers(&d) {
-                if let Some(c) =
-                    crate::companion_of(&h, "pub", &[], &Vec::new())
-                {
+                if let Some(c) = crate::companion_of(&h, "", &[], &Vec::new()) {
+                    let ty = crate::scope::beside_in(&made, &h.name);
+                    out.push_str(&ty.unwrap_or_default());
                     out.push_str(&c);
                 }
             }
