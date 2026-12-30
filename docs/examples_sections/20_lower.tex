@@ -28,14 +28,15 @@ function, and that is the point.
 What the macro reads is small on purpose: parameters of type
 \code{U<N>}, statements of the form \code{let x = op(args).await}, a
 tail expression of the same form, literals as \code{U::<W>::from(n)},
-and macro calls such as \code{println!}, which it skips as not
-hardware. Anything else is a compile error with the macro's own
-message. The literal is read the way Rust reads one, in any of the
-four radices and with or without a suffix, which is worth saying
-because it has to be: this macro needs the number while it runs, so it
-reads the text itself rather than handing it to the compiler as the
-unit lowering does. Widening the grammar toward \code{with!}, \code{case!} and the
-bodies of \code{run} is the rest of the lowering.
+and calls of the macros that print, assert or panic, such as
+\code{println!}, which it skips as not hardware. Anything else is a
+compile error with the macro's own message. The literal is read the
+way Rust reads one, in any of the four radices and with or without a
+suffix, which is worth saying because it has to be: this macro needs
+the number while it runs, so it reads the text itself rather than
+handing it to the compiler as the unit lowering does. Widening the
+grammar toward \code{with!}, \code{case!} and the bodies of \code{run}
+is the rest of the lowering.
 
 \begin{figure}[htbp]
 \centering

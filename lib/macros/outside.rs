@@ -265,10 +265,60 @@ fn children(args: &Group) -> Result<(), TokenStream> {
     Ok(())
 }
 
+/// Whether a statement begins with the call of a macro: `name!`, and what the
+/// macro takes behind it. `match !flag { .. }` is none.
+pub(crate) fn is_call(ts: &[TokenTree]) -> bool {
+    let word = ["if", "match", "return", "while", "break"];
+    matches!(ts, [TokenTree::Ident(n), TokenTree::Punct(p), third, ..]
+        if p.as_char() == '!'
+            && matches!(third, TokenTree::Group(_))
+            && !word.contains(&n.to_string().as_str()))
+}
+
+/// Whether the statement `ts`, a call of a macro that does not lower, is left
+/// out of the netlist: one that prints, asserts or panics is, as it is of the
+/// Rust run alone. Any other may write what the run then does, a drive, a
+/// wait or a function, and is refused (issue 2353); so is `todo!`, which says
+/// that hardware is missing.
+pub(crate) fn passed_over(ts: &[TokenTree]) -> Result<(), String> {
+    const OVER: [&str; 13] = [
+        "print",
+        "println",
+        "eprint",
+        "eprintln",
+        "dbg",
+        "assert",
+        "assert_eq",
+        "assert_ne",
+        "debug_assert",
+        "debug_assert_eq",
+        "debug_assert_ne",
+        "panic",
+        "unreachable",
+    ];
+    let name = ts[0].to_string();
+    if !OVER.contains(&name.as_str()) {
+        return Err(format!(
+            "cannot lower `{}`: the lowering does not see what `{name}!` \
+             writes, so the Rust run would have it and the netlist would \
+             not. Write it out here. If it only prints, let a function give \
+             the text, and print that with `println!` (issue 2353)",
+            shown(ts)
+        ));
+    }
+    if ts.len() > 3 {
+        return Err(format!(
+            "cannot lower `{}`: `{name}!` is a statement by itself, with a \
+             `;` behind it (issue 2353)",
+            shown(ts)
+        ));
+    }
+    Ok(())
+}
+
 /// Refuses a `join!` in the body of a loop. A loop is one process of the
-/// netlist and starts no other; and a macro that the lowering does not
-/// know is left out of the netlist there, as `println!` is, so it would be
-/// lost with no word (issue 2236).
+/// netlist and starts no other, and the message says where it belongs
+/// (issue 2236).
 pub(crate) fn no_join_in(ts: &[TokenTree]) -> Result<(), TokenStream> {
     for (k, t) in ts.iter().enumerate() {
         if is_join_macro(ts, k) {
