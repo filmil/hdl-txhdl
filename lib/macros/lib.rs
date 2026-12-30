@@ -3005,7 +3005,8 @@ fn local_closure(ts: &[TokenTree]) -> Option<Result<(Helper, Params), String>> {
 
 /// A helper's body read as its `let`s and its value, and why it cannot
 /// be inlined if it cannot: a function's under `#[lower]`, or a closure's
-/// in braces in a lowered body (issue 1838).
+/// in braces in a lowered body (issue 1838). What is neither, a `check!` say,
+/// is why: the Rust run has it, and the netlist would not (issue 2342).
 #[allow(clippy::type_complexity)]
 fn helper_body(
     name: &str,
@@ -3014,9 +3015,26 @@ fn helper_body(
     let mut lets = Vec::new();
     let mut refused = Vec::new();
     let mut value = String::new();
-    for st in statements(body) {
-        let st: Vec<TokenTree> = st.into_iter().collect();
-        if st.len() > 3 && is_ident(&st[0], "let") {
+    let all = statements(body);
+    let last = all.len().saturating_sub(1);
+    for (k, st) in all.into_iter().enumerate() {
+        let mut st: Vec<TokenTree> = st.into_iter().collect();
+        while outside::is_lint(&st, 0) {
+            st.drain(..2);
+        }
+        let of_let = st.first().is_some_and(|t| is_ident(t, "let"));
+        let named = matches!(st.get(1), Some(TokenTree::Ident(_)))
+            || matches!(st.get(1), Some(TokenTree::Group(g))
+                if g.delimiter() == Delimiter::Parenthesis);
+        if of_let && !(st.len() > 3 && named && punct_at(&st, 2, '=')) {
+            // `mut`, a type, a pattern: none is what it is taken for.
+            refused.push(format!(
+                "`{}` in the body of `{name}`: a `let` in a function or a \
+                 closure that is lowered is `let name = value`, or \
+                 `let (a, b) = (x, y)` (issue 2342)",
+                outside::shown(&st)
+            ))
+        } else if of_let {
             // A tuple `let` stands for one `let` per name, and it
             // is taken apart here: the name of a helper's `let` is
             // what its value is substituted for, so a name of
@@ -3082,9 +3100,25 @@ fn helper_body(
                     }
                 }
             }
+        } else if k < last {
+            refused.push(format!(
+                "`{}` in the body of `{name}` would not be in the netlist: a \
+                 function or a closure that is lowered is `let`s and the \
+                 value it gives. A `check!` stands in the loop of the unit \
+                 (issue 2342)",
+                outside::shown(&st)
+            ))
         } else {
             value = text_of(&st);
         }
+    }
+    let ends = body.stream().into_iter().last();
+    let ends = ends.is_some_and(|t| punct_at(&[t], 0, ';'));
+    if value.is_empty() || ends {
+        refused.push(format!(
+            "`{name}` gives no value: the last statement of a function or a \
+             closure that is lowered is its value, without a `;` (issue 2342)"
+        ));
     }
     (lets, value, refused)
 }
@@ -5100,8 +5134,8 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
                 Delimiter::Parenthesis | Delimiter::Brace
             ) =>
         {
-            let inner: Vec<TokenTree> = g.stream().into_iter().collect();
-            tr(&inner, subst)
+            // In parentheses no `;` can stand.
+            block_value(g, subst, "a block that yields a value")
         }
         [TokenTree::Ident(s), TokenTree::Punct(_), TokenTree::Ident(f)]
             if matches!(s.to_string().as_str(), "self" | "this") =>
