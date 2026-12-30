@@ -1,0 +1,67 @@
+% SPDX-License-Identifier: Apache-2.0
+\section{The Order of the Characters on a Recovered Line}
+\label{sec:x-lineorder}
+
+A serial line has no mark that says where a word begins. The receiver of
+a transceiver finds where a character begins by the comma, a pattern of
+bits that no other characters make. It then hands over four characters a
+clock, and has to begin with one of them. The transceiver of a
+seven-series FPGA puts the comma on character 0 or on character 2, and
+which of the two it is may change each time the receiver starts.
+
+\code{LineOrder} in \code{//lib/parts} stands between such a receiver and
+the \code{BoardLink} of section~\ref{sec:x-boardlink}, which wants the
+first character on character 0. The line's idle beat is a comma and three
+fixed characters, so it looks different in each position. Eight good ones
+in one position are the order, with no bad character between them, none
+in the other position, and never \code{LOST} beats from one to the next.
+In the second position half a beat is held back and joined to half of the
+next, in one more clock.
+
+\subsection{How the order is lost}
+
+A bad character does not end the order, since the link itself deals with
+damage. The order ends when no good idle beat has come for \code{LOST}
+beats. Every frame of the link is followed by an idle beat, so a good
+line shows one at least once a frame. \code{lost\_after} gives two frames,
+and never less than 64 beats, so one damaged idle beat between two of the
+longest frames changes nothing. While there is no order,
+\code{line\_valid} is low and \code{BoardLink} heeds nothing. While there
+is one, \code{search} is low, and the receiver leaves its position as it
+is: a damaged character may look like a comma.
+
+\subsection{Why a bit that turns}
+
+The board has to know whether the line is good, and reads that on its own
+clock. The clock recovered from a line stops with it, and a level that
+said ``in order'' would stop too, with the wrong value. \code{turn}
+changes with the eighth good idle beat, which brings the order, and with
+every eighth after it. A line that is lost and a clock that stands still
+look the same from outside: the bit does not move, and what watches it
+may begin the receiver again.
+
+\subsection{What was checked}
+
+The tests give the part both positions, a change from one to the other
+with and without a reset, a bad character at each place among the eight
+idle beats and between them, idle beats too far apart, lines full of the
+longest frames, silence, noise, and a clock that stops. Two ends of
+\code{BoardLink} with the part before each pass their words in all four
+pairs of positions. The example is checked against its netlist, at the
+ports and at every register. No transceiver was part of any of this: its
+place is taken by a few lines that shift the characters.
+
+\begin{figure*}[htbp]
+\centering
+\input{lineorder_timing.tex}
+\caption{The line comes in order. The idle beats in \code{data} have
+their comma, \code{bc}, on character 2. After the eighth of them
+\code{turn} changes and \code{line\_valid} rises, and the frame that
+begins with \code{fb} in the middle of \code{data} is whole in
+\code{line\_data}.}
+\label{fig:x-lineorder}
+\end{figure*}
+
+\lstinputlisting[caption={\code{ex\_lineorder.rs}. Run with \code{bazel run //lib/examples:ex\_lineorder}.},label={lst:x-lineorder}]{lib/examples/ex_lineorder.rs}
+
+\lstinputlisting[style=ascii,caption={What \code{ex\_lineorder} printed when the build ran it: the line in order, a frame, the line lost with the cable out, and the frame again.},label={lst:x-lineorder-out}]{out_lineorder.txt}

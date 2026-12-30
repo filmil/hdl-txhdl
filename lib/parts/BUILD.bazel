@@ -59,6 +59,8 @@ rust_library(
         "src/plic.rs",
         "src/pwm.rs",
         "src/lowering.rs",
+        "src/lineorder.rs",
+        "src/lineorder/tests.rs",
         "src/regmap.rs",
         "src/redundant.rs",
         "src/remote.rs",
