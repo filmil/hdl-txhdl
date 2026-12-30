@@ -158,26 +158,48 @@ pub fn read(on: &[[bool; 4]]) -> Vec<Read> {
         .collect()
 }
 
-/// The text from groups read, put in order by their counts: `None` where
-/// a place was not read, and `None` as a whole while the number of
-/// groups is not known. That number comes from the group that ends where
-/// a mark starts, the text's last: its count and one, up to 16 groups.
-pub fn text_of(on: &[[bool; 4]]) -> Option<Vec<Option<[u8; PAYLOAD]>>> {
+/// A text as read from a video.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Text {
+    /// The groups in their places, `None` where a place was not read.
+    pub groups: Vec<Option<[u8; PAYLOAD]>>,
+    /// Whether the text's end is in the video. If not, `groups` runs to
+    /// the last place read, and more may follow it.
+    pub end_known: bool,
+}
+
+/// The text from groups read, put in order by their counts. The number
+/// of groups comes from the group that ends where a mark starts, the
+/// text's last: its count and one, up to 16 groups. Without it, the
+/// groups read are given in their places, and the end is not known.
+/// `None` only where no group was read.
+pub fn text_of(on: &[[bool; 4]]) -> Option<Text> {
     let m = marks(on);
     let reads = read(on);
-    let last = reads.iter().find_map(|(s, r)| match r {
-        Ok((g, _)) if m.contains(&(s + N)) => Some(g.count as usize),
-        _ => None,
-    })?;
-    let mut out = vec![None; last + 1];
-    for (_, r) in &reads {
-        if let Ok((g, _)) = r {
-            if let Some(slot) = out.get_mut(g.count as usize) {
-                *slot = Some(g.payload);
-            }
+    let counts: Vec<(usize, usize, [u8; PAYLOAD])> = reads
+        .iter()
+        .filter_map(|(s, r)| match r {
+            Ok((g, _)) => Some((*s, g.count as usize, g.payload)),
+            Err(_) => None,
+        })
+        .collect();
+    let last = counts
+        .iter()
+        .find_map(|&(s, c, _)| m.contains(&(s + N)).then_some(c));
+    let len = match last {
+        Some(c) => c + 1,
+        None => counts.iter().map(|&(_, c, _)| c + 1).max()?,
+    };
+    let mut groups = vec![None; len];
+    for &(_, c, p) in &counts {
+        if let Some(slot) = groups.get_mut(c) {
+            *slot = Some(p);
         }
     }
-    Some(out)
+    Some(Text {
+        groups,
+        end_known: last.is_some(),
+    })
 }
 
 #[cfg(test)]
@@ -252,8 +274,10 @@ mod tests {
             let on = lit_or_dark(&stream);
             let whole = |a: usize, len: usize| {
                 text_of(&on[a..a + len]).is_some_and(|got| {
-                    got.len() == n
+                    got.end_known
+                        && got.groups.len() == n
                         && got
+                            .groups
                             .iter()
                             .zip(groups(&t))
                             .all(|(got, want)| *got == Some(want.payload))
@@ -331,5 +355,20 @@ mod tests {
             "over {len} symbols of random text: runs of 10 or more on one LED {long_runs}, the longest {longest}; moments with no edge on any LED {still} ({:.1} %), the longest stretch of them {still_longest}",
             100.0 * still as f64 / len as f64
         );
+    }
+
+    /// A video that holds the start of a text but not its end gives the
+    /// groups it read, in their places, and says the end is not in it.
+    #[test]
+    fn a_text_without_its_end_is_given_as_far_as_read() {
+        let t = text(10 * PAYLOAD);
+        let r = round(&t, LIT);
+        let cut = PREFIX + 6 * N;
+        let got = text_of(&lit_or_dark(&r[..cut])).expect("groups read");
+        assert!(!got.end_known);
+        assert_eq!(got.groups.len(), 6);
+        for (got, want) in got.groups.iter().zip(groups(&t)) {
+            assert_eq!(*got, Some(want.payload));
+        }
     }
 }
