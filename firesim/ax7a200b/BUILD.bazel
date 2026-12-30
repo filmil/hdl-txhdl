@@ -47,6 +47,25 @@ rust_test(
     edition = "2021",
 )
 
+# What LED 4 tells a phone about the build when the Ethernet says nothing
+# (issue 2258): the watch on each bus, the state, and the line.
+rust_library(
+    name = "board_status",
+    srcs = ["board_status.rs"],
+    edition = "2021",
+    proc_macro_deps = ["//lib:txhdl_macros"],
+    deps = [
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
+
+rust_test(
+    name = "board_status_test",
+    crate = ":board_status",
+    edition = "2021",
+)
+
 # The Verilog of `host_bridge`, with HostLink, LiteMaster and the board's
 # registers inside.
 rust_binary(
