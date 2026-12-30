@@ -73,6 +73,11 @@ pub fn prefix(lit: [u16; 3]) -> Vec<Symbol> {
 
 /// The text cut into groups of `PAYLOAD` bytes, the last padded with
 /// zeros, each with its place modulo 16 as its count.
+///
+/// The padding is not marked: a text read back ends in as many zero
+/// bytes as were needed to fill its last group, and cannot be told from
+/// a text that ended in zero bytes itself. A text that may end in a zero
+/// byte carries its own length or end.
 pub fn groups(text: &[u8]) -> Vec<Group> {
     text.chunks(PAYLOAD)
         .enumerate()
@@ -154,17 +159,25 @@ pub fn read(on: &[[bool; 4]]) -> Vec<Read> {
 }
 
 /// The text from groups read, put in order by their counts: `None` where
-/// a place modulo 16 was not read. Up to 16 groups.
-pub fn text_of(reads: &[Read], groups: usize) -> Vec<Option<[u8; PAYLOAD]>> {
-    let mut out = vec![None; groups];
-    for (_, r) in reads {
+/// a place was not read, and `None` as a whole while the number of
+/// groups is not known. That number comes from the group that ends where
+/// a mark starts, the text's last: its count and one, up to 16 groups.
+pub fn text_of(on: &[[bool; 4]]) -> Option<Vec<Option<[u8; PAYLOAD]>>> {
+    let m = marks(on);
+    let reads = read(on);
+    let last = reads.iter().find_map(|(s, r)| match r {
+        Ok((g, _)) if m.contains(&(s + N)) => Some(g.count as usize),
+        _ => None,
+    })?;
+    let mut out = vec![None; last + 1];
+    for (_, r) in &reads {
         if let Ok((g, _)) = r {
             if let Some(slot) = out.get_mut(g.count as usize) {
                 *slot = Some(g.payload);
             }
         }
     }
-    out
+    Some(out)
 }
 
 #[cfg(test)]
@@ -220,11 +233,13 @@ mod tests {
 
     /// How long a video must be to hold one prefix and the whole text,
     /// starting anywhere: for texts of 1 to 16 groups, every start in a
-    /// round, the shortest stretch from which every group is read. It is
-    /// at most the round and one group less a symbol: the groups before
-    /// a mark are read backwards from it, and a stretch that starts just
-    /// inside a group needs that group from after the next prefix.
-    /// Printed for each length.
+    /// round, the shortest stretch from which every group is read and
+    /// their number known. The groups before a mark are read backwards
+    /// from it, and the number comes from the group that ends at a mark,
+    /// which must be whole in the video. So a stretch that starts just
+    /// inside the last group needs the next round's last group and the
+    /// mark after it: less than the round, a group and a mark. Printed
+    /// for each length.
     #[test]
     fn a_video_of_a_round_and_a_group_holds_the_text() {
         for n in [1, 2, 4, 8, 12, 16] {
@@ -236,10 +251,13 @@ mod tests {
             }
             let on = lit_or_dark(&stream);
             let whole = |a: usize, len: usize| {
-                text_of(&read(&on[a..a + len]), n)
-                    .iter()
-                    .zip(groups(&t))
-                    .all(|(got, want)| *got == Some(want.payload))
+                text_of(&on[a..a + len]).is_some_and(|got| {
+                    got.len() == n
+                        && got
+                            .iter()
+                            .zip(groups(&t))
+                            .all(|(got, want)| *got == Some(want.payload))
+                })
             };
             // The shortest length for each start, by halving: a longer
             // stretch from the same start holds all a shorter one does.
@@ -264,7 +282,7 @@ mod tests {
                 r.len(),
                 longest as f64 / 15.0
             );
-            assert!(longest < r.len() + N, "{n} groups: {longest}");
+            assert!(longest < r.len() + N + MARK, "{n} groups: {longest}");
         }
     }
 
