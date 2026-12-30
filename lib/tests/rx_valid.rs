@@ -190,12 +190,12 @@ fn the_netlist_reads_the_channels_valid() {
     ] {
         assert!(v.contains(want), "no `{want}` in\n{v}");
     }
-    // Asking takes nothing: nothing raises the channel's ready.
-    let raised = v
-        .lines()
-        .filter(|l| l.contains("inp_ready = "))
-        .any(|l| !l.ends_with("= 1'b0;"));
-    assert!(!raised, "asking raises the ready in\n{v}");
+    // Asking takes nothing: the channel's ready has one driver, a 0, which
+    // the netlist writes as nothing in the unit drives it (issue 2231).
+    let ready: Vec<&str> =
+        v.lines().filter(|l| l.contains("inp_ready = ")).collect();
+    assert_eq!(ready.len(), 1, "{v}");
+    assert!(ready[0].starts_with("  assign inp_ready = 1'b0;"), "{v}");
 }
 
 #[test]
