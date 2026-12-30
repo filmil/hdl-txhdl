@@ -116,6 +116,16 @@ impl<const SYM: usize, const LEN: usize> LedTable<SYM, LEN> {
     }
 }
 
+/// The unit with a table all dark, `LEN` words of nothing lit. Lowering
+/// builds the unit this way; its netlist's memory then takes the table
+/// with `Lowered::init("codes", ..)`, as the netlists here do. A unit to
+/// run takes its table with [`LedTable::with`].
+impl<const SYM: usize, const LEN: usize> Default for LedTable<SYM, LEN> {
+    fn default() -> Self {
+        Self::with(&vec![0; LEN])
+    }
+}
+
 #[lower]
 impl<const SYM: usize, const LEN: usize> Unit<(In<U<4>>, In<U<4>>), Out<U<4>>>
     for LedTable<SYM, LEN>
