@@ -1,0 +1,177 @@
+% SPDX-License-Identifier: Apache-2.0
+% covers: RxReset
+\datasheet{RxReset}{The reset of one GTP transceiver's receiver, with the
+gate of the line's clock and a watchdog on the line.}
+
+\dsfacts{\code{lib/parts/src/gtp.rs}}{\code{txhdl\_parts::gtp::RxReset}}%
+{\code{//docs:examples}}
+
+\subsection*{Function}
+
+The receiver of a GTP transceiver recovers its clock from the line. Its
+reset has two writes to one of the transceiver's registers in its middle,
+and during it the recovered clock may do anything. \code{RxReset} does the
+reset for one lane and keeps that clock behind a gate while it lasts. When
+the receiver runs, the unit watches a bit that the line's side turns over
+again and again, and begins the reset again when the bit stands still. It
+follows the \code{down} and \code{up} of the \code{PllReset} that the two
+lanes share.
+
+\subsection*{Parameters}
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}lp{0.68\textwidth}@{}}
+\toprule
+Parameter & Meaning \\
+\midrule
+\code{RECOVERY} & The clocks the receiver has to recover the line's clock,
+at least 1 and less than \code{LATEST}. \\
+\code{LATEST} & The clocks each step has, and each change of the line's
+bit, 33 to $2^{18}$. \\
+\code{Domain} & The board's clock, 125 MHz in the times below. It is the
+transceiver's \code{DRPCLK} too. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The constant \code{gtp::RECOVERY} is 57{,}500, which is 460~\textmu s, the
+longest time the data sheet DS181 gives a receiver at 5 Gb/s. The constant
+\code{gtp::LATEST} is $2^{17}$, about 1 ms. The line's clock is 125 MHz too. A
+line full of the longest frames, 255 clocks each with the idle beat after it,
+turns the bit over every 2{,}040 clocks. Where idle beats arrive bad it takes
+a few times as long. A shorter \code{LATEST} has to stay well above that.
+\code{default()} checks the limits, so a unit that breaks one does not
+compile. The tables below use a \code{RECOVERY} of 12 and a \code{LATEST} of
+400, as \code{ex\_gtpreset} does to keep its run short, and
+\code{DefaultClock} for the board's clock.
+
+\subsection*{What the ports are for}
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}lp{0.72\textwidth}@{}}
+\toprule
+Port & What \\
+\midrule
+\code{down}, \code{up} & The PLL is powered down, and it is locked, from
+\code{PllReset}. \\
+\code{ask} & The host's wish for a reset of this receiver, on the board's
+clock. \\
+\code{pma} & The transceiver's \code{RXPMARESETDONE}, on no clock. \\
+\code{done} & The transceiver's \code{RXRESETDONE}, on the line's clock. \\
+\code{turn} & A bit on the line's clock that changes with every eighth good
+idle beat while the line is in order, such as \code{LineOrder}'s. \\
+\code{answered}, \code{read} & \code{DRPRDY} and \code{DRPDO} of the lane's
+reconfiguration port, which nobody else uses. \\
+\code{gate} & The line's clock goes through. \\
+\code{reset} & The transceiver's \code{GTRXRESET}. \\
+\code{ready} & The transceiver's \code{RXUSERRDY}: its clocks are steady. \\
+\code{runs} & The receiver is done, and the line's beats are good to look at
+while its clock runs. \\
+\code{restart} & High for one clock, for the \code{restart} of the lane's
+\code{BoardLink}. \\
+\code{late} & A write came too late once since the last \code{ask}. \\
+\code{enable}, \code{write}, \code{written} & \code{DRPEN}, \code{DRPWE} and
+\code{DRPDI}. The address is always \code{WIDTH\_ADDRESS}, 11 in
+hexadecimal. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\dstables{RxReset}
+
+\subsection*{The steps}
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}rlp{0.66\textwidth}@{}}
+\toprule
+\code{state} & Name & What the unit does and what ends the step \\
+\midrule
+0 & \code{CLOSED} & The gate is closed. After 16 clocks, with the PLL not
+powered down and no access under way, \code{reset} rises. \\
+1 & \code{READ} & It reads the register of the width. \\
+2 & \code{CLEAR} & It writes the register with bit 11 low. \\
+3 & \code{LOCKED} & It waits for \code{up}, and at least 16 clocks. Then
+\code{reset} falls. \\
+4 & \code{FALL} & It waits for \code{pma} to fall. A change of it will do,
+or that it is low after 18 clocks. \\
+5 & \code{RESTORE} & It writes the register with bit 11 high. \\
+6 & \code{RISE} & It waits for \code{pma} to rise. Had it risen before the
+write was answered, \code{late} rises. \\
+7 & \code{RECOVER} & It waits \code{RECOVERY} clocks, and opens the gate. \\
+8 & \code{OPEN} & After 16 clocks, and once \code{done} is low, \code{ready}
+rises. \\
+9 & \code{RUN} & \code{runs} follows \code{done}, and the watchdog listens. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\subsection*{Behaviour}
+
+\begin{itemize}
+\item \code{pma}, \code{done} and \code{turn} may change at any time. Each goes
+through two flip-flops in the unit.
+\item \code{ask} begins the steps again from any of them. So does a step
+that has lasted \code{LATEST} clocks, but for \code{LOCKED}, since
+\code{PllReset} begins again by itself. So does the loss of \code{up} from
+\code{FALL} on.
+\item The unit remembers that an access is under way when the steps begin
+again, and begins no other before the answer. If none comes within
+\code{LATEST} clocks, it takes it as one that never comes.
+\item Bit 11 is set after the reset, and not put back as it was read. A
+reset that was cut off may have left it low, and the next one would take
+that for the receiver's own value.
+\item A change of \code{turn} counts once \code{runs} has been high for
+three clocks. Then none from before does.
+\item When \code{up} has fallen, the first change of \code{turn} that counts
+gives one \code{restart}. The PLL may have lost its lock by itself, and then
+the gate closed too late, so the link begins a new session. The first start
+gives none, since \code{up} has not fallen. A reset after \code{ask} or by the
+watchdog gives none either: the gate closes first, and the link sees silence
+for long enough to end its session.
+\item While no cable is plugged in, the reset begins again every time
+\code{LATEST} has passed.
+\end{itemize}
+
+The gate is closed for 16 clocks before the reset, and open for 16 before
+the receiver hears that its clocks are steady.
+
+\subsection*{Verification}
+
+\begin{itemize}
+\item \code{//lib/parts:parts\_test} runs it with the other reset units
+around a model of the transceivers written from the vendor's guide, UG482.
+The model stops the test when a reset is too short or let go too early, when
+the gate opens too early, or when an access begins before the last one's
+answer. A write that is too late has to show at \code{late}, and nothing
+else may.
+\item In the same target the lock is lost, and the logic reset, at each
+clock of the steps, and a second \code{ask} comes at each clock with
+accesses of 40 clocks. Each answer stays away in some test. The line stands
+still, its bit turns while nobody listens, and it is full of long frames.
+Trouble comes at random moments.
+\item \code{//lib/examples:ex\_gtpreset} starts the receiver, loses the
+PLL's lock, and asks for a reset. The build checks the netlist against that
+run, at the ports and at every register, under nvc in
+\code{//docs:gtpreset\_sim\_rx\_reset\_rx\_reset\_tb\_test} and under
+Verilator in \code{//docs:gtpreset\_vsim\_rx\_reset\_test}.
+\end{itemize}
+
+\subsection*{Used by}
+
+\code{ex\_gtpreset}, in section ``The Resets of a Transceiver'' of the
+examples document.
+
+\subsection*{Limits}
+
+\textbf{A PLL that loses its lock by itself gives no warning, and the gate
+closes too late.} The design around the unit has to close the clock in that
+case.
+
+After a reset of the logic itself the unit knows of no access. The 16
+clocks in \code{CLOSED} then have to be enough for one that was under way.
+
+The model shows that the unit does what the guide says, and not that the
+silicon does it. The unit has not been placed or timed.
+
+In a simulation \code{PllReset} has to come before this unit in the
+\code{join!}, as its sheet says.

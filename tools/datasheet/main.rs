@@ -46,6 +46,7 @@ use txhdl_parts::ethslots::EthSlots;
 use txhdl_parts::fifo::Fifo;
 use txhdl_parts::flashwin::FlashWin;
 use txhdl_parts::gpio::Gpio;
+use txhdl_parts::gtp::{LinkReset, PllReset, RxReset, TxReset};
 use txhdl_parts::hdmi::{vga, Hdmi, I2cInit};
 use txhdl_parts::i2c::I2c;
 use txhdl_parts::lineorder::LineOrder;
@@ -541,6 +542,13 @@ fn main() {
         ),
     );
     sheet(
+        "LinkReset",
+        "LinkReset<HostClock<DefaultClock>, BoardClock<ClkBoard>>",
+        <LinkReset![HostClock = DefaultClock, BoardClock = ClkBoard]>::lowered(
+            "link_reset",
+        ),
+    );
+    sheet(
         "ScanFetch",
         "ScanFetch<32, 16, 8>",
         <ScanFetch![ADDR = 32, COUNT = 16, LEN = 8]>::lowered("scanfetch"),
@@ -572,9 +580,26 @@ fn main() {
     sheet("NoBeats", "NoBeats", NoBeats::lowered("nobeats"));
     sheet("NoReads", "NoReads", NoReads::<1>::lowered("noreads"));
     sheet(
+        "PllReset",
+        "PllReset<200, Domain<DefaultClock>>",
+        <PllReset![LOCK = 200, Domain = DefaultClock]>::lowered("pll_reset"),
+    );
+    sheet(
+        "RxReset",
+        "RxReset<12, 400, Domain<DefaultClock>>",
+        <RxReset![RECOVERY = 12, LATEST = 400, Domain = DefaultClock]>::lowered(
+            "rx_reset",
+        ),
+    );
+    sheet(
         "Station",
         "Station3<4, 16, U<2>, U<16>, U<16>>",
         Station3::<4, 16, U<2>, U<16>, U<16>>::lowered("station"),
+    );
+    sheet(
+        "TxReset",
+        "TxReset<400, Domain<DefaultClock>>",
+        <TxReset![LATEST = 400, Domain = DefaultClock]>::lowered("tx_reset"),
     );
     sheet(
         "AxiHost",

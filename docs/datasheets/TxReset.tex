@@ -1,0 +1,106 @@
+% SPDX-License-Identifier: Apache-2.0
+% covers: TxReset
+\datasheet{TxReset}{The reset of one GTP transceiver's transmitter.}
+
+\dsfacts{\code{lib/parts/src/gtp.rs}}{\code{txhdl\_parts::gtp::TxReset}}%
+{\code{//docs:examples}}
+
+\subsection*{Function}
+
+The transmitter of a GTP transceiver goes into reset with its PLL, is let
+go once the PLL is locked, and has to be told that its clocks are steady.
+\code{TxReset} does this for one lane, and says when the transmitter runs.
+It follows the \code{down} and \code{up} of the \code{PllReset} that the
+two lanes share.
+
+\subsection*{Parameters}
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}lp{0.68\textwidth}@{}}
+\toprule
+Parameter & Meaning \\
+\midrule
+\code{LATEST} & The clocks the transmitter has to say that its reset is
+done, 33 to $2^{18}$. After them the reset begins again. \\
+\code{Domain} & The board's clock, 125 MHz in the times below. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The constant \code{gtp::LATEST} is $2^{17}$, about 1 ms. \code{default()}
+checks the limit, so a unit that breaks it does not compile. The tables
+below use a \code{LATEST} of 400, as \code{ex\_gtpreset} does to keep its
+run short, and \code{DefaultClock} for the board's clock.
+
+\subsection*{What the ports are for}
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}lp{0.72\textwidth}@{}}
+\toprule
+Port & What \\
+\midrule
+\code{down} & The PLL is powered down, from \code{PllReset}. \\
+\code{up} & The PLL is locked, from \code{PllReset}. \\
+\code{ask} & The host's wish for a reset of this transmitter, on the
+board's clock. \\
+\code{done} & The transceiver's \code{TXRESETDONE}, on a clock of its own. It
+may change at any time. \\
+\code{reset} & The transceiver's \code{GTTXRESET}. \\
+\code{ready} & The transceiver's \code{TXUSERRDY}: its clocks are steady. \\
+\code{runs} & The transmitter runs. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\dstables{TxReset}
+
+\subsection*{Behaviour}
+
+\begin{itemize}
+\item While \code{up} is low or \code{ask} is high, the transmitter is in
+reset. There is one exception: while \code{down} is high no reset begins,
+since right after configuration it is too early for one. A reset that has
+begun goes on.
+\item Once \code{up} is high and \code{ask} is low, \code{reset} stays high
+for 16 clocks more, which is \code{HOLD}. Another 16 clocks later
+\code{ready} rises.
+\item \code{runs} then follows \code{done}, which goes through two
+flip-flops.
+\item \code{LATEST} clocks without \code{done} begin the reset again, at the
+start and later alike.
+\end{itemize}
+
+A reset of one lane's transmitter changes neither its receiver nor the
+other lane.
+
+\subsection*{Verification}
+
+\begin{itemize}
+\item \code{//lib/parts:parts\_test} runs it with the other reset units
+around a model of the transceivers written from the vendor's guide, UG482.
+The model stops the test when the reset is too short or let go before the
+PLL is locked. One test resets one side alone, and in another the
+transmitter does not answer.
+\item \code{//lib/examples:ex\_gtpreset} loses the PLL's lock, and later
+resets the receiver while the transmitter goes on. The build checks the
+netlist against that run, at the ports and at every register, under nvc in
+\code{//docs:gtpreset\_sim\_tx\_reset\_\allowbreak tx\_reset\_tb\_test} and under
+Verilator in \code{//docs:gtpreset\_vsim\_tx\_reset\_test}.
+\end{itemize}
+
+\subsection*{Used by}
+
+\code{ex\_gtpreset}, in section ``The Resets of a Transceiver'' of the
+examples document.
+
+\subsection*{Limits}
+
+The guide has \code{TXRESETDONE} fall with the reset, on \code{TXUSRCLK2}.
+That clock has to run while the transmitter is in reset, so that an old
+\code{done} is gone before \code{ready} rises. The unit does not check it.
+
+The model shows that the unit does what the guide says, and not that the
+silicon does it. The unit has not been placed or timed.
+
+In a simulation \code{PllReset} has to come before this unit in the
+\code{join!}, as its sheet says.
