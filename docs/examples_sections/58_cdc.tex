@@ -12,7 +12,8 @@ design has read something that never existed.
 \code{ChanCdc} in \code{//lib/parts} transfers words across that gap.
 It is one unit with two processes, one per clock, a memory written by
 the writing side and read by the reading side, and a pointer on each
-side saying how far it has got. What crosses is only the pointers.
+side saying how far it has got. What crosses is only the pointers, and
+three bits each way for a reset.
 
 \subsection{Why the pointers are Gray coded}
 
@@ -40,9 +41,20 @@ looks like in Gray.
 rangeendprefix=//\ end\{,rangeendsuffix=\},includerangemarker=false,%
 linerange=state-state,caption={\code{lib/parts/src/cdc.rs}: the
 state the two processes share. Each side owns its own pointer and
-keeps the other's through two flops of its own clock.},%
+keeps the other's through flops of its own clock.},%
 label={lst:x-cdc}]%
 {lib/parts/src/cdc.rs}
+
+\subsection{A reset}
+
+One reset line resets both sides, each at the edges of its own clock, and
+one of the clocks may stand still meanwhile. That side would keep its
+pointer while the other's goes back to zero, and words would come out a
+second time. So from a reset on, and from the start, a side holds, and the
+other side holds with it. It lets go when a bit has gone there and back
+eight times. This is why the first word in Figure~\ref{fig:x-cdc} goes over so
+late in the run. The head of \code{lib/parts/src/cdc.rs} says why it is
+eight.
 
 \subsection{What the check covers, and what it cannot}
 
@@ -51,7 +63,7 @@ reading side on one of period six with a phase of two, so the edges
 drift past each other and every relative position happens somewhere
 in the run. The build checks the netlist against that run under
 \code{nvc} and under Verilator, at the ports and at every register:
-both Gray pointers and all four synchroniser flops are compared, so a
+both Gray pointers and all the synchroniser flops are compared, so a
 pointer that advanced at the wrong moment, or a full test off by the
 wrap bit, is a failure rather than a difference nobody looks at.
 
@@ -65,11 +77,11 @@ beside a synchroniser invites the opposite conclusion, which is why
 this paragraph is here.
 
 What the design can do is say which flops those are, so that the
-tool that places them knows. The four synchroniser fields declare
+tool that places them knows. The sixteen synchroniser fields declare
 \code{\#[async\_reg]}, and the netlist marks each of them
 \code{ASYNC\_REG}: in Verilog as \code{(* ASYNC\_REG = "TRUE" *)} on
 the register, in VHDL as an attribute of the signal. That is what
-\code{lib/board/chan\_cdc.v} writes by hand on its own four. Vivado
+\code{lib/board/chan\_cdc.v} writes by hand on its own. Vivado
 then keeps the two stages of each pair close together and reports
 them as a synchroniser, and nothing else in the netlist is marked.
 \code{\#[async\_reg]} on a field that is not a register is refused
@@ -86,7 +98,8 @@ one had a channel on a slower clock.
 \begin{figure*}[htbp]
 \centering
 \input{cdc_timing.tex}
-\caption{Words crossing from \code{clk\_w} to \code{clk\_r}.
+\caption{Words crossing from \code{clk\_w} to \code{clk\_r}, once both
+sides have let go.
 \code{wgray} steps one bit at a time, \code{0,1,3,2,6,7,5,4},
 appears at \code{wgray\_r2} two reading edges later, and the word
 follows. \code{inp\_ready} is the wire whose checking was wrong

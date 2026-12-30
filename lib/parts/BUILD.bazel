@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Parts: units the language provides as hardware, written in the
 # language's own lowerable subset. The channel buffer is the first.
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("@rules_verilator//verilator:defs.bzl", "verilator_cc_library")
+load("@rules_verilog//verilog:defs.bzl", "verilog_library")
 load(
     "@rules_vivado//build/vivado:rules.bzl",
     ungated_place_and_route2 = "vivado_place_and_route2",
@@ -52,12 +55,15 @@ rust_library(
         "src/i2c.rs",
         "src/ledcam.rs",
         "src/ledcam/board.rs",
+        "src/ledcam/levels.rs",
         "src/mdio.rs",
         "src/mmu.rs",
         "src/mmu/tests.rs",
         "src/plic.rs",
         "src/pwm.rs",
         "src/lowering.rs",
+        "src/lineorder.rs",
+        "src/lineorder/tests.rs",
         "src/regmap.rs",
         "src/redundant.rs",
         "src/remote.rs",
@@ -372,3 +378,32 @@ _BOARDLINK_SHAPES = [
     )
     for (mhz, _, _) in _BOARDLINK_SHAPES
 ]
+
+# The lowered ChanCdc's resets with a clock that stands still (issue 2290),
+# which the replay of a run cannot have. The netlist is ex_cdc's, under the
+# hermetic Verilator, as //tools/vlcheck runs a testbench.
+verilog_library(
+    name = "cdc_reset_tb_v",
+    srcs = [
+        "cdc_reset_tb.v",
+        "//docs:cdc.v",
+    ],
+    top_module = "cdc_reset_tb",
+)
+
+verilator_cc_library(
+    name = "cdc_reset_tb_verilated",
+    module = ":cdc_reset_tb_v",
+    copts = ["-Wno-sign-compare"],
+    timing = True,
+    vopts = [
+        "--main",
+        "-Wno-fatal",
+    ],
+)
+
+cc_test(
+    name = "cdc_reset_test",
+    srcs = ["//tools/vlcheck:main.cc"],
+    deps = [":cdc_reset_tb_verilated"],
+)

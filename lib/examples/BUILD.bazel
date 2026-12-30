@@ -226,6 +226,18 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# A recovered line's characters in order:  bazel run //lib/examples:ex_lineorder
+rust_binary(
+    name = "ex_lineorder",
+    srcs = ["ex_lineorder.rs"],
+    edition = "2021",
+    deps = [
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # An asynchronous FIFO between two clocks:  bazel run //lib/examples:ex_fifo
 rust_binary(
     name = "ex_fifo",
@@ -2835,6 +2847,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_lower.rs",
         "ex_cdc.rs",
         "ex_boardlink.rs",
+        "ex_lineorder.rs",
         "ex_dtm.rs",
         "ex_dma.rs",
         "ex_dmaw.rs",

@@ -41,6 +41,23 @@
 //! specification has it, until OpenOCD writes `dmireset` in `dtmcs`.
 //! OpenOCD answers busy by idling longer before its next scan.
 //!
+//! Each access has a number, five bits above the scan's 41, and its answer
+//! brings it back above its 34 (issue 2313). A debugger may stop waiting, by
+//! `dmihardreset`, for an access that is still on its way, and the answer of
+//! that one must not be taken for the next one's. At most 17 can be on their
+//! way at once, in the channels and the crossings between the two halves, so
+//! no number is used twice among them.
+//!
+//! And the bridge's first word after a reset of the system is no answer: it
+//! says that there was one. What was in flight may be lost with it, so the
+//! access ends as failed, rather than being waited for in vain. It may still
+//! go, if it had not reached the bridge.
+//!
+//! An access may fail while busy stands, which hides it. That failure is kept,
+//! and the `dmireset` that clears busy shows it. Otherwise a debugger that
+//! polls would clear busy, read again, and take the word of an earlier access
+//! for this one's.
+//!
 //! Everything here runs on [`Tck`], the cable's clock, which `BSCANE2`
 //! hands the fabric; the request and the answer cross to the system's
 //! clock beside the unit, so the unit itself has one clock.
@@ -93,6 +110,9 @@ pub const OP_WRITE: u32 = 2;
 pub const OP_FAILED: u32 = 2;
 /// Told: an access was still in flight when a scan came.
 pub const OP_BUSY: u32 = 3;
+/// Told by the bridge, and never to the debugger: it has been reset. The
+/// specification reserves the number.
+pub const OP_WAS_RESET: u32 = 1;
 
 // begin{dtm}
 /// The transport's state.
@@ -116,8 +136,12 @@ pub struct Dtm {
     pub cnt: Reg<U<7>, Tck>,
     /// An access is in flight.
     pub inflight: Reg<Bit, Tck>,
+    /// The number of the last access that went.
+    pub num: Reg<U<5>, Tck>,
     /// `dmistat`: how the accesses went since the last reset, sticky.
     pub sticky: Reg<U<2>, Tck>,
+    /// An access failed while busy stood. The next `dmireset` shows it.
+    pub unsaid: Reg<Bit, Tck>,
     /// The address of the last access; it and the word are what a `dmi`
     /// capture shows.
     pub addr: Reg<U<7>, Tck>,
@@ -138,9 +162,9 @@ impl Unit for Dtm {
             In<Bit, Tck>,
             In<Bit, Tck>,
             In<Bit, Tck>,
-            Rx<U<34>, Tck>,
+            Rx<U<39>, Tck>,
         ),
-        (tdo, req): (Out<Bit, Tck>, Tx<U<41>, Tck>),
+        (tdo, req): (Out<Bit, Tck>, Tx<U<46>, Tck>),
     ) {
         loop {
             Tck::rising().await;
@@ -197,10 +221,19 @@ impl Unit for Dtm {
             // A `dmi` capture while an access is in flight says busy,
             // and the specification makes that stick.
             let seen_busy = width_done & isdr & (ir == IR_DMI) & inflight;
-            // The answer to the access in flight.
-            let answered = Bit::from(ans.peek().is_some());
+            // The answer to the access in flight, by its number; one to an
+            // access that is no longer waited for is let go. The bridge's
+            // word that it was reset ends the wait without an answer.
+            let num1 = self.num + 1;
+            let some = ans.peek().is_some() & inflight;
             let _ = ans.recv_if(Bit::One);
             let back = ans.head();
+            let was_reset = some & (back.slice::<0, 2>() == OP_WAS_RESET);
+            let answered =
+                some & !was_reset & (back.slice::<34, 5>() == self.num.get());
+            let fails =
+                was_reset | (answered & (back.slice::<0, 2>() == OP_FAILED));
+            let busy = refused | seen_busy;
             with!(self <= {
                 sel & capture.get() ? { phase: U::<2>::from(0u8), cnt: U::<7>::from(0u8) },
                 first ? { isdr: bit, phase: U::<2>::from(1u8) },
@@ -214,24 +247,41 @@ impl Unit for Dtm {
                 into ? sr: shifted,
                 payload_done ? phase: U::<2>::from(3u8),
                 done & !isdr ? ir: new_ir,
-                go ? { inflight: Bit::One, addr: sr.slice::<34, 7>() },
+                go ? {
+                    inflight: Bit::One,
+                    num: num1,
+                    addr: sr.slice::<34, 7>(),
+                },
                 go & (op == OP_WRITE) ? data: sr.slice::<2, 32>(),
                 answered ? {
                     inflight: Bit::Zero,
                     data: back.slice::<2, 32>(),
                 },
-                answered & (back.slice::<0, 2>() == OP_FAILED) & (sticky == 0) ?
-                    sticky: U::<2>::from(2u8),
-                refused | seen_busy ? sticky: U::<2>::from(3u8),
-                dmireset | hardreset ? sticky: U::<2>::from(0u8),
-                hardreset ? inflight: Bit::Zero,
+                was_reset ? inflight: Bit::Zero,
+                fails & (sticky == 0) ? sticky: U::<2>::from(2u8),
+                busy ? sticky: U::<2>::from(3u8),
+                fails & (busy | (sticky != 0)) ? unsaid: Bit::One,
+                // A failure on this very edge is shown as well.
+                dmireset ? {
+                    sticky: mux(
+                        fails | self.unsaid.get(),
+                        U::<2>::from(2u8),
+                        U::<2>::from(0u8),
+                    ),
+                    unsaid: Bit::Zero,
+                },
+                hardreset ? {
+                    sticky: U::<2>::from(0u8),
+                    unsaid: Bit::Zero,
+                    inflight: Bit::Zero,
+                },
                 reset.get() ? {
                     ir: U::<5>::from(IR_IDCODE),
                     phase: U::<2>::from(0u8),
                 },
             });
             if go.to_bool() {
-                req.send(sr);
+                req.send(num1.concat::<41, 46>(sr));
             }
             tdo.set(self.out);
         }
@@ -311,6 +361,11 @@ pub struct DtmBridge<const DM_AT: usize, const ID: usize> {
     pub width: Reg<U<3>>,
     /// `sberror`, cleared by writing ones to it.
     pub sberror: Reg<U<3>>,
+    /// The number of the access on the link, which its answer brings back.
+    pub num: Reg<U<5>>,
+    /// The word that it was reset has gone to the transport. It goes before
+    /// any answer.
+    pub told: Reg<Bit>,
     // No `sbbusyerror`: it is set when an access is asked for while one
     // runs, and the bridge takes no access from the transport while one
     // runs (`take` waits on `busy`), so the transport waits instead and
@@ -324,13 +379,13 @@ impl<const DM: usize, const I: usize> Unit for DtmBridge<DM, I> {
     async fn run(
         &mut self,
         (dmi, grant, done, rdata): (
-            Rx<U<41>>,
+            Rx<U<46>>,
             Rx<Grant<I>>,
             Rx<Done<I>>,
             Rx<R<32, I>>,
         ),
         (ans, issue, wbeat, release): (
-            Tx<U<34>>,
+            Tx<U<39>>,
             Tx<Issue<32>>,
             Tx<W<32, 4>>,
             Tx<Grant<I>>,
@@ -348,8 +403,11 @@ impl<const DM: usize, const I: usize> Unit for DtmBridge<DM, I> {
             // An access from the transport, taken when nothing is on
             // the link and an answer could go at once.
             let q = dmi.head();
-            let take = Bit::from(dmi.peek().is_some()) & !busy & ans.ready();
-            let _ = dmi.recv_if(!busy & ans.ready());
+            let told = self.told.get();
+            let free = told & !busy & ans.ready();
+            let take = Bit::from(dmi.peek().is_some()) & free;
+            let _ = dmi.recv_if(free);
+            let num = q.slice::<41, 5>();
             let a = q.slice::<34, 7>();
             let d = q.slice::<2, 32>();
             let wr = Bit::from(q.slice::<0, 2>() == 2);
@@ -471,6 +529,12 @@ impl<const DM: usize, const I: usize> Unit for DtmBridge<DM, I> {
                     | status.zext::<34>(),
             );
             let answering = (take & is_sb) | (fin & fordmi);
+            let tell = !told & ans.ready();
+            let word_back = mux(
+                tell,
+                U::<39>::from(OP_WAS_RESET),
+                mux(take, num, self.num.get()).concat::<34, 39>(reply),
+            );
             with!(self <= {
                 // `sbcs`: the settings written, the errors cleared by
                 // writing ones.
@@ -501,6 +565,7 @@ impl<const DM: usize, const I: usize> Unit for DtmBridge<DM, I> {
                     held: Bit::Zero,
                     isrd: !wr,
                     fordmi: Bit::One,
+                    num: num,
                     addr: dm_at,
                     wdata: d,
                     width: U::<3>::from(2u8),
@@ -512,6 +577,7 @@ impl<const DM: usize, const I: usize> Unit for DtmBridge<DM, I> {
                 sb_fin & self.autoinc.get() ? sbaddr: self.addr.get() + step,
                 sb_fin & !back_ok & (sberror == 0) ?
                     sberror: U::<3>::from(SBERROR_BUS),
+                tell ? told: Bit::One,
             });
             if go_issue.to_bool() {
                 issue.send(Issue {
@@ -537,8 +603,8 @@ impl<const DM: usize, const I: usize> Unit for DtmBridge<DM, I> {
             if fin.to_bool() {
                 release.send(Grant { id: self.id.get() });
             }
-            if answering.to_bool() {
-                ans.send(reply);
+            if (tell | answering).to_bool() {
+                ans.send(word_back);
             }
         }
     }
@@ -553,7 +619,7 @@ mod tests {
     use txhdl::comp::{chan, join2, signal, Running};
 
     /// The simulation, whatever its future: one tick at a time.
-    trait Sim {
+    pub trait Sim {
         fn tick(&mut self);
     }
 
@@ -565,18 +631,18 @@ mod tests {
 
     /// The device's side of `BSCANE2`, as the tests drive it, and the
     /// transport's register that its TDO carries.
-    struct Bscan {
-        sel: Out<Bit, Tck>,
-        shift: Out<Bit, Tck>,
-        capture: Out<Bit, Tck>,
-        update: Out<Bit, Tck>,
-        tdi: Out<Bit, Tck>,
-        reset: Out<Bit, Tck>,
-        out: Reg<Bit, Tck>,
+    pub struct Bscan {
+        pub sel: Out<Bit, Tck>,
+        pub shift: Out<Bit, Tck>,
+        pub capture: Out<Bit, Tck>,
+        pub update: Out<Bit, Tck>,
+        pub tdi: Out<Bit, Tck>,
+        pub reset: Out<Bit, Tck>,
+        pub out: Reg<Bit, Tck>,
     }
 
     /// One edge of the cable's clock, with these levels on the pins.
-    fn edge(sim: &mut dyn Sim, b: &Bscan, levels: [bool; 5]) {
+    pub fn edge(sim: &mut dyn Sim, b: &Bscan, levels: [bool; 5]) {
         let [capture, shift, update, tdi, reset] = levels;
         b.sel.set(Bit::One);
         b.capture.set(capture);
@@ -615,7 +681,7 @@ mod tests {
 
     /// OpenOCD's tunneled instruction scan, field for field from
     /// `riscv.c`: `0`, the width 5 in seven bits, the register, `000`.
-    fn select(sim: &mut dyn Sim, b: &Bscan, ir: u32) {
+    pub fn select(sim: &mut dyn Sim, b: &Bscan, ir: u32) {
         let mut v = vec![false];
         v.extend(bits(5, 7));
         v.extend(bits(ir as u64, 5));
@@ -638,7 +704,7 @@ mod tests {
 
     /// A `dmi` scan: what it sends and the op, data and address that
     /// come back.
-    fn dmi(
+    pub fn dmi(
         sim: &mut dyn Sim,
         b: &Bscan,
         addr: u32,
@@ -656,7 +722,7 @@ mod tests {
 
     /// Idle edges, the run-test cycles OpenOCD waits between scans:
     /// the clock runs and nothing is shifted.
-    fn idle(sim: &mut dyn Sim, b: &Bscan, n: u32) {
+    pub fn idle(sim: &mut dyn Sim, b: &Bscan, n: u32) {
         for _ in 0..n {
             edge(sim, b, [false, false, false, false, false]);
         }
@@ -666,6 +732,16 @@ mod tests {
     /// access answered `latency` edges after it arrives, and an
     /// address at or above `0x7f` refused.
     fn with_dtm(latency: u32, body: impl FnOnce(&mut dyn Sim, &Bscan)) {
+        with_dtm_reset(latency, Rc::default(), body);
+    }
+
+    /// The same, where an access that comes to its answer while `lost` is set
+    /// is lost to a reset, and the word that there was one comes instead.
+    fn with_dtm_reset(
+        latency: u32,
+        lost: Rc<Cell<bool>>,
+        body: impl FnOnce(&mut dyn Sim, &Bscan),
+    ) {
         let (sel_o, sel) = signal::<Bit, Tck>();
         let (shift_o, shift) = signal::<Bit, Tck>();
         let (capture_o, capture) = signal::<Bit, Tck>();
@@ -673,8 +749,8 @@ mod tests {
         let (tdi_o, tdi) = signal::<Bit, Tck>();
         let (reset_o, reset) = signal::<Bit, Tck>();
         let (tdo_o, _tdo) = signal::<Bit, Tck>();
-        let (req_tx, req_rx) = chan::<U<41>, Tck>();
-        let (ans_tx, ans_rx) = chan::<U<34>, Tck>();
+        let (req_tx, req_rx) = chan::<U<46>, Tck>();
+        let (ans_tx, ans_rx) = chan::<U<39>, Tck>();
         let mut dtm = Dtm::default();
         let b = Bscan {
             sel: sel_o,
@@ -692,10 +768,18 @@ mod tests {
                 Tck::rising().await;
                 if let Some(r) = req_rx.recv() {
                     let r = r.raw() as u64;
-                    let (addr, data, op) =
-                        ((r >> 34) as usize, (r >> 2) as u32, r & 3);
+                    let (num, addr, data, op) = (
+                        r >> 41,
+                        (r >> 34) as usize & 0x7f,
+                        (r >> 2) as u32,
+                        r & 3,
+                    );
                     for _ in 0..lat.get() {
                         Tck::rising().await;
+                    }
+                    if lost.take() {
+                        ans_tx.send(U::<39>::from(OP_WAS_RESET));
+                        continue;
                     }
                     let (word, status) = if addr >= 0x7f {
                         (0, OP_FAILED)
@@ -705,8 +789,8 @@ mod tests {
                     } else {
                         (regs[addr], 0)
                     };
-                    ans_tx.send(U::<34>::from(
-                        ((word as u64) << 2) | status as u64,
+                    ans_tx.send(U::<39>::from(
+                        (num << 34) | ((word as u64) << 2) | status as u64,
                     ));
                 }
             }
@@ -803,39 +887,237 @@ mod tests {
             );
         });
     }
+
+    /// `dmihardreset`: the debugger stops waiting for the access in flight,
+    /// and the next one may go.
+    fn give_up(sim: &mut dyn Sim, b: &Bscan) {
+        select(sim, b, IR_DTMCS);
+        dr(sim, b, 32, 1 << 17);
+        select(sim, b, IR_DMI);
+    }
+
+    /// An access that is no longer waited for is answered while the next one
+    /// is in flight (issue 2313). That is not the next one's answer, so it is
+    /// still busy; its own comes later. Given up twice, with the first answer
+    /// coming to the third access, a number of one bit would be the first's
+    /// again.
+    #[test]
+    fn an_answer_given_up_is_not_the_next_accesss() {
+        for (times, latency) in [(1, 200), (2, 400)] {
+            with_dtm(latency, |sim, b| {
+                select(sim, b, IR_DMI);
+                for a in 0..=times {
+                    dmi(sim, b, 0x10 + a, 0x100 + a, OP_WRITE);
+                    idle(sim, b, latency + 10);
+                }
+                for a in 0..times {
+                    dmi(sim, b, 0x10 + a, 0, OP_READ);
+                    give_up(sim, b);
+                }
+                dmi(sim, b, 0x10 + times, 0, OP_READ);
+                // The first access's answer has come by now, and no other.
+                idle(sim, b, latency - times * 137 + 10);
+                let (op, _, _) = dmi(sim, b, 0, 0, OP_NOP);
+                assert_eq!(op, OP_BUSY, "given up {times} times");
+                idle(sim, b, 3 * latency);
+                select(sim, b, IR_DTMCS);
+                dr(sim, b, 32, 1 << 16);
+                select(sim, b, IR_DMI);
+                let got = dmi(sim, b, 0, 0, OP_NOP);
+                assert_eq!(got, (0, 0x100 + times, 0x10 + times));
+            });
+        }
+    }
+
+    /// The system is reset under an access: the access has failed, and is not
+    /// waited for, and after `dmireset` the next one goes and is answered.
+    #[test]
+    fn a_reset_under_an_access_fails_it() {
+        let lost = Rc::new(Cell::new(false));
+        with_dtm_reset(20, lost.clone(), |sim, b| {
+            select(sim, b, IR_DMI);
+            dmi(sim, b, 0x10, 7, OP_WRITE);
+            idle(sim, b, 40);
+            lost.set(true);
+            dmi(sim, b, 0x10, 0, OP_READ);
+            idle(sim, b, 40);
+            assert_eq!(dmi(sim, b, 0, 0, OP_NOP).0, OP_FAILED);
+            select(sim, b, IR_DTMCS);
+            dr(sim, b, 32, 1 << 16);
+            select(sim, b, IR_DMI);
+            dmi(sim, b, 0x10, 0, OP_READ);
+            idle(sim, b, 40);
+            assert_eq!(dmi(sim, b, 0, 0, OP_NOP), (0, 7, 0x10));
+        });
+    }
+
+    /// `dmireset`, as a debugger does it when it was told of an error.
+    pub fn clear(sim: &mut dyn Sim, b: &Bscan) {
+        select(sim, b, IR_DTMCS);
+        dr(sim, b, 32, 1 << 16);
+        select(sim, b, IR_DMI);
+    }
+
+    /// Waits for an access to end, as a debugger that polls does: it reads
+    /// `dmi`, and when that says busy it clears that and reads again. Given is
+    /// the word and the address, or nothing if the access failed, which is
+    /// cleared too.
+    pub fn ended(sim: &mut dyn Sim, b: &Bscan) -> Option<(u32, u32)> {
+        for _ in 0..12 {
+            let (op, data, addr) = dmi(sim, b, 0, 0, OP_NOP);
+            if op == 0 {
+                return Some((data, addr));
+            }
+            clear(sim, b);
+            if op == OP_FAILED {
+                return None;
+            }
+        }
+        panic!("the access does not end");
+    }
+
+    /// An access that fails is told as failed to a debugger that polls,
+    /// whenever the failure comes: before busy stands, on the edge it begins,
+    /// while it stands, on the edge of the `dmireset` that clears it and after.
+    /// Then the next one is right. One round of the polling is 137 edges.
+    fn a_failure_is_told(reset: bool) {
+        for latency in 1..160 {
+            let lost = Rc::new(Cell::new(false));
+            with_dtm_reset(latency, lost.clone(), |sim, b| {
+                select(sim, b, IR_DMI);
+                dmi(sim, b, 0x10, 7, OP_WRITE);
+                idle(sim, b, latency + 10);
+                lost.set(reset);
+                dmi(sim, b, if reset { 0x11 } else { 0x7f }, 0, OP_READ);
+                assert_eq!(ended(sim, b), None, "an answer after {latency}");
+                dmi(sim, b, 0x10, 0, OP_READ);
+                idle(sim, b, latency + 10);
+                let next = dmi(sim, b, 0, 0, OP_NOP);
+                assert_eq!(next, (0, 7, 0x10), "after one after {latency}");
+            });
+        }
+    }
+
+    #[test]
+    fn a_lost_access_is_told_under_busy() {
+        a_failure_is_told(true);
+    }
+
+    #[test]
+    fn a_failed_answer_is_told_under_busy() {
+        a_failure_is_told(false);
+    }
+
+    /// `dmihardreset` clears a failure that was not shown yet, with the rest.
+    #[test]
+    fn a_hard_reset_clears_an_untold_failure() {
+        with_dtm(30, |sim, b| {
+            select(sim, b, IR_DMI);
+            dmi(sim, b, 0x7f, 0, OP_READ);
+            assert_eq!(dmi(sim, b, 0, 0, OP_NOP).0, OP_BUSY);
+            idle(sim, b, 40);
+            give_up(sim, b);
+            assert_eq!(dmi(sim, b, 0, 0, OP_NOP).0, 0);
+            clear(sim, b);
+            assert_eq!(dmi(sim, b, 0, 0, OP_NOP).0, 0, "nothing is kept");
+        });
+    }
 }
 
 #[cfg(test)]
 mod bridge_tests {
+    use super::tests::{dmi, edge, ended, idle, select, Bscan, Sim};
     use super::*;
-    use crate::bus::axi::{axi_units, Answer, AxiHost, AxiPer};
-    use std::cell::RefCell;
+    use crate::bus::axi::{axi_units, Answer, AxiHost, AxiPer, PerClient};
+    use crate::cdc::ChanCdc;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::rc::Rc;
-    use txhdl::comp::{chan, join2, Running};
+    use txhdl::comp::{chan, join2, reset, set_reset, signal, Running};
 
     /// Where the module's registers sit in these tests.
     const DM: usize = 0x8000;
     /// An address the model peripheral refuses.
     const REFUSED: u32 = 0xf000_0000;
 
-    /// One access from the transport: the address, the word, the op.
-    fn access(a: u32, d: u32, op: u32) -> U<41> {
-        U::<41>::from(((a as u64) << 34) | ((d as u64) << 2) | op as u64)
+    /// One access from the transport: its number, the address, the word, the
+    /// op.
+    fn access(num: u64, a: u32, d: u32, op: u32) -> U<46> {
+        U::<46>::from(
+            (num << 41) | ((a as u64) << 34) | ((d as u64) << 2) | op as u64,
+        )
+    }
+
+    /// A peripheral behind the link that holds `mem`. A reset ends what it
+    /// does, but the words stay.
+    async fn memory(
+        (req, wd, answer, rb): PerClient<32, 32, 4, 1>,
+        mem: Rc<RefCell<HashMap<u32, u32>>>,
+    ) {
+        'next: loop {
+            DefaultClock::rising().await;
+            if reset() {
+                continue;
+            }
+            let Some(q) = req.recv() else { continue };
+            let at = q.addr.raw() as u32;
+            assert_eq!(at & 3, 0, "the link carries word addresses");
+            let ok = at < REFUSED;
+            let resp = if ok { Resp::Okay } else { Resp::SlvErr };
+            if q.read == Bit::One {
+                let v = *mem.borrow().get(&at).unwrap_or(&0);
+                DefaultClock::rising().await;
+                if reset() {
+                    continue;
+                }
+                rb.send(R {
+                    id: q.id,
+                    data: U::<32>::from(v),
+                    resp,
+                    last: Bit::One,
+                });
+                continue;
+            }
+            let beat = loop {
+                if let Some(b) = wd.recv() {
+                    break b;
+                }
+                DefaultClock::rising().await;
+                if reset() {
+                    continue 'next;
+                }
+            };
+            if ok {
+                // Only the bytes the strobes name change.
+                let strb = beat.strb.raw() as u32;
+                let mask = (0..4)
+                    .filter(|i| strb >> i & 1 == 1)
+                    .fold(0u32, |m, i| m | 0xff << (8 * i));
+                let old = *mem.borrow().get(&at).unwrap_or(&0);
+                let new = old & !mask | beat.data.raw() as u32 & mask;
+                mem.borrow_mut().insert(at, new);
+            }
+            DefaultClock::rising().await;
+            if reset() {
+                continue;
+            }
+            answer.send(Answer { id: q.id, resp });
+        }
     }
 
     /// The bridge on a link, with a model peripheral behind the link
     /// holding `mem`, and `script` played as accesses from the
-    /// transport. What came back, word and status, is returned.
+    /// transport. What came back, word and status, is returned. Before any of
+    /// them the bridge says that it was reset, and each answer has the number
+    /// of its access.
     fn with_bridge(
         mem: Rc<RefCell<HashMap<u32, u32>>>,
         script: Vec<(u32, u32, u32)>,
     ) -> Vec<(u32, u32)> {
         let link = axi_units::<32, 32, 4, 1>();
         let (issue, wbeat, release, grant, done, rdata) = link.host_client;
-        let (req, wd, answer, rb) = link.per_client;
-        let (dmi_tx, dmi_rx) = chan::<U<41>, DefaultClock>();
-        let (ans_tx, ans_rx) = chan::<U<34>, DefaultClock>();
+        let (dmi_tx, dmi_rx) = chan::<U<46>, DefaultClock>();
+        let (ans_tx, ans_rx) = chan::<U<39>, DefaultClock>();
         let mut bridge = <DtmBridge![DM_AT = DM, ID = 1]>::default();
         let mut host = <AxiHost![
             ADDR = 32,
@@ -850,16 +1132,25 @@ mod bridge_tests {
         let out = got.clone();
         let n = script.len();
         let driver = async move {
-            for (a, d, op) in script {
+            loop {
+                DefaultClock::rising().await;
+                if let Some(v) = ans_rx.recv() {
+                    assert_eq!(v.raw() as u64, OP_WAS_RESET as u64);
+                    break;
+                }
+            }
+            for (k, (a, d, op)) in script.into_iter().enumerate() {
+                let num = k as u64 * 7 % 32;
                 DefaultClock::rising().await;
                 while !dmi_tx.ready().to_bool() {
                     DefaultClock::rising().await;
                 }
-                dmi_tx.send(access(a, d, op));
+                dmi_tx.send(access(num, a, d, op));
                 loop {
                     DefaultClock::rising().await;
                     if let Some(v) = ans_rx.recv() {
                         let v = v.raw() as u64;
+                        assert_eq!(v >> 34, num, "the access's own number");
                         out.borrow_mut()
                             .push(((v >> 2) as u32, (v & 3) as u32));
                         break;
@@ -870,47 +1161,7 @@ mod bridge_tests {
                 DefaultClock::rising().await;
             }
         };
-        let model = async move {
-            loop {
-                DefaultClock::rising().await;
-                if let Some(q) = req.recv() {
-                    let at = q.addr.raw() as u32;
-                    assert_eq!(at & 3, 0, "the link carries word addresses");
-                    let ok = at < REFUSED;
-                    let resp = if ok { Resp::Okay } else { Resp::SlvErr };
-                    if q.read == Bit::One {
-                        let v = *mem.borrow().get(&at).unwrap_or(&0);
-                        DefaultClock::rising().await;
-                        rb.send(R {
-                            id: q.id,
-                            data: U::<32>::from(v),
-                            resp,
-                            last: Bit::One,
-                        });
-                    } else {
-                        let beat = loop {
-                            if let Some(b) = wd.recv() {
-                                break b;
-                            }
-                            DefaultClock::rising().await;
-                        };
-                        if ok {
-                            // Only the bytes the strobes name change.
-                            let strb = beat.strb.raw() as u32;
-                            let mask = (0..4)
-                                .filter(|i| strb >> i & 1 == 1)
-                                .fold(0u32, |m, i| m | 0xff << (8 * i));
-                            let old = *mem.borrow().get(&at).unwrap_or(&0);
-                            let new =
-                                old & !mask | beat.data.raw() as u32 & mask;
-                            mem.borrow_mut().insert(at, new);
-                        }
-                        DefaultClock::rising().await;
-                        answer.send(Answer { id: q.id, resp });
-                    }
-                }
-            }
-        };
+        let model = memory(link.per_client, mem);
         let mut sim = Running::new(join2(
             join2(
                 bridge.run(
@@ -1199,5 +1450,149 @@ mod bridge_tests {
             ],
         );
         assert_eq!((got[2].0 >> 12) & 7, SBERROR_SIZE);
+    }
+
+    /// A simulation whose system is reset for one period of its clock, that is
+    /// two ticks, once `left` has come down to 2.
+    struct WithReset<S> {
+        sim: S,
+        left: Rc<Cell<u64>>,
+    }
+
+    impl<S: Sim> Sim for WithReset<S> {
+        fn tick(&mut self) {
+            let left = self.left.get();
+            set_reset(left == 1 || left == 2);
+            self.left.set(left.saturating_sub(1));
+            self.sim.tick();
+        }
+    }
+
+    /// The whole way: the transport, both crossings and the bridge, as on a
+    /// board, with `mem` behind the link. `body` sets the cell to `n + 2` for a
+    /// reset of the system `n` ticks later.
+    fn whole_way(
+        mem: Rc<RefCell<HashMap<u32, u32>>>,
+        body: impl FnOnce(&mut dyn Sim, &Bscan, &Cell<u64>),
+    ) {
+        let (sel_o, sel) = signal::<Bit, Tck>();
+        let (shift_o, shift) = signal::<Bit, Tck>();
+        let (capture_o, capture) = signal::<Bit, Tck>();
+        let (update_o, update) = signal::<Bit, Tck>();
+        let (tdi_o, tdi) = signal::<Bit, Tck>();
+        let (reset_o, reset_pin) = signal::<Bit, Tck>();
+        let (tdo_o, _tdo) = signal::<Bit, Tck>();
+        let (req_tx, req_rx) = chan::<U<46>, Tck>();
+        let (reqx_tx, reqx_rx) = chan::<U<46>, DefaultClock>();
+        let (ans_tx, ans_rx) = chan::<U<39>, DefaultClock>();
+        let (ansx_tx, ansx_rx) = chan::<U<39>, Tck>();
+        let mut dtm = Dtm::default();
+        let b = Bscan {
+            sel: sel_o,
+            shift: shift_o,
+            capture: capture_o,
+            update: update_o,
+            tdi: tdi_o,
+            reset: reset_o,
+            out: dtm.out,
+        };
+        let mut dreq = <ChanCdc![
+            Data = U<46>,
+            ADDR = 2,
+            DEPTH = 4,
+            PTRS = 3,
+            WriteClock = Tck,
+            ReadClock = DefaultClock,
+        ]>::default();
+        let mut dans = <ChanCdc![
+            Data = U<39>,
+            ADDR = 2,
+            DEPTH = 4,
+            PTRS = 3,
+            WriteClock = DefaultClock,
+            ReadClock = Tck,
+        ]>::default();
+        let link = axi_units::<32, 32, 4, 1>();
+        let (issue, wbeat, release, grant, done, rdata) = link.host_client;
+        let mut bridge = <DtmBridge![DM_AT = DM, ID = 1]>::default();
+        let mut host = <AxiHost![
+            ADDR = 32,
+            DATA = 32,
+            STRB = 4,
+            ID = 1,
+            IDS = 2
+        ]>::default();
+        let mut per =
+            <AxiPer![ADDR = 32, DATA = 32, STRB = 4, ID = 1]>::default();
+        let sim = Running::new(join2(
+            join2(
+                dtm.run(
+                    (sel, shift, capture, update, tdi, reset_pin, ansx_rx),
+                    (tdo_o, req_tx),
+                ),
+                join2(dreq.run(req_rx, reqx_tx), dans.run(ans_rx, ansx_tx)),
+            ),
+            join2(
+                bridge.run(
+                    (reqx_rx, grant, done, rdata),
+                    (ans_tx, issue, wbeat, release),
+                ),
+                join2(
+                    join2(
+                        host.run(link.host_in, link.host_out),
+                        per.run(link.per_in, link.per_out),
+                    ),
+                    memory(link.per_client, mem),
+                ),
+            ),
+        ));
+        let left = Rc::new(Cell::new(0));
+        let mut sim = WithReset {
+            sim,
+            left: left.clone(),
+        };
+        edge(&mut sim, &b, [false, false, false, false, true]);
+        body(&mut sim, &b, &left);
+        set_reset(false);
+    }
+
+    /// The system is reset at each tick of an access's way there and back,
+    /// between two edges of the cable's clock, so that the transport itself is
+    /// not reset (issue 2326). The access ends, with its own word or as failed, and the next
+    /// one is right. The bridge says once that it was reset, so of the two at
+    /// most one fails. The word of an earlier access is another one, so that it
+    /// cannot pass for this one's.
+    #[test]
+    fn a_reset_on_the_way_never_passes_for_an_answer() {
+        const A: (u32, u32) = (0xaaaa_0010, 0x10);
+        const B: (u32, u32) = (0xbbbb_0011, 0x11);
+        let (mut right, mut failed) = (0, 0);
+        // The access goes with the last of the scan's 55 edges.
+        for at in (530..780).filter(|t| (1..=8).contains(&(t % 10))) {
+            let words = [A, B].map(|(word, a)| (DM as u32 + 4 * a, word));
+            whole_way(mem(&words), |sim, b, left| {
+                idle(sim, b, 60);
+                select(sim, b, IR_DMI);
+                dmi(sim, b, B.1, 0, OP_READ);
+                assert_eq!(ended(sim, b), Some(B), "before the reset");
+                left.set(at + 2);
+                dmi(sim, b, A.1, 0, OP_READ);
+                let first = ended(sim, b);
+                assert!(first.is_none_or(|got| got == A), "{at}: {first:x?}");
+                dmi(sim, b, B.1, 0, OP_READ);
+                let mut next = ended(sim, b);
+                if first.is_some() && next.is_none() {
+                    dmi(sim, b, B.1, 0, OP_READ);
+                    next = ended(sim, b);
+                }
+                assert_eq!(next, Some(B), "{at}: the next one");
+                match first {
+                    Some(_) => right += 1,
+                    None => failed += 1,
+                }
+            });
+        }
+        println!("{right} right, {failed} failed");
+        assert!(right > 0 && failed > 0, "{right} right, {failed} failed");
     }
 }

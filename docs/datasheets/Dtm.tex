@@ -64,15 +64,32 @@ other & bypass & 1 & zero \\
 \begin{itemize}
 \item A \code{dmi} scan that asks for a read (op 1) or a write (op 2)
 sends its 41 bits on \code{req}, if nothing is in flight and no error
-stands. The answer comes back on \code{ans}: the word above a two-bit
-status, 0 for done and 2 for failed.
+stands, with a number of five bits above them. The answer comes back on
+\code{ans}: the number, the word and a two-bit status, 0 for done and 2
+for failed. An answer with another number than the access in flight is to
+one that is no longer waited for, and is dropped (issue 2313).
+\item A status of 1 on \code{ans} is no answer: the bridge says that the
+system was reset. An access in flight ends as failed, since it may be lost.
+It may also still go, if it had not reached the bridge; its answer is dropped.
+\item The reset is on the system's clock, so the cable's side of the crossing
+may catch it with some of its registers only, and may then take any word for an
+answer in its first edges after that. The number guards against this: a word
+with another number is dropped.
 \item A scan that asks while an access is in flight, or that captures
 \code{dmi} meanwhile, sets \code{dmistat} to 3, busy. OpenOCD answers
 busy by idling longer before its next scan.
-\item An answer of failed sets \code{dmistat} to 2.
+\item An answer of failed sets \code{dmistat} to 2. If busy stands then, the
+failure is kept (\code{unsaid}), and the \code{dmireset} that clears busy sets
+\code{dmistat} to 2. The next one clears that. So a debugger that polls is told
+of it, and does not take an earlier word for the answer.
+\item After a reset of the system the crossings let nothing go for a while: some
+25 to 35 edges of the cable's clock, if the system's is at least twice as fast. A
+\code{dmi} scan has 55. An access that comes before that waits, and the debugger
+is told busy and reads again.
 \item Either error sticks, and no access goes while it stands, until
 a write of \code{dtmcs} sets \code{dmireset}, which clears it, or
-\code{dmihardreset}, which clears it and drops the access in flight.
+\code{dmihardreset}, which clears it, with a failure that was kept, and drops
+the access in flight.
 \item The \code{reset} pin, the device's test-logic reset, selects
 \code{idcode} again.
 \item A \code{dmi} capture shows the address and the word of the last
@@ -87,7 +104,14 @@ access, with busy as its op while an access is in flight and
 \code{BSCANE2} bit by bit: the \code{idcode} after reset,
 \code{dtmcs}, bypass for an unknown instruction, a \code{dmi} write
 then read, busy while an access is in flight until \code{dmireset},
-and a failed access sticking.
+and a failed access sticking. An access is given up by
+\code{dmihardreset}, once and twice, and answered while the next is in
+flight, which is still busy then; and a reset under an access fails it.
+A failure, of either kind, is told to a debugger that polls, whenever it
+comes.
+\item It also joins this unit to both crossings and the bridge and resets the
+system at each tick of an access's way there and back: the access ends with its
+own word or as failed, and the next one is right.
 \item \code{//lib/examples:ex\_dtm}, and the build simulates the
 netlist against its run under nvc and Verilator
 (\code{//docs:dtm\_sim\_dtm\_tb\_test}, \code{//docs:dtm\_vsim\_test}).
@@ -105,6 +129,9 @@ The Vreteno board, on \code{USER4}, in every top. Its requests reach
 the debug module through \code{DtmBridge}.
 
 \subsection*{Limits}
+
+A reset of the system resets this unit too if the cable's clock has an edge in
+it, and then nothing tells the debugger (issue 2326).
 
 One access in flight at a time, which is all the specification's
 \code{dmi} has. Only the nested-TAP framing OpenOCD 0.12.0 uses by default is understood.

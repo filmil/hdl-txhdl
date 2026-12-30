@@ -33,6 +33,7 @@ pub mod gpio;
 pub mod hdmi;
 pub mod i2c;
 pub mod ledcam;
+pub mod lineorder;
 #[cfg(test)]
 mod lowering;
 pub mod mdio;

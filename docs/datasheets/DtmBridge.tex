@@ -58,6 +58,11 @@ set and reads 0.
 \subsection*{Behaviour}
 
 \begin{itemize}
+\item After a reset the first word on \code{ans} is no answer: its status is
+1, and it tells \code{Dtm} that an access may be lost. No access is taken
+before it has gone (issue 2313).
+\item Each access has a number above its 41 bits, and its answer has the same
+number above its 34.
 \item A system bus access goes on a write of \code{sbaddress0} under
 \code{sbreadonaddr}, a write of \code{sbdata0}, or a read of
 \code{sbdata0} under \code{sbreadondata}, and only with no error

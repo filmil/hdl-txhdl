@@ -84,31 +84,99 @@ PINS = {
     "led4": ("K13", "LVCMOS33"),
 }
 
+# The checks after routing, for each design on these pins.
+POST_ROUTE = [
+    "puts \"LEDCAM-IO-BEGIN\"",
+    "puts [report_io -return_string]",
+    "puts \"LEDCAM-IO-END\"",
+    "set ledcam_ports [lsort [get_property NAME [get_ports]]]",
+    "if {$ledcam_ports ne [lsort {%s}]} { error \"the ports are $ledcam_ports\" }" % " ".join(PINS.keys()),
+    ] + [
+    "if {[get_property PACKAGE_PIN [get_ports %s]] ne {%s} || [get_property IOSTANDARD [get_ports %s]] ne {%s}} { error \"%s is not on %s as %s\" }" % (p, pin, p, std, p, pin, std)
+    for p, (pin, std) in PINS.items()
+    ] + [
+    "if {[llength [get_ports -quiet -filter {PACKAGE_PIN == W5}]] != 0} { error \"a port is on W5\" }",
+    "if {[llength [get_ports -filter {DIRECTION == IN}]] != 2 || [llength [get_ports -filter {DIRECTION == OUT}]] != 4} { error \"not two inputs and four outputs\" }",
+    # A pull on an unused pin is a signal to whatever the board has
+    # there (the .xdc, issue 232), so the setting is held here too.
+    "set ledcam_unused [get_property BITSTREAM.CONFIG.UNUSEDPIN [current_design]]",
+    "if {![string equal -nocase $ledcam_unused PULLNONE]} { error \"unused pins are $ledcam_unused, not PULLNONE\" }",
+    "set ledcam_cv [get_property CONFIG_VOLTAGE [current_design]]",
+    "if {$ledcam_cv != 3.3} { error \"CONFIG_VOLTAGE is $ledcam_cv, not 3.3\" }",
+    "set ledcam_cfgbvs [get_property CFGBVS [current_design]]",
+    "if {![string equal -nocase $ledcam_cfgbvs VCCO]} { error \"CFGBVS is $ledcam_cfgbvs, not VCCO\" }",
+    "foreach p [get_ports] { puts \"LEDCAM-PIN [get_property NAME $p] [get_property PACKAGE_PIN $p] [get_property IOSTANDARD $p] [get_property DIRECTION $p]\" }",
+]
+
 vivado_place_and_route2(
     name = "ledcam_pnr",
-    post_route_design = [
-        "puts \"LEDCAM-IO-BEGIN\"",
-        "puts [report_io -return_string]",
-        "puts \"LEDCAM-IO-END\"",
-        "set ledcam_ports [lsort [get_property NAME [get_ports]]]",
-        "if {$ledcam_ports ne [lsort {%s}]} { error \"the ports are $ledcam_ports\" }" % " ".join(PINS.keys()),
-    ] + [
-        "if {[get_property PACKAGE_PIN [get_ports %s]] ne {%s} || [get_property IOSTANDARD [get_ports %s]] ne {%s}} { error \"%s is not on %s as %s\" }" % (p, pin, p, std, p, pin, std)
-        for p, (pin, std) in PINS.items()
-    ] + [
-        "if {[llength [get_ports -quiet -filter {PACKAGE_PIN == W5}]] != 0} { error \"a port is on W5\" }",
-        "if {[llength [get_ports -filter {DIRECTION == IN}]] != 2 || [llength [get_ports -filter {DIRECTION == OUT}]] != 4} { error \"not two inputs and four outputs\" }",
-        # A pull on an unused pin is a signal to whatever the board has
-        # there (the .xdc, issue 232), so the setting is held here too.
-        "set ledcam_unused [get_property BITSTREAM.CONFIG.UNUSEDPIN [current_design]]",
-        "if {![string equal -nocase $ledcam_unused PULLNONE]} { error \"unused pins are $ledcam_unused, not PULLNONE\" }",
-        "set ledcam_cv [get_property CONFIG_VOLTAGE [current_design]]",
-        "if {$ledcam_cv != 3.3} { error \"CONFIG_VOLTAGE is $ledcam_cv, not 3.3\" }",
-        "set ledcam_cfgbvs [get_property CFGBVS [current_design]]",
-        "if {![string equal -nocase $ledcam_cfgbvs VCCO]} { error \"CFGBVS is $ledcam_cfgbvs, not VCCO\" }",
-        "foreach p [get_ports] { puts \"LEDCAM-PIN [get_property NAME $p] [get_property PACKAGE_PIN $p] [get_property IOSTANDARD $p] [get_property DIRECTION $p]\" }",
-    ],
+    post_route_design = POST_ROUTE,
     synthesis = ":ledcam_synth",
+    tags = ["manual"],
+    xdcs = [":ledcam_xdc"],
+)
+
+# The brightness test of issue 2282, `LedLevels`, run with a short
+# symbol, one PWM period, and its netlist simulated against the run, as
+# the text design's replay is.
+rust_binary(
+    name = "levels_replay",
+    srcs = ["levels_replay.rs"],
+    edition = "2021",
+    deps = [
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
+
+waveform(
+    name = "ledlevels",
+    example = ":levels_replay",
+    lowered = ("ledlevels", "ledlevels"),
+    signals = [
+        "//clocks/clk=>clk",
+        "//ledlevels/pos=>pos",
+        "//pins=>pins",
+    ],
+    from_tick = 0,
+    until = 640,
+)
+
+# The brightness test of issue 2282, `LedLevels`: the calibration,
+# then a staircase of four levels by PWM on each LED, no data. The same
+# top and pins as the text design.
+#
+#   bazel build //ledcam:levels_pnr       the bitstream, levels_pnr.bit
+rust_binary(
+    name = "levels_netlist",
+    srcs = ["levels_netlist.rs"],
+    edition = "2021",
+    deps = ["//lib/parts:txhdl_parts"],
+)
+
+genrule(
+    name = "levels_board_v",
+    outs = ["ledcam_levels_board.v"],
+    cmd = "$(location :levels_netlist) > $@",
+    tools = [":levels_netlist"],
+)
+
+vivado_synthesis2(
+    name = "levels_synth",
+    srcs = [
+        ":levels_board_v",
+        "board/ledcam_top.v",
+    ],
+    part = "xc7a200tfbg484-2",
+    tags = ["manual"],
+    top = "ledcam_top",
+    xdcs = [":ledcam_xdc"],
+)
+
+vivado_place_and_route2(
+    name = "levels_pnr",
+    post_route_design = POST_ROUTE,
+    synthesis = ":levels_synth",
     tags = ["manual"],
     xdcs = [":ledcam_xdc"],
 )

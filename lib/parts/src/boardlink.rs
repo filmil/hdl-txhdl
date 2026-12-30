@@ -238,6 +238,13 @@ pub trait LinkConfig {
 pub struct Standard;
 impl LinkConfig for Standard {}
 
+/// The clocks a frame with a word of `width` bits takes on a line of
+/// `line` bits a clock, with the idle one after it. It is the longest
+/// frame of a link with that word.
+pub const fn frame_clocks(width: usize, line: usize) -> usize {
+    (width + 64).div_ceil(line) + 1
+}
+
 /// The least `RESEND`, `QUIET` and `SILENCE` of a link whose longest frame
 /// takes `frame` clocks. An end built with less does not compile.
 pub const fn least_times<L: LinkConfig>(frame: usize) -> [usize; 3] {
@@ -611,7 +618,7 @@ impl<
     >
 {
     /// The clocks a word's frame takes, with the idle one after it.
-    const FRAME: usize = (BODY + 32) / LINE + 1;
+    const FRAME: usize = frame_clocks(WIDTH, LINE);
 
     /// The parameters that fit together and the times that are long
     /// enough, checked where an end is built, so that a wrong one is an

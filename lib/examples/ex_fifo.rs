@@ -80,7 +80,8 @@ fn main() {
         join2(producer.run((), push_tx), fifo.run(push_rx, pop_tx)),
         consumer.run(pop_rx, ()),
     ));
-    for _ in 0..40 {
+    // Two thirds of it are the two sides' rounds, before a word goes over.
+    for _ in 0..320 {
         sim.step();
     }
 }

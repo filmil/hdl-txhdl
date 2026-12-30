@@ -29,6 +29,7 @@ ex_lanes	lanes	admitted	replayed through its ring, the channel buffers not compa
 ex_lanes	lanes_lanes_0	admitted	replayed as one lane alone; a sender's data changed where it offers
 ex_lanes	lanes_lanes_1	admitted	replayed as one lane alone; a sender's data changed where it offers
 ex_lanes	lanes_lanes_2	admitted	replayed as one lane alone; a sender's data changed where it offers
+ex_lineorder	line_order	an expression form outside the table	a choice where a name is required, in the wire fault
 ex_litfn	crc7	an expression form outside the table	<< as an operand of a nested bitwise operator, which takes one bit, in the wire first
 ex_loop	merge5	admitted	replayed between sources and a sink; output data changed where it offers
 ex_loop	merge	admitted	replayed between sources and a sink; output data changed where it offers

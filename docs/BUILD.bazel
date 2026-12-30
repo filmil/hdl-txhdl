@@ -1012,6 +1012,9 @@ waveform(
         "//out/tx_valid=>out_valid",
         "//out/tx_data=>out",
     ],
+    # The first words, after the two sides' rounds.
+    from_tick = 176,
+    until = 256,
 )
 
 # Two boards joined by one cable: the first words of a session, and the
@@ -1030,6 +1033,25 @@ waveform(
         "//tx_0/rx_data=>tx",
         "//sent_k=>sent_k",
         "//sent_data=>sent_data",
+    ],
+)
+
+# The characters of a recovered line put in order: the line comes in order
+# in the second position, and a frame. Issue 2312.
+waveform(
+    name = "lineorder",
+    example = "//lib/examples:ex_lineorder",
+    lowered = ("line_order", "line_order"),
+    from_tick = 20,
+    until = 40,
+    signals = [
+        "//clocks/clk=>clk",
+        "//data=>data",
+        "//k=>k",
+        "//line_valid=>line_valid",
+        "//line_data=>line_data",
+        "//line_k=>line_k",
+        "//turn=>turn",
     ],
 )
 
@@ -1262,6 +1284,8 @@ latex_document(
         ":remote_timing",
         ":boardlink_run",
         ":boardlink_timing",
+        ":lineorder_run",
+        ":lineorder_timing",
         ":hostlink_run",
         ":hostlink_timing",
         ":streamlink_run",

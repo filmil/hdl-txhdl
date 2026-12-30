@@ -267,7 +267,7 @@ pub struct Board<const DIV: u32> {
     /// The transport's accesses across to the board's clock, and the
     /// answers back across to the cable's.
     pub dreq: ChanCdc![
-        Data = U<41>,
+        Data = U<46>,
         ADDR = 2,
         DEPTH = 4,
         PTRS = 3,
@@ -275,7 +275,7 @@ pub struct Board<const DIV: u32> {
         ReadClock = DefaultClock,
     ],
     pub dans: ChanCdc![
-        Data = U<34>,
+        Data = U<39>,
         ADDR = 2,
         DEPTH = 4,
         PTRS = 3,
@@ -960,10 +960,10 @@ impl<const DIV: u32> Unit for Board<DIV> {
         let (tdone_tx, tdone_rx) = chan::<Done<1>, DefaultClock>();
         let (trdata_tx, trdata_rx) = chan::<R<32, 1>, DefaultClock>();
         // The transport's accesses and answers, on each clock.
-        let (dreq_tx, dreq_rx) = chan::<U<41>, Tck>();
-        let (dreqx_tx, dreqx_rx) = chan::<U<41>, DefaultClock>();
-        let (dans_tx, dans_rx) = chan::<U<34>, DefaultClock>();
-        let (dansx_tx, dansx_rx) = chan::<U<34>, Tck>();
+        let (dreq_tx, dreq_rx) = chan::<U<46>, Tck>();
+        let (dreqx_tx, dreqx_rx) = chan::<U<46>, DefaultClock>();
+        let (dans_tx, dans_rx) = chan::<U<39>, DefaultClock>();
+        let (dansx_tx, dansx_rx) = chan::<U<39>, Tck>();
         let (xaw_tx, xaw_rx) = chan::<Aw<32, 5>, DefaultClock>();
         let (xar_tx, xar_rx) = chan::<Ar<32, 5>, DefaultClock>();
         let (xw_tx, xw_rx) = chan::<W<32, 4>, DefaultClock>();
