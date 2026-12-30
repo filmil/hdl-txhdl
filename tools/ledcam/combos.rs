@@ -176,12 +176,16 @@ fn fit_window(
 /// The picture that sees most of symbol `s` after the calibration's
 /// start, with the stretch each picture sees as fitted; of pictures that
 /// see as much, the one whose stretch is nearest the symbol's middle.
+/// None if even that one has less than `floor` of its stretch in the
+/// symbol: a picture beside dropped ones may barely touch it, and would
+/// read the symbol before or after.
 fn pick(
     film: &Film,
     at0: f64,
     sym: f64,
     win: (f64, f64),
     s: usize,
+    floor: f64,
 ) -> Option<usize> {
     let (offset, width) = win;
     let (a, b) = (s as f64, s as f64 + 1.0);
@@ -204,8 +208,12 @@ fn pick(
             best = Some((i, inside, far));
         }
     }
-    best.map(|x| x.0)
+    best.filter(|x| x.1 >= floor * width - 1e-9).map(|x| x.0)
 }
+
+/// The least part of a picture's stretch that must lie in a combination's
+/// symbol for the picture to read it.
+const FLOOR: f64 = 0.5;
 
 /// Every whole block in the video, in the order found, each placed by
 /// its calibration's fitted window.
@@ -258,15 +266,20 @@ fn blocks_from(film: &Film, sym: f64, fit: bool) -> Vec<Block> {
         // fitted, the picture nearest its middle from the first picture
         // over the middle.
         let win = fit.then(|| fit_window(film, at0, sym, &off, &on));
-        let read = |k: usize, s: usize| -> Option<f64> {
+        // The header's symbols are read from the best picture whatever
+        // its part inside, as the header holds runs of alike symbols;
+        // each combination only from a picture with at least half its
+        // stretch in it, `FLOOR`, or it is left out.
+        let read_with = |k: usize, s: usize, floor: f64| -> Option<f64> {
             match win {
-                Some(w) => pick(film, at0, sym, w, s)
+                Some(w) => pick(film, at0, sym, w, s, floor)
                     .map(|i| (film.levels[k][i] - off[k]) / (on[k] - off[k])),
                 None => {
                     at(film, k, at0 + sym * (s as f64 + 0.5), off[k], on[k])
                 }
             }
         };
+        let read = |k: usize, s: usize| read_with(k, s, 0.0);
         let start = at0 - win.map_or(0.0, |w| w.0) * sym;
         // The number: LEDs 0 to 2 in binary with LED 3 lit, then the
         // complement of all four, each by over or under half its way.
@@ -310,14 +323,17 @@ fn blocks_from(film: &Film, sym: f64, fit: bool) -> Vec<Block> {
             for (k, r) in row.iter_mut().enumerate() {
                 let level =
                     LEVELS.iter().position(|&c| c == sent[k]).unwrap_or(0);
-                match read(k, s) {
+                match read_with(k, s, FLOOR) {
                     Some(v) => *r = (level, v),
                     None => ok = false,
                 }
             }
             if ok {
                 symbols.push(row);
-                picked.push((i, win.and_then(|w| pick(film, at0, sym, w, s))));
+                picked.push((
+                    i,
+                    win.and_then(|w| pick(film, at0, sym, w, s, FLOOR)),
+                ));
             } else {
                 left_out.push(i);
             }
