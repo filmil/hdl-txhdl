@@ -883,12 +883,14 @@ impl<const DIV: u32> Unit for Board<DIV> {
         let jtag_rresp = ja.jtag_rresp;
         let jtag_rlast = ja.jtag_rlast;
         let jtag_rvalid = ja.jtag_rvalid;
-        // The reset, read by the core, the timer and the serial port.
+        // The reset, read by the core, the timer and the serial port, and
+        // declared by the debug transport so that it is not reset.
         let rst_timer = rst.clone();
         let rst_uart = rst.clone();
         let rst_plic = rst.clone();
         let rst_bell = rst.clone();
         let rst_ddr3 = rst.clone();
+        let rst_dtm = rst.clone();
         // The core and its tracker.
         let (issue_tx, issue_rx) = chan::<Issue<32>, DefaultClock>();
         let (wbeat_tx, wbeat_rx) = chan::<W<32, 4>, DefaultClock>();
@@ -1689,6 +1691,7 @@ impl<const DIV: u32> Unit for Board<DIV> {
                                         join2(
                                             self.dtm.run(
                                                 (
+                                                    rst_dtm,
                                                     bscan_sel,
                                                     bscan_shift,
                                                     bscan_capture,

@@ -11,7 +11,9 @@
 use std::cell::Cell;
 use std::rc::Rc;
 use txhdl::comp::trace::{stop, Wave};
-use txhdl::comp::{chan, join2, signal, Clock, Out, Reg, Running, Unit};
+use txhdl::comp::{
+    chan, join2, signal, Clock, DefaultClock, Out, Reg, Running, Unit,
+};
 use txhdl::types::{Bit, U};
 use txhdl_parts::dtm::{
     Dtm, Tck, DMI_WIDTH, IR_DMI, IR_DTMCS, OP_NOP, OP_READ, OP_WRITE,
@@ -72,6 +74,8 @@ async fn tunnel(p: &Pins, tdo: Reg<Bit, Tck>, ir: bool, w: u32, v: u64) -> u64 {
 }
 
 fn main() {
+    // The system's reset, which the transport declares and does not act on.
+    let (_rst_o, rst) = signal::<Bit, DefaultClock>();
     let (sel_o, sel) = signal::<Bit, Tck>();
     let (shift_o, shift) = signal::<Bit, Tck>();
     let (capture_o, capture) = signal::<Bit, Tck>();
@@ -85,6 +89,7 @@ fn main() {
 
     if let Some(mut wave) = Wave::from_env() {
         wave.clock::<Tck>();
+        wave.add("rst", &rst);
         wave.add("sel", &sel);
         wave.add("shift", &shift);
         wave.add("capture", &capture);
@@ -163,7 +168,7 @@ fn main() {
     };
     let mut sim = Running::new(join2(
         dtm.run(
-            (sel, shift, capture, update, tdi, reset, ans),
+            (rst, sel, shift, capture, update, tdi, reset, ans),
             (tdo_o, req_tx),
         ),
         join2(driver, model),

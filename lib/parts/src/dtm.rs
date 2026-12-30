@@ -58,9 +58,21 @@
 //! polls would clear busy, read again, and take the word of an earlier access
 //! for this one's.
 //!
+//! The unit itself is not reset with the system (issue 2326): a reset of the
+//! system should leave the debug logic alone, as the specification has it.
+//! Otherwise the debugger would lose the register that it selected, and read
+//! zeros, which say done. So the unit declares `rst` and does not act on it.
+//! Its registers have their first values from the FPGA's configuration, with
+//! no register selected until the port's first test-logic reset. The test-logic
+//! reset of the port, the `reset` pin, selects `idcode` and drops the
+//! access in flight and every error, as `dmihardreset` does. That is a
+//! debugger's way back from a failed access: OpenOCD 0.12.0 clears busy but
+//! never failed, and goes through that state whenever it starts.
+//!
 //! Everything here runs on [`Tck`], the cable's clock, which `BSCANE2`
 //! hands the fabric; the request and the answer cross to the system's
-//! clock beside the unit, so the unit itself has one clock.
+//! clock beside the unit. Only `rst` is on the system's clock, and nothing here
+//! depends on it.
 use crate::bus::axi::{BurstKind, Done, Grant, Issue, Resp, R, W};
 use txhdl::comp::{mux, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
@@ -155,7 +167,8 @@ pub struct Dtm {
 impl Unit for Dtm {
     async fn run(
         &mut self,
-        (sel, shift, capture, update, tdi, reset, ans): (
+        (rst, sel, shift, capture, update, tdi, reset, ans): (
+            In<Bit>,
             In<Bit, Tck>,
             In<Bit, Tck>,
             In<Bit, Tck>,
@@ -168,6 +181,8 @@ impl Unit for Dtm {
     ) {
         loop {
             Tck::rising().await;
+            // Declared so that nothing here is reset with the system.
+            let _ = rst.get();
             let sel = sel.get();
             let ir = self.ir.get();
             let sr = self.sr.get();
@@ -278,6 +293,9 @@ impl Unit for Dtm {
                 reset.get() ? {
                     ir: U::<5>::from(IR_IDCODE),
                     phase: U::<2>::from(0u8),
+                    inflight: Bit::Zero,
+                    sticky: U::<2>::from(0u8),
+                    unsaid: Bit::Zero,
                 },
             });
             if go.to_bool() {
@@ -616,7 +634,7 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::rc::Rc;
-    use txhdl::comp::{chan, join2, signal, Running};
+    use txhdl::comp::{chan, join2, signal, tie, Running};
 
     /// The simulation, whatever its future: one tick at a time.
     pub trait Sim {
@@ -797,7 +815,16 @@ mod tests {
         };
         let mut sim = Running::new(join2(
             dtm.run(
-                (sel, shift, capture, update, tdi, reset, ans_rx),
+                (
+                    tie(Bit::Zero),
+                    sel,
+                    shift,
+                    capture,
+                    update,
+                    tdi,
+                    reset,
+                    ans_rx,
+                ),
                 (tdo_o, req_tx),
             ),
             model,
@@ -1022,11 +1049,69 @@ mod tests {
             assert_eq!(dmi(sim, b, 0, 0, OP_NOP).0, 0, "nothing is kept");
         });
     }
+
+    /// The port's test-logic reset, as a debugger does it when it starts.
+    pub fn test_logic_reset(sim: &mut dyn Sim, b: &Bscan) {
+        edge(sim, b, [false, false, false, false, true]);
+        assert_eq!(dr(sim, b, 32, 0), IDCODE as u64);
+        select(sim, b, IR_DMI);
+    }
+
+    /// A failed access stands for a debugger that does not clear it, as OpenOCD
+    /// 0.12.0 does not. After the port's test-logic reset nothing of it is left:
+    /// not the error, and not a failure that busy hid.
+    #[test]
+    fn a_test_logic_reset_is_the_way_back_from_a_failure() {
+        for hidden in [false, true] {
+            with_dtm(30, |sim, b| {
+                select(sim, b, IR_DMI);
+                dmi(sim, b, 0x10, 7, OP_WRITE);
+                idle(sim, b, 40);
+                dmi(sim, b, 0x7f, 0, OP_READ);
+                if hidden {
+                    assert_eq!(dmi(sim, b, 0, 0, OP_NOP).0, OP_BUSY);
+                }
+                idle(sim, b, 40);
+                let stands = if hidden { OP_BUSY } else { OP_FAILED };
+                assert_eq!(dmi(sim, b, 0, 0, OP_NOP).0, stands);
+                test_logic_reset(sim, b);
+                dmi(sim, b, 0x10, 0, OP_READ);
+                idle(sim, b, 40);
+                assert_eq!(dmi(sim, b, 0, 0, OP_NOP), (0, 7, 0x10));
+                clear(sim, b);
+                assert_eq!(dmi(sim, b, 0, 0, OP_NOP).0, 0, "nothing is kept");
+            });
+        }
+    }
+
+    /// A test-logic reset with an access under way: its answer comes when the
+    /// next access has begun, and is not taken for that one's.
+    #[test]
+    fn an_answer_from_before_a_test_logic_reset_is_dropped() {
+        with_dtm(300, |sim, b| {
+            select(sim, b, IR_DMI);
+            for a in [0x10, 0x11] {
+                dmi(sim, b, a, 0x100 + a, OP_WRITE);
+                idle(sim, b, 310);
+            }
+            dmi(sim, b, 0x10, 0, OP_READ);
+            test_logic_reset(sim, b);
+            dmi(sim, b, 0x11, 0, OP_READ);
+            // The first answer has come by now, and the second has not.
+            idle(sim, b, 200);
+            assert_eq!(dmi(sim, b, 0, 0, OP_NOP).0, OP_BUSY);
+            idle(sim, b, 310);
+            clear(sim, b);
+            assert_eq!(dmi(sim, b, 0, 0, OP_NOP), (0, 0x111, 0x11));
+        });
+    }
 }
 
 #[cfg(test)]
 mod bridge_tests {
-    use super::tests::{dmi, edge, ended, idle, select, Bscan, Sim};
+    use super::tests::{
+        clear, dmi, edge, ended, idle, select, test_logic_reset, Bscan, Sim,
+    };
     use super::*;
     use crate::bus::axi::{axi_units, Answer, AxiHost, AxiPer, PerClient};
     use crate::cdc::ChanCdc;
@@ -1452,28 +1537,42 @@ mod bridge_tests {
         assert_eq!((got[2].0 >> 12) & 7, SBERROR_SIZE);
     }
 
-    /// A simulation whose system is reset for one period of its clock, that is
-    /// two ticks, once `left` has come down to 2.
+    /// A reset of the system to come: in `wait` ticks, for `len` ticks.
+    #[derive(Clone, Copy, Default)]
+    struct Coming {
+        wait: u64,
+        len: u64,
+    }
+
+    /// A simulation whose system is reset when it is told to.
     struct WithReset<S> {
         sim: S,
-        left: Rc<Cell<u64>>,
+        next: Rc<Cell<Coming>>,
+        rst: Out<Bit>,
     }
 
     impl<S: Sim> Sim for WithReset<S> {
         fn tick(&mut self) {
-            let left = self.left.get();
-            set_reset(left == 1 || left == 2);
-            self.left.set(left.saturating_sub(1));
+            let mut next = self.next.get();
+            let on = next.wait == 0 && next.len > 0;
+            set_reset(on);
+            self.rst.set(on);
+            if on {
+                next.len -= 1;
+            } else {
+                next.wait = next.wait.saturating_sub(1);
+            }
+            self.next.set(next);
             self.sim.tick();
         }
     }
 
     /// The whole way: the transport, both crossings and the bridge, as on a
-    /// board, with `mem` behind the link. `body` sets the cell to `n + 2` for a
-    /// reset of the system `n` ticks later.
+    /// board, with `mem` behind the link. `body` puts a reset of the system into
+    /// the cell, and `Dtm`'s `rst` goes with it, as on the board.
     fn whole_way(
         mem: Rc<RefCell<HashMap<u32, u32>>>,
-        body: impl FnOnce(&mut dyn Sim, &Bscan, &Cell<u64>),
+        body: impl FnOnce(&mut dyn Sim, &Bscan, &Cell<Coming>),
     ) {
         let (sel_o, sel) = signal::<Bit, Tck>();
         let (shift_o, shift) = signal::<Bit, Tck>();
@@ -1481,6 +1580,7 @@ mod bridge_tests {
         let (update_o, update) = signal::<Bit, Tck>();
         let (tdi_o, tdi) = signal::<Bit, Tck>();
         let (reset_o, reset_pin) = signal::<Bit, Tck>();
+        let (rst_o, rst) = signal::<Bit, DefaultClock>();
         let (tdo_o, _tdo) = signal::<Bit, Tck>();
         let (req_tx, req_rx) = chan::<U<46>, Tck>();
         let (reqx_tx, reqx_rx) = chan::<U<46>, DefaultClock>();
@@ -1527,7 +1627,7 @@ mod bridge_tests {
         let sim = Running::new(join2(
             join2(
                 dtm.run(
-                    (sel, shift, capture, update, tdi, reset_pin, ansx_rx),
+                    (rst, sel, shift, capture, update, tdi, reset_pin, ansx_rx),
                     (tdo_o, req_tx),
                 ),
                 join2(dreq.run(req_rx, reqx_tx), dans.run(ans_rx, ansx_tx)),
@@ -1546,53 +1646,120 @@ mod bridge_tests {
                 ),
             ),
         ));
-        let left = Rc::new(Cell::new(0));
+        let next = Rc::new(Cell::new(Coming::default()));
         let mut sim = WithReset {
             sim,
-            left: left.clone(),
+            next: next.clone(),
+            rst: rst_o,
         };
         edge(&mut sim, &b, [false, false, false, false, true]);
-        body(&mut sim, &b, &left);
+        body(&mut sim, &b, &next);
         set_reset(false);
     }
 
-    /// The system is reset at each tick of an access's way there and back,
-    /// between two edges of the cable's clock, so that the transport itself is
-    /// not reset (issue 2326). The access ends, with its own word or as failed, and the next
-    /// one is right. The bridge says once that it was reset, so of the two at
-    /// most one fails. The word of an earlier access is another one, so that it
-    /// cannot pass for this one's.
+    const A: (u32, u32) = (0xaaaa_0010, 0x10);
+    const B: (u32, u32) = (0xbbbb_0011, 0x11);
+
+    /// The two words behind the link.
+    fn two_words() -> Rc<RefCell<HashMap<u32, u32>>> {
+        mem(&[A, B].map(|(word, a)| (DM as u32 + 4 * a, word)))
+    }
+
+    /// The system is reset at each tick of an access's way there and back for
+    /// one period of its clock, and at every third for 5 and 20: within a period
+    /// of the cable's clock and over several of its edges. The access ends, with
+    /// its own word or as failed, and the next one is right. The bridge says once that it was
+    /// reset, so of the two at most one fails. The word of an earlier access is
+    /// another one, so that it cannot pass for this one's. The register that the
+    /// debugger selected stays so all the while.
     #[test]
     fn a_reset_on_the_way_never_passes_for_an_answer() {
-        const A: (u32, u32) = (0xaaaa_0010, 0x10);
-        const B: (u32, u32) = (0xbbbb_0011, 0x11);
-        let (mut right, mut failed) = (0, 0);
-        // The access goes with the last of the scan's 55 edges.
-        for at in (530..780).filter(|t| (1..=8).contains(&(t % 10))) {
-            let words = [A, B].map(|(word, a)| (DM as u32 + 4 * a, word));
-            whole_way(mem(&words), |sim, b, left| {
+        for (len, step) in [(2, 1), (10, 3), (40, 3)] {
+            let (mut right, mut failed) = (0, 0);
+            // The access goes with the last of the scan's 55 edges.
+            for wait in (530..780).step_by(step) {
+                whole_way(two_words(), |sim, b, next| {
+                    idle(sim, b, 60);
+                    select(sim, b, IR_DMI);
+                    dmi(sim, b, B.1, 0, OP_READ);
+                    assert_eq!(ended(sim, b), Some(B), "before the reset");
+                    next.set(Coming { wait, len });
+                    dmi(sim, b, A.1, 0, OP_READ);
+                    let at = format!("{len} ticks at {wait}");
+                    let first = ended(sim, b);
+                    assert!(first.is_none_or(|w| w == A), "{at}: {first:x?}");
+                    dmi(sim, b, B.1, 0, OP_READ);
+                    let mut second = ended(sim, b);
+                    if first.is_some() && second.is_none() {
+                        dmi(sim, b, B.1, 0, OP_READ);
+                        second = ended(sim, b);
+                    }
+                    assert_eq!(second, Some(B), "{at}: the next one");
+                    match first {
+                        Some(_) => right += 1,
+                        None => failed += 1,
+                    }
+                });
+            }
+            println!("{len} ticks: {right} right, {failed} failed");
+            assert!(right > 0 && failed > 0, "{right} right, {failed} failed");
+        }
+    }
+
+    /// An error that stands, and the register that is selected, are still there
+    /// after a reset of the system over edges of the cable's clock.
+    #[test]
+    fn a_reset_of_the_system_leaves_the_transport_alone() {
+        whole_way(two_words(), |sim, b, next| {
+            idle(sim, b, 60);
+            select(sim, b, IR_DMI);
+            // The first reset takes the access.
+            next.set(Coming { wait: 545, len: 40 });
+            dmi(sim, b, A.1, 0, OP_READ);
+            idle(sim, b, 60);
+            assert_eq!(dmi(sim, b, 0, 0, OP_NOP).0, OP_FAILED);
+            next.set(Coming { wait: 5, len: 40 });
+            idle(sim, b, 60);
+            assert_eq!(dmi(sim, b, 0, 0, OP_NOP).0, OP_FAILED, "it stands");
+            clear(sim, b);
+            dmi(sim, b, B.1, 0, OP_READ);
+            assert_eq!(ended(sim, b), Some(B));
+        });
+    }
+
+    /// The port's test-logic reset at each edge of an access's way there and
+    /// back, and some after it. The access is given up, wherever it is, and the
+    /// next one is right.
+    #[test]
+    fn a_test_logic_reset_on_the_way_gives_the_access_up() {
+        for n in 0..20 {
+            whole_way(two_words(), |sim, b, _| {
                 idle(sim, b, 60);
                 select(sim, b, IR_DMI);
-                dmi(sim, b, B.1, 0, OP_READ);
-                assert_eq!(ended(sim, b), Some(B), "before the reset");
-                left.set(at + 2);
                 dmi(sim, b, A.1, 0, OP_READ);
-                let first = ended(sim, b);
-                assert!(first.is_none_or(|got| got == A), "{at}: {first:x?}");
+                idle(sim, b, n);
+                test_logic_reset(sim, b);
                 dmi(sim, b, B.1, 0, OP_READ);
-                let mut next = ended(sim, b);
-                if first.is_some() && next.is_none() {
-                    dmi(sim, b, B.1, 0, OP_READ);
-                    next = ended(sim, b);
-                }
-                assert_eq!(next, Some(B), "{at}: the next one");
-                match first {
-                    Some(_) => right += 1,
-                    None => failed += 1,
-                }
+                assert_eq!(ended(sim, b), Some(B), "after {n} edges");
             });
         }
-        println!("{right} right, {failed} failed");
-        assert!(right > 0 && failed > 0, "{right} right, {failed} failed");
+    }
+
+    /// A reset of the system takes an access, and the debugger does not clear
+    /// the error, as OpenOCD 0.12.0 does not. When it starts again, with a
+    /// test-logic reset, its accesses are right.
+    #[test]
+    fn after_a_lost_access_a_debugger_can_start_again() {
+        whole_way(two_words(), |sim, b, next| {
+            idle(sim, b, 60);
+            select(sim, b, IR_DMI);
+            next.set(Coming { wait: 545, len: 40 });
+            dmi(sim, b, A.1, 0, OP_READ);
+            idle(sim, b, 60);
+            assert_eq!(dmi(sim, b, 0, 0, OP_NOP).0, OP_FAILED);
+            test_logic_reset(sim, b);
+            dmi(sim, b, B.1, 0, OP_READ);
+            assert_eq!(ended(sim, b), Some(B));
+        });
     }
 }
