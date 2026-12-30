@@ -37,6 +37,19 @@ pub struct Block {
     pub symbols: Vec<[(usize, f64); 4]>,
     /// Combinations left out, as some LED had no picture near them.
     pub skipped: usize,
+    /// For each combination read, its index in the block and the picture
+    /// it was read from.
+    pub picked: Vec<(usize, Option<usize>)>,
+    /// The indices of the combinations left out.
+    pub left_out: Vec<usize>,
+    /// The first picture over the middle of the calibration, in seconds.
+    pub at0: f64,
+    /// The fitted window, (offset, width) in symbols, if fitted.
+    pub win: Option<(f64, f64)>,
+    /// Each LED's dark, from the calibration.
+    pub off: [f64; 4],
+    /// Each LED's full, from the calibration.
+    pub on: [f64; 4],
 }
 
 /// The reading nearest time `t`, as a part of LED `k`'s way from `off`
@@ -287,6 +300,8 @@ fn blocks_from(film: &Film, sym: f64, fit: bool) -> Vec<Block> {
             }
         }
         let mut symbols = Vec::with_capacity(PER_BLOCK);
+        let mut picked = Vec::with_capacity(PER_BLOCK);
+        let mut left_out = Vec::new();
         for i in 0..PER_BLOCK {
             let s = HEADER - DARK + i;
             let sent = symbol(number * BLOCK + HEADER + i, &o);
@@ -302,6 +317,9 @@ fn blocks_from(film: &Film, sym: f64, fit: bool) -> Vec<Block> {
             }
             if ok {
                 symbols.push(row);
+                picked.push((i, win.and_then(|w| pick(film, at0, sym, w, s))));
+            } else {
+                left_out.push(i);
             }
         }
         out.push(Block {
@@ -310,6 +328,12 @@ fn blocks_from(film: &Film, sym: f64, fit: bool) -> Vec<Block> {
             header,
             skipped: PER_BLOCK - symbols.len(),
             symbols,
+            picked,
+            left_out,
+            at0,
+            win,
+            off,
+            on,
         });
     }
     out
@@ -345,6 +369,103 @@ pub fn wrong(
         }
     }
     (bad, all)
+}
+
+/// Each symbol LED `k` reads wrong with the levels `use_levels`, and each
+/// combination left out, one line each: the block, its index, the
+/// fitted window, the level sent and the one before, the reading and
+/// the level it was given, the picture picked with its time, how much
+/// of its stretch lies in the symbol, the readings of the pictures
+/// before and after, and all four LEDs' levels sent and readings in
+/// that picture. For finding the cause, not for counting.
+pub fn explain(
+    film: &Film,
+    blocks: &[Block],
+    sym: f64,
+    k: usize,
+    use_levels: &[usize],
+) -> String {
+    let o = order();
+    let level = |t: usize, j: usize| {
+        let c = symbol(t, &o)[j];
+        LEVELS.iter().position(|&x| x == c).unwrap_or(0)
+    };
+    let norm = |b: &Block, j: usize, p: usize| {
+        (film.levels[j][p] - b.off[j]) / (b.on[j] - b.off[j])
+    };
+    let mut r = String::new();
+    for b in blocks {
+        let first = b.number * BLOCK + HEADER;
+        for (row, &(i, p)) in b.symbols.iter().zip(&b.picked) {
+            let (sent, v) = row[k];
+            if !use_levels.contains(&sent) {
+                continue;
+            }
+            let got = use_levels
+                .iter()
+                .copied()
+                .min_by(|&x, &y| {
+                    (b.header[k][x] - v)
+                        .abs()
+                        .total_cmp(&(b.header[k][y] - v).abs())
+                })
+                .unwrap_or(0);
+            if got == sent {
+                continue;
+            }
+            let t = first + i;
+            let before = if i == 0 { 0 } else { level(t - 1, k) };
+            let _ = write!(
+                r,
+                "LED {k} block {} combination {i}: window {:?}, sent {sent} (before {before}), read {v:.3} as {got}",
+                b.number, b.win
+            );
+            if let (Some(p), Some((offset, width))) = (p, b.win) {
+                let s = (HEADER - DARK + i) as f64;
+                let x = (film.times[p] - b.at0) / sym + offset;
+                let inside = (x + width).min(s + 1.0) - x.max(s);
+                let _ = write!(
+                    r,
+                    "; picture {p} at {:.4} s sees [{:.3}, {:.3}] of [{s}, {}], {inside:.3} inside",
+                    film.times[p],
+                    x,
+                    x + width,
+                    s + 1.0
+                );
+                if p > 0 {
+                    let _ = write!(r, "; before {:.3}", norm(b, k, p - 1));
+                }
+                if p + 1 < film.times.len() {
+                    let _ = write!(r, ", after {:.3}", norm(b, k, p + 1));
+                }
+                let _ = write!(r, "; all four sent/read:");
+                for j in 0..4 {
+                    let _ = write!(r, " {}/{:.3}", level(t, j), norm(b, j, p));
+                }
+            }
+            r.push('\n');
+        }
+        for &i in &b.left_out {
+            let s = (HEADER - DARK + i) as f64;
+            let (a, e) = (
+                b.at0 + sym * (s - b.win.map_or(0.0, |w| w.0)),
+                b.at0 + sym * (s + 1.0 - b.win.map_or(0.0, |w| w.0)),
+            );
+            let near: Vec<String> = film
+                .times
+                .iter()
+                .filter(|&&t| t > a - 2.0 * sym && t < e + 2.0 * sym)
+                .map(|t| format!("{t:.4}"))
+                .collect();
+            let _ = writeln!(
+                r,
+                "left out: block {} combination {i}, symbol from {a:.4} to {e:.4} s, pictures near: {}",
+                b.number,
+                near.join(" ")
+            );
+        }
+    }
+    r
 }
 
 /// The report: the blocks found, and for 2, 3, 4 and 5 levels each LED's

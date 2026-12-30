@@ -1941,6 +1941,9 @@ fn a_video_of_every_combination_is_read_and_counted() {
     numbers.dedup();
     assert_eq!(numbers, vec![0, 1, 2, 3, 4], "every block, named");
     for k in 0..4 {
+        print!("{}", super::combos::explain(&f, &b, SYMBOL, k, &[0, 4]));
+    }
+    for k in 0..4 {
         let (bad, all) = super::combos::wrong(&b, k, &[0, 4]);
         assert!(all >= 5 * 2 * 125 / 5 * 9 / 10, "LED {k}: {all} judged");
         assert_eq!(bad, 0, "LED {k}: {bad} of {all} wrong at two levels");

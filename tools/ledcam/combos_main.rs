@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
-//! `ledcombos LEVELS [--symbol S]`: the blocks a video of `LedCombos`
-//! shows, and how each LED's levels read, from the levels.txt that
-//! `ledcam` writes (issue 2282). The work is in combos.rs.
+//! `ledcombos LEVELS [--symbol S] [--explain]`: the blocks a video of
+//! `LedCombos` shows, and how each LED's levels read, from the
+//! levels.txt that `ledcam` writes (issue 2282). With `--explain`, also
+//! each symbol read wrong at two levels and each combination left out,
+//! one line each. The work is in combos.rs.
 mod combos;
 mod levels;
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: ledcombos LEVELS [--symbol S]";
+    let usage = "usage: ledcombos LEVELS [--symbol S] [--explain]";
     let mut path = None;
+    let mut explain = false;
     let mut symbol = 1.0 / 15.0;
     let mut i = 1;
     while i < args.len() {
@@ -21,6 +24,9 @@ fn main() {
                 }
             };
             i += 2;
+        } else if args[i] == "--explain" {
+            explain = true;
+            i += 1;
         } else if path.is_none() {
             path = Some(args[i].clone());
             i += 1;
@@ -44,6 +50,11 @@ fn main() {
                 std::process::exit(1);
             }
             print!("{}", combos::report(&b));
+            if explain {
+                for k in 0..4 {
+                    print!("{}", combos::explain(&v, &b, symbol, k, &[0, 4]));
+                }
+            }
         }
         Err(e) => {
             eprintln!("{e}");
