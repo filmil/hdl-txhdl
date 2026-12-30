@@ -1,0 +1,541 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A text code for the four LEDs with error correction (issue 2282): the
+//! software model, the reference that a board design and the reader
+//! follow.
+//!
+//! The first film of the LED test lost texts not to symbols read wrong
+//! but at their edges, and a frame of the line code above is lost to one
+//! bad symbol and can take the next frame's flag with it. This code has
+//! no flags and no stuffing. After each calibration the four LEDs send
+//! groups of `GROUP_SYMBOLS` symbols together, on a grid timed from the
+//! calibration, and each group carries a count, `PAYLOAD` bytes and a
+//! CRC-16 in four BCH(31,21) blocks that each correct any two bits.
+//!
+//! - **Block:** BCH(31,21), t = 2, systematic. A block is a `u32` whose
+//!   bit 30 goes first: 21 data bits, the first data bit first, then the
+//!   10 parity bits, the remainder of the data times x¹⁰ modulo `G`.
+//! - **Group:** 84 bits, cut into four blocks of 21 in order: the count
+//!   modulo 16 in 4 bits, the payload, high bit of each byte first, and
+//!   a CRC-16 over those 68 bits.
+//! - **Spread:** symbol i of a group on LED k carries bit i of block
+//!   (k − i) mod 4, so that the symbols of one LED in a row, and the four
+//!   LEDs at one moment, each fall in four different blocks: a burst of
+//!   up to eight symbols on one LED, or two whole moments, is corrected.
+//! - **Scrambler:** each LED's bits are XORed with a PN sequence,
+//!   x⁷ + x⁶ + 1 from a seed of its own, started again after each
+//!   calibration, so that long runs of one level are rare and the grid
+//!   keeps finding edges.
+//! - **Bits a symbol:** a symbol carries `b` bits, 1 to 3. Each LED's
+//!   scrambled bits are cut into groups of `b`, first bit highest, and
+//!   each group is Gray coded into one of 2^b levels; a group of 31 bits
+//!   takes ⌈31/b⌉ symbols, the last padded with zeros.
+//!
+//! A whole LED lost is not covered: that is 31 errors in a group, 7 or 8
+//! a block.
+
+/// Bits in a block.
+pub const N: usize = 31;
+/// Data bits in a block.
+pub const K: usize = 21;
+/// Parity bits in a block.
+pub const R: usize = N - K;
+/// The generator, (x⁵ + x² + 1)(x⁵ + x⁴ + x³ + x² + 1) =
+/// x¹⁰ + x⁹ + x⁸ + x⁶ + x⁵ + x³ + 1.
+pub const G: u32 = 0x769;
+/// Blocks in a group, one per LED.
+pub const BLOCKS: usize = 4;
+/// Payload bytes in a group.
+pub const PAYLOAD: usize = 8;
+/// Symbols of a group on each LED at one bit a symbol.
+pub const GROUP_SYMBOLS: usize = N;
+/// The CRC-16's polynomial, x¹⁶ + x¹² + x⁵ + 1, run from all ones and
+/// not reflected (CRC-16/CCITT-FALSE, over bits).
+pub const CRC16_POLY: u16 = 0x1021;
+/// The scrambler's seeds, one per LED, none zero.
+pub const PN_SEEDS: [u8; 4] = [0x01, 0x2b, 0x55, 0x6e];
+
+/// The remainder of `v` modulo `G`.
+fn rem(mut v: u32) -> u32 {
+    for i in (R..32).rev() {
+        if v >> i & 1 != 0 {
+            v ^= G << (i - R);
+        }
+    }
+    v
+}
+
+/// The block of 21 data bits, `data`'s low 21.
+pub fn encode(data: u32) -> u32 {
+    let d = data & ((1 << K) - 1);
+    d << R | rem(d << R)
+}
+
+/// The error pattern for each syndrome: zero for none, a pattern of one
+/// or two bits, or `u32::MAX` where more than two bits are wrong.
+pub fn syndromes() -> Vec<u32> {
+    let mut t = vec![u32::MAX; 1 << R];
+    t[0] = 0;
+    for i in 0..N {
+        t[rem(1 << i) as usize] = 1 << i;
+        for j in i + 1..N {
+            t[rem(1 << i | 1 << j) as usize] = 1 << i | 1 << j;
+        }
+    }
+    t
+}
+
+/// A block read: its data and how many bits were put right, or `None`
+/// if more than two are wrong and the decoder can tell. With three or
+/// more wrong it often cannot, and gives another word's data; the
+/// group's CRC is what finds that.
+pub fn decode(table: &[u32], word: u32) -> Option<(u32, u32)> {
+    let e = table[rem(word & ((1 << N) - 1)) as usize];
+    (e != u32::MAX).then(|| ((word ^ e) >> R & ((1 << K) - 1), e.count_ones()))
+}
+
+/// The CRC-16 over `bits` in order.
+pub fn crc16(bits: impl IntoIterator<Item = bool>) -> u16 {
+    let mut c: u16 = 0xffff;
+    for b in bits {
+        let top = c & 0x8000 != 0;
+        c <<= 1;
+        if top != b {
+            c ^= CRC16_POLY;
+        }
+    }
+    c
+}
+
+/// What a group carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Group {
+    /// The count, modulo 16.
+    pub count: u8,
+    /// The bytes.
+    pub payload: [u8; PAYLOAD],
+}
+
+/// The 68 bits the CRC covers, in order.
+fn checked_bits(g: &Group) -> Vec<bool> {
+    let mut v: Vec<bool> =
+        (0..4).rev().map(|i| g.count >> i & 1 != 0).collect();
+    for b in g.payload {
+        v.extend((0..8).rev().map(|i| b >> i & 1 != 0));
+    }
+    v
+}
+
+/// A group's four blocks.
+pub fn blocks(g: &Group) -> [u32; BLOCKS] {
+    let mut bits = checked_bits(g);
+    let c = crc16(bits.iter().copied());
+    bits.extend((0..16).rev().map(|i| c >> i & 1 != 0));
+    std::array::from_fn(|b| {
+        encode(
+            bits[b * K..(b + 1) * K]
+                .iter()
+                .fold(0, |a, &x| a << 1 | x as u32),
+        )
+    })
+}
+
+/// The block that symbol `i` of a group on LED `k` carries a bit of.
+pub fn block_of(k: usize, i: usize) -> usize {
+    (k + BLOCKS - i % BLOCKS) % BLOCKS
+}
+
+/// Bit `i` of a block, in the order sent.
+fn bit(word: u32, i: usize) -> bool {
+    word >> (N - 1 - i) & 1 != 0
+}
+
+/// The four LEDs' bits of a group, before scrambling.
+pub fn spread(blocks: &[u32; BLOCKS]) -> [[bool; N]; 4] {
+    std::array::from_fn(|k| {
+        std::array::from_fn(|i| bit(blocks[block_of(k, i)], i))
+    })
+}
+
+/// The blocks back from the four LEDs' bits.
+pub fn gather(lines: &[[bool; N]; 4]) -> [u32; BLOCKS] {
+    let mut w = [0u32; BLOCKS];
+    for (k, line) in lines.iter().enumerate() {
+        for (i, &b) in line.iter().enumerate() {
+            if b {
+                w[block_of(k, i)] |= 1 << (N - 1 - i);
+            }
+        }
+    }
+    w
+}
+
+/// Why a group was not read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// A block with more than two bits wrong, as the decoder could tell.
+    Block(usize),
+    /// The blocks decoded, but the CRC disagrees: a block was taken for
+    /// another word.
+    Crc,
+}
+
+/// A group read from the four LEDs' bits, after descrambling, with the
+/// bits put right in all.
+pub fn read_group(
+    table: &[u32],
+    lines: &[[bool; N]; 4],
+) -> Result<(Group, u32), Lost> {
+    let mut bits = Vec::with_capacity(BLOCKS * K);
+    let mut fixed = 0;
+    for (b, w) in gather(lines).into_iter().enumerate() {
+        let (d, f) = decode(table, w).ok_or(Lost::Block(b))?;
+        fixed += f;
+        bits.extend((0..K).rev().map(|i| d >> i & 1 != 0));
+    }
+    let take = |from: usize, n: usize| {
+        bits[from..from + n]
+            .iter()
+            .fold(0u32, |a, &x| a << 1 | x as u32)
+    };
+    let g = Group {
+        count: take(0, 4) as u8,
+        payload: std::array::from_fn(|i| take(4 + 8 * i, 8) as u8),
+    };
+    if crc16(checked_bits(&g)) != take(68, 16) as u16 {
+        return Err(Lost::Crc);
+    }
+    Ok((g, fixed))
+}
+
+/// The scrambler of one LED: x⁷ + x⁶ + 1, a period of 127.
+#[derive(Clone, Copy, Debug)]
+pub struct Pn(u8);
+
+impl Pn {
+    /// The scrambler of LED `k`, as after a calibration.
+    pub fn new(k: usize) -> Self {
+        Pn(PN_SEEDS[k])
+    }
+    /// The next bit to XOR with.
+    pub fn next_bit(&mut self) -> bool {
+        let out = self.0 >> 6 & 1;
+        let fb = (self.0 >> 6 ^ self.0 >> 5) & 1;
+        self.0 = (self.0 << 1 | fb) & 0x7f;
+        out != 0
+    }
+}
+
+/// Gray code of `v`.
+pub fn gray(v: u8) -> u8 {
+    v ^ v >> 1
+}
+
+/// The value of Gray code `g`.
+pub fn ungray(mut g: u8) -> u8 {
+    let mut v = 0;
+    while g != 0 {
+        v ^= g;
+        g >>= 1;
+    }
+    v
+}
+
+/// One LED's bits as levels of `b` bits a symbol, 0 to 2^b − 1, the last
+/// symbol padded with zeros.
+pub fn pack(bits: &[bool], b: usize) -> Vec<u8> {
+    assert!((1..=3).contains(&b), "1 to 3 bits a symbol");
+    bits.chunks(b)
+        .map(|c| {
+            gray(
+                (0..b).fold(0u8, |a, i| {
+                    a << 1 | *c.get(i).unwrap_or(&false) as u8
+                }),
+            )
+        })
+        .collect()
+}
+
+/// The bits back from levels of `b` bits a symbol.
+pub fn unpack(levels: &[u8], b: usize) -> Vec<bool> {
+    assert!((1..=3).contains(&b), "1 to 3 bits a symbol");
+    levels
+        .iter()
+        .flat_map(|&l| {
+            let v = ungray(l);
+            (0..b).rev().map(move |i| v >> i & 1 != 0)
+        })
+        .collect()
+}
+
+/// The levels each LED shows for `groups` after a calibration, at `b`
+/// bits a symbol: each group spread, scrambled, packed.
+pub fn send(groups: &[Group], b: usize) -> [Vec<u8>; 4] {
+    let mut pn: [Pn; 4] = std::array::from_fn(Pn::new);
+    let mut out: [Vec<u8>; 4] = Default::default();
+    for g in groups {
+        let lines = spread(&blocks(g));
+        for ((line, p), o) in lines.iter().zip(&mut pn).zip(&mut out) {
+            let bits: Vec<bool> =
+                line.iter().map(|&x| x ^ p.next_bit()).collect();
+            o.extend(pack(&bits, b));
+        }
+    }
+    out
+}
+
+/// The groups read back from the levels each LED showed after a
+/// calibration, at `b` bits a symbol: one result a group.
+pub fn receive(
+    levels: &[Vec<u8>; 4],
+    b: usize,
+) -> Vec<Result<(Group, u32), Lost>> {
+    let table = syndromes();
+    let per = N.div_ceil(b);
+    let groups = levels.iter().map(|l| l.len() / per).min().unwrap_or(0);
+    let mut pn: [Pn; 4] = std::array::from_fn(Pn::new);
+    (0..groups)
+        .map(|n| {
+            let lines: [[bool; N]; 4] = std::array::from_fn(|k| {
+                let bits = unpack(&levels[k][n * per..(n + 1) * per], b);
+                std::array::from_fn(|i| bits[i] ^ pn[k].next_bit())
+            });
+            read_group(&table, &lines)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A small generator of test data, so that the tests need no crate.
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> u32 {
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (self.0 >> 33) as u32
+        }
+    }
+
+    fn group(n: u32) -> Group {
+        let mut r = Lcg(n as u64 + 1);
+        Group {
+            count: (n % 16) as u8,
+            payload: std::array::from_fn(|_| r.next() as u8),
+        }
+    }
+
+    /// Every block is divisible by the generator, and a code word's
+    /// data comes back.
+    #[test]
+    fn a_block_is_a_code_word() {
+        let t = syndromes();
+        let mut r = Lcg(7);
+        for _ in 0..1000 {
+            let d = r.next() & ((1 << K) - 1);
+            let w = encode(d);
+            assert_eq!(rem(w), 0);
+            assert_eq!(decode(&t, w), Some((d, 0)));
+        }
+    }
+
+    /// Each of the 31 one-bit and 465 two-bit errors has a syndrome of
+    /// its own, and every one is put right, in many words.
+    #[test]
+    fn every_error_of_one_or_two_bits_is_put_right() {
+        let t = syndromes();
+        assert_eq!(t.iter().filter(|&&e| e != u32::MAX).count(), 1 + 31 + 465);
+        let mut r = Lcg(11);
+        for _ in 0..20 {
+            let d = r.next() & ((1 << K) - 1);
+            let w = encode(d);
+            for i in 0..N {
+                assert_eq!(decode(&t, w ^ 1 << i), Some((d, 1)), "bit {i}");
+                for j in i + 1..N {
+                    assert_eq!(
+                        decode(&t, w ^ 1 << i ^ 1 << j),
+                        Some((d, 2)),
+                        "bits {i} {j}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// Three bits wrong are never put right: the decoder refuses them or
+    /// takes them for another word, which then has data of its own.
+    #[test]
+    fn three_bits_wrong_are_never_read_as_the_word() {
+        let t = syndromes();
+        let d = 0x12345;
+        let w = encode(d);
+        let (mut refused, mut other) = (0, 0);
+        for i in 0..N {
+            for j in i + 1..N {
+                for k in j + 1..N {
+                    match decode(&t, w ^ 1 << i ^ 1 << j ^ 1 << k) {
+                        None => refused += 1,
+                        Some((x, _)) => {
+                            assert_ne!(x, d);
+                            other += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(refused + other, 4495);
+        println!("three bits wrong: {refused} refused, {other} taken for another word");
+    }
+
+    /// The CRC-16 is CRC-16/CCITT-FALSE: "123456789" gives 0x29b1.
+    #[test]
+    fn the_crc_is_the_named_one() {
+        let bits = b"123456789"
+            .iter()
+            .flat_map(|&b| (0..8).rev().map(move |i| b >> i & 1 != 0));
+        assert_eq!(crc16(bits), 0x29b1);
+    }
+
+    /// The scrambler runs through all 127 states before it repeats.
+    #[test]
+    fn the_scrambler_has_a_period_of_127() {
+        for k in 0..4 {
+            let mut p = Pn::new(k);
+            let start = p.0;
+            let mut n = 0;
+            loop {
+                p.next_bit();
+                n += 1;
+                if p.0 == start {
+                    break;
+                }
+            }
+            assert_eq!(n, 127, "LED {k}");
+        }
+    }
+
+    /// Spread and gathered, the blocks are the same; each LED's symbols
+    /// in a row, and the four LEDs at one moment, are in four blocks.
+    #[test]
+    fn the_spread_puts_neighbours_in_different_blocks() {
+        let b = blocks(&group(3));
+        assert_eq!(gather(&spread(&b)), b);
+        for k in 0..4 {
+            for i in 0..N - 3 {
+                let mut seen: Vec<usize> =
+                    (i..i + 4).map(|j| block_of(k, j)).collect();
+                seen.sort();
+                assert_eq!(seen, [0, 1, 2, 3]);
+            }
+        }
+        for i in 0..N {
+            let mut seen: Vec<usize> = (0..4).map(|k| block_of(k, i)).collect();
+            seen.sort();
+            assert_eq!(seen, [0, 1, 2, 3]);
+        }
+    }
+
+    /// Gray coded, levels a step apart differ in one bit, and packed bits
+    /// come back, at 1, 2 and 3 bits a symbol.
+    #[test]
+    fn levels_are_gray_coded_and_come_back() {
+        for b in 1..=3 {
+            for v in 0..(1u8 << b) - 1 {
+                assert_eq!((gray(v) ^ gray(v + 1)).count_ones(), 1);
+                assert_eq!(ungray(gray(v)), v);
+            }
+            let bits: Vec<bool> =
+                (0..N).map(|i| (i * 7).is_multiple_of(3)).collect();
+            let back = unpack(&pack(&bits, b), b);
+            assert_eq!(&back[..N], &bits[..]);
+            assert!(back[N..].iter().all(|&x| !x));
+        }
+    }
+
+    /// Sent and received with nothing wrong, the groups come back, at
+    /// each number of bits a symbol.
+    #[test]
+    fn groups_come_back() {
+        let gs: Vec<Group> = (0..8).map(group).collect();
+        for b in 1..=3 {
+            let got = receive(&send(&gs, b), b);
+            assert_eq!(got.len(), 8);
+            for (g, r) in gs.iter().zip(got) {
+                assert_eq!(r, Ok((*g, 0)), "{b} bits a symbol");
+            }
+        }
+    }
+
+    /// At one bit a symbol: any run of up to eight symbols wrong on one
+    /// LED, or two whole moments of all four, is put right; nine on one
+    /// LED in a row is not always.
+    #[test]
+    fn bursts_are_put_right() {
+        let gs: Vec<Group> = (0..2).map(group).collect();
+        let sent = send(&gs, 1);
+        for k in 0..4 {
+            for len in 1..=8 {
+                for at in 0..=2 * N - len {
+                    let mut l = sent.clone();
+                    for s in &mut l[k][at..at + len] {
+                        *s ^= 1;
+                    }
+                    for (g, r) in gs.iter().zip(receive(&l, 1)) {
+                        assert_eq!(
+                            r.map(|x| x.0),
+                            Ok(*g),
+                            "LED {k}, {len} from {at}"
+                        );
+                    }
+                }
+            }
+        }
+        for a in 0..N {
+            for b in a + 1..N {
+                let mut l = sent.clone();
+                for line in &mut l {
+                    line[a] ^= 1;
+                    line[b] ^= 1;
+                }
+                assert_eq!(
+                    receive(&l, 1)[0].map(|x| x.0),
+                    Ok(gs[0]),
+                    "moments {a} and {b}"
+                );
+            }
+        }
+        let mut l = sent.clone();
+        for s in &mut l[0][0..12] {
+            *s ^= 1;
+        }
+        assert!(receive(&l, 1)[0].is_err(), "twelve in a row on one LED");
+    }
+
+    /// Scattered errors, at most two in each block, are all put right.
+    #[test]
+    fn two_in_each_block_are_put_right() {
+        let gs = [group(5)];
+        let sent = send(&gs, 1);
+        let mut r = Lcg(3);
+        for _ in 0..500 {
+            let mut l = sent.clone();
+            for blk in 0..BLOCKS {
+                let mut picks: Vec<(usize, usize)> = (0..4)
+                    .flat_map(|k| (0..N).map(move |i| (k, i)))
+                    .filter(|&(k, i)| block_of(k, i) == blk)
+                    .collect();
+                for _ in 0..2 {
+                    let (k, i) =
+                        picks.swap_remove(r.next() as usize % picks.len());
+                    l[k][i] ^= 1;
+                }
+            }
+            let got = receive(&l, 1)[0];
+            assert_eq!(got.map(|x| x.0), Ok(gs[0]));
+            assert_eq!(got.unwrap().1, 8);
+        }
+    }
+}
