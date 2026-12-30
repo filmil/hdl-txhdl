@@ -2898,6 +2898,8 @@ struct Helper {
     /// The names of its const parameters, in order, which a call binds
     /// by position through its turbofish.
     consts: Vec<String>,
+    /// The names of its type parameters, which hide the file's as well.
+    types: Vec<String>,
     lets: Vec<(String, String)>,
     value: String,
     /// Why this helper cannot be inlined, if it cannot: a tuple `let`
@@ -2995,6 +2997,7 @@ fn local_closure(ts: &[TokenTree]) -> Option<Result<(Helper, Params), String>> {
             name: name.to_string(),
             params,
             consts: Vec::new(),
+            types: Vec::new(),
             lets,
             value,
             refused,
@@ -3695,6 +3698,73 @@ fn find_helpers(file: Option<std::path::PathBuf>) -> Vec<Helper> {
     scan_helpers(stream.into_iter().collect())
 }
 
+/// Takes out of `helpers` each function that reads a name which `params`,
+/// the parameters of the unit in `<..>`, has as well: a constant of the file
+/// called `W`, in a unit with a `const W`. A function put into the unit as
+/// text would read the unit's there. One that is not here is taken by its own
+/// lowering, `f::lowered(..)`, which stands beside it and reads the file's
+/// (issue 2361).
+fn keep_apart(helpers: &mut Vec<Helper>, params: &[TokenTree]) {
+    let (params, _) = angle_args(params, 0);
+    let of_unit: Vec<String> = params
+        .iter()
+        .filter_map(|p| parameter(p))
+        .map(|(n, _)| n)
+        .collect();
+    // One of the function's own of that name hides both. The types of its
+    // parameters are put in as well, for a field of one, `Pair<W>`.
+    let types = HELPER_TYPES.with(|t| t.borrow().clone());
+    let reads = |h: &Helper| {
+        let given = types.iter().filter(|(f, _)| *f == h.name);
+        let given = given.flat_map(|(_, ps)| ps).map(|(_, ty)| ty);
+        let mut texts =
+            h.lets.iter().map(|(_, e)| e).chain([&h.value]).chain(given);
+        let theirs =
+            |n: &&String| !h.consts.contains(n) && !h.types.contains(n);
+        texts.any(|text| {
+            of_unit.iter().filter(theirs).any(|n| names_alone(text, n))
+        })
+    };
+    helpers.retain(|h| !reads(h));
+}
+
+/// The name of a parameter in `<..>`, and whether it is a const one; nothing
+/// for a lifetime. An attribute may stand before it.
+fn parameter(p: &[TokenTree]) -> Option<(String, bool)> {
+    let mut p = p;
+    while punct_at(p, 0, '#') {
+        p = p.get(2..)?;
+    }
+    match p {
+        [c, TokenTree::Ident(n), ..] if is_ident(c, "const") => {
+            Some((n.to_string(), true))
+        }
+        [TokenTree::Ident(n), ..] => Some((n.to_string(), false)),
+        _ => None,
+    }
+}
+
+/// Whether `text` has the word `n` as a name by itself: no field or method
+/// behind a `.`, and no part of a path behind a `::`.
+fn names_alone(text: &str, n: &str) -> bool {
+    fn within(ts: TokenStream, n: &str) -> bool {
+        let ts: Vec<TokenTree> = ts.into_iter().collect();
+        (0..ts.len()).any(|k| match &ts[k] {
+            TokenTree::Group(g) => within(g.stream(), n),
+            t => {
+                let behind = |c| k > 0 && punct_at(&ts, k - 1, c);
+                // A range's `..W` is no field.
+                let field =
+                    behind('.') && !(k > 1 && punct_at(&ts, k - 2, '.'));
+                // One colon is a field's, `Pair { re: W }`.
+                let path = behind(':') && k > 1 && punct_at(&ts, k - 2, ':');
+                is_ident(t, n) && !field && !path
+            }
+        })
+    }
+    text.parse::<TokenStream>().is_ok_and(|ts| within(ts, n))
+}
+
 /// The functions under `#[lower]` among `ts`, a file's tokens or one
 /// function's with its marker put back.
 fn scan_helpers(ts: Vec<TokenTree>) -> Vec<Helper> {
@@ -3742,6 +3812,7 @@ fn scan_helpers(ts: Vec<TokenTree>) -> Vec<Helper> {
         // kept, in order, since a call binds them by position (issue
         // 127).
         let mut consts: Vec<String> = Vec::new();
+        let mut types: Vec<String> = Vec::new();
         if matches!(ts.get(j), Some(TokenTree::Punct(p)) if p.as_char() == '<')
         {
             let start = j;
@@ -3763,12 +3834,10 @@ fn scan_helpers(ts: Vec<TokenTree>) -> Vec<Helper> {
             }
             let inner = &ts[start + 1..j.saturating_sub(1)];
             for g in split_type_commas_slice(inner) {
-                if let [TokenTree::Ident(k), TokenTree::Ident(n), ..] =
-                    g.as_slice()
-                {
-                    if k.to_string() == "const" {
-                        consts.push(n.to_string());
-                    }
+                match parameter(&g) {
+                    Some((n, true)) => consts.push(n),
+                    Some((n, false)) => types.push(n),
+                    None => {}
                 }
             }
         }
@@ -3806,6 +3875,7 @@ fn scan_helpers(ts: Vec<TokenTree>) -> Vec<Helper> {
             name: name.to_string(),
             params,
             consts,
+            types,
             lets,
             value,
             refused,
@@ -8540,6 +8610,7 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         }
         generics = text_of(&toks[start..i]).trim_end().to_string();
+        HELPERS.with(|h| keep_apart(&mut h.borrow_mut(), &toks[start..i]));
     }
     // Behind the parameters, whose bounds may hold a `for<'a>`, and outside
     // of the trait's own arguments, `Unit<..>`.
