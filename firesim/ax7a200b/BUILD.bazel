@@ -158,6 +158,22 @@ rust_test(
     edition = "2021",
 )
 
+# What a video of LED 4 says, in words, from what //tools/ledcam read:
+#
+#   bazel run //firesim/ax7a200b:status_read -- WORKDIR/out/line3.bin
+rust_binary(
+    name = "status_read",
+    srcs = ["status_read.rs"],
+    edition = "2021",
+    deps = [":board_status"],
+)
+
+rust_test(
+    name = "status_read_test",
+    crate = ":status_read",
+    edition = "2021",
+)
+
 # The Verilog of `host_bridge`, with HostLink, LiteMaster and the board's
 # registers inside.
 rust_binary(

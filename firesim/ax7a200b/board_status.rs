@@ -393,8 +393,8 @@ impl<const TICK: usize> Unit for BoardStatus<TICK> {
 }
 // end{status}
 
-/// The most bytes a frame holds, and its length here.
-pub const FRAME: usize = 8;
+/// The bytes of a frame, which is as many as the line takes for one.
+pub const BYTES: usize = 8;
 /// Symbols from one calibration to the next: 20 seconds.
 pub const EVERY: usize = 300;
 /// Symbols that a short frame would wait. No frame here is short, as the
@@ -414,7 +414,7 @@ pub struct BoardLed<const TICK: usize, const SYM: usize> {
     /// The state and its bytes.
     pub status: BoardStatus<TICK>,
     /// The line and the pins.
-    pub cam: CamOne<SYM, FRAME, PATIENCE, EVERY, POL>,
+    pub cam: CamOne<SYM, BYTES, PATIENCE, EVERY, POL>,
 }
 
 #[lower]

@@ -122,6 +122,35 @@ The driver prints how many the board dropped, which depends on the gaps between 
 On a bitstream without the counts, `+drop` ends the program.
 No board has been seen to take such a burst yet.
 
+When the cable says nothing, LED 4 of the board does (#2258).
+It sends the state of the build as a line that a phone can record, eight bytes again and again, on the board's own 200 MHz, so it goes on when every other clock has stopped.
+It tells:
+
+* the design, and 16 bits of a hash of the sources and constraints, so a video shows which bitstream ran;
+* how far the start got: the board's clock, the PHY's clock, the memory's clock, the memory's calibration, the simulator out of reset, a frame received, an answer sent;
+* which access on the control port, the stream port or the memory has waited for longer than a second;
+* the first error since the bitstream was loaded, which stays, and the runs since then;
+* the frames dropped for want of room and for a bad check, the most between two resets of the receiver, and how often the PHY's clock was lost.
+
+`board_status.rs` has the table of the bytes and of the errors.
+A PHY's clock that is lost before the first good frame is counted and is no error, since it may come and go while the link is made.
+The simulated clock and the state of the link are not in it yet, and their bits are 0.
+The line cannot see that a run has ended: if the simulator leaves an access open at the end of one, the line tells it as an access with no answer, so such an error after a finished run may be only that.
+LEDs 1 to 3 show what they did before: the board's clock locked, a byte taken in or the memory calibrated, and an answer sent.
+For about two seconds in every twenty all four go dark, light together, go dark again and then light one after the other, since the reader finds the LEDs by that.
+To read it, record a video of the four LEDs for a minute as `ledcam/FILMING.md` says, and then:
+
+```sh
+bazel run //ledcam:video -- VIDEO WORKDIR
+bazel run //firesim/ax7a200b:status_read -- WORKDIR/out/line3.bin
+```
+
+A frame takes about six seconds, and what it tells may be one frame older than that.
+One whole frame is enough.
+In twenty simulated videos of 89 seconds, with a phone's noise, jitter and lost pictures, the reader read 74 bytes on average and 56, seven frames, in the worst, whatever the other three LEDs showed; so a minute should hold four or five at least.
+The dark moment before the pattern costs some of that: without it, and with the other LEDs dark, it was 80 and 64, but with them lit the reader found no pattern at all.
+No board has run it yet.
+
 Linux boots on the Rocket design (#2015).
 `//firesim/ax7a200b/linux:rocket_linux` is one ELF: OpenSBI 1.6, with Linux 6.18.55 inside it and a BusyBox initramfs inside that.
 `//linux`'s scripts build it, as they build Vreteno's Linux, with the same hermetic LLVM, for RV64.
