@@ -7,10 +7,10 @@
 #
 # A push to dev or main no longer starts a run of its own: merges come in
 # bursts, and a run for each of them queued behind the others on the
-# runners. Instead the hourly run below builds each mainline branch whose
-# tip moved in the hour before it, once, at its newest commit; an hour with
-# no push builds nothing. A run by hand (workflow_dispatch) builds both
-# branches whatever their age.
+# runners. Instead the hourly run below builds each mainline branch at its
+# newest commit until a run has given that commit a verdict, for a day at
+# most. A run by hand (workflow_dispatch) builds both branches whatever
+# their records say.
 name: build
 
 on:
@@ -24,18 +24,25 @@ on:
 # and cancels the hourly run before it, also when main has not moved: a
 # build of main that takes over an hour never ended (#2318).
 #
-# There is no `group`, so no run waits for another, only for a free runner,
-# and a third does not take the place of a second that waits. Two builds of
-# main can so have both big runners for a time.
+# The hourly runs and those by hand are one group, in which a run waits
+# until all before it have ended; on this forge a third does not take the
+# place of a second that waits. So an hourly run reads the records when the
+# build before it has left its own, and does not build the same commit
+# beside it (#2295). For a pull request the group is empty, and the forge
+# takes its own: the pull request, this workflow and the event.
 concurrency:
+  group: ${{ github.event_name != 'pull_request' && 'mainline' || '' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # What to build, as a JSON list for the matrix below. For a pull
   # request it is ["pr"], the pull request itself, and the job ends there.
-  # Otherwise it is which of dev and main to build this hour: a branch is
-  # listed when its tip's commit is under an hour old (a merge commit is
-  # dated when it is made), or always when the run was started by hand.
+  # Otherwise it is which of dev and main to build: a branch is listed
+  # until a run has given its tip a verdict, by the records on `ci-stats`,
+  # or always when the run was started by hand. So when a run starts late or
+  # is cancelled, the next one builds the merge (#2295). A tip that is a day
+  # old without a verdict is left to a run by hand. The rule is in
+  # tools/mainline/unbuilt.sh, which has a test.
   #
   # It runs for pull requests too because `build` needs it, and Forgejo
   # skips a job whose need was skipped, whatever the job's own `if` says:
@@ -46,7 +53,7 @@ jobs:
     outputs:
       branches: ${{ steps.which.outputs.branches }}
     steps:
-      - name: Which mainline branches moved in the last hour
+      - name: Which mainline branches have a tip to build
         id: which
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -63,21 +70,37 @@ jobs:
             apt-get install -y --no-install-recommends ca-certificates git
           }
           url="https://ci:${GITHUB_TOKEN}@git.hdlfactory.com/${GITHUB_REPOSITORY}.git"
+          d=$(mktemp -d)
+          git -C "$d" init -q
+          # Without the records the job fails, and the next hour tries again.
+          # A run by hand does not need them.
+          if [ "$GITHUB_EVENT_NAME" != workflow_dispatch ]; then
+            git clone -q --depth 1 --branch ci-stats "$url" "$d/records" 2>/dev/null || {
+              echo "the records on ci-stats could not be read"
+              exit 1
+            }
+            git -C "$d" fetch -q --depth=1 "$url" refs/heads/main 2>/dev/null || {
+              echo "main could not be read"
+              exit 1
+            }
+            git -C "$d" show FETCH_HEAD:tools/mainline/unbuilt.sh > "$d/unbuilt.sh"
+          fi
           now=$(date +%s)
           list=""
           for b in dev main; do
-            d=$(mktemp -d)
-            git -C "$d" init -q
-            if git -C "$d" fetch -q --depth=1 "$url" "refs/heads/$b" 2>/dev/null; then
-              t=$(git -C "$d" log -1 --format=%ct FETCH_HEAD)
-              age=$((now - t))
-              echo "$b: tip $(git -C "$d" rev-parse --short FETCH_HEAD), ${age} s old"
-              # 3660 rather than 3600, so a cron run that starts a little
-              # late still covers the whole hour since the last one.
-              if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] || [ "$age" -lt 3660 ]; then
-                list="${list:+$list,}\"$b\""
-              fi
+            if ! git -C "$d" fetch -q --depth=1 "$url" "refs/heads/$b" 2>/dev/null; then
+              echo "$b: skip: it could not be read"
+              continue
             fi
+            tip=$(git -C "$d" rev-parse FETCH_HEAD)
+            age=$((now - $(git -C "$d" log -1 --format=%ct FETCH_HEAD)))
+            if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+              why="build: by hand"
+            else
+              why=$(sh "$d/unbuilt.sh" "$tip" "$age" "$d/records")
+            fi
+            echo "$b: tip $tip, ${age} s old, $why"
+            case $why in build:*) list="${list:+$list,}\"$b\"" ;; esac
           done
           echo "branches=[$list]" >> "$GITHUB_OUTPUT"
           echo "building: [$list]"
@@ -103,8 +126,20 @@ jobs:
       # (#940): each step below writes the time it ended, and the last
       # step turns the marks into wall times. A step that `uses:` an
       # action cannot write its own, so a mark follows it.
+      #
+      # On the hourly run GITHUB_SHA and GITHUB_REF_NAME name the default
+      # branch, not the one that is built, so the log and the record below
+      # take their names from BUILD_SHA and BUILD_REF. Until the checkout
+      # there is no commit to name: a run that fails before it says `none`,
+      # or its failure would be the verdict on a commit it never saw, which
+      # `pushed` would not build again.
       - name: Mark the start
-        run: echo "start $(date +%s)" > /tmp/ci-times
+        run: |
+          echo "start $(date +%s)" > /tmp/ci-times
+          if [ "${{ matrix.branch }}" != pr ]; then
+            echo "BUILD_SHA=none" >> "$GITHUB_ENV"
+            echo "BUILD_REF=${{ matrix.branch }}" >> "$GITHUB_ENV"
+          fi
 
       # For "pr" the ref is empty, which checks out what the pull request
       # names.
@@ -113,14 +148,11 @@ jobs:
         with:
           ref: ${{ matrix.branch != 'pr' && matrix.branch || '' }}
 
-      # On the hourly run GITHUB_SHA and GITHUB_REF_NAME name the default
-      # branch, not the one checked out, so the log and the record below
-      # name what was built from these.
       - name: Mark the checkout
         run: |
           if [ "${{ matrix.branch }}" != pr ]; then
-            echo "BUILD_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
-            echo "BUILD_REF=${{ matrix.branch }}" >> "$GITHUB_ENV"
+            sha=$(git rev-parse HEAD)
+            echo "BUILD_SHA=$sha" >> "$GITHUB_ENV"
           fi
           echo "checkout $(date +%s)" >> /tmp/ci-times
 
