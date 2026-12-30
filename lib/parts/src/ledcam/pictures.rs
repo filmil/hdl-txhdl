@@ -17,6 +17,11 @@
 //! neighbours lit together show how well the glow adds up; the reader
 //! prints nothing, but [`Learned::pattern_error`] says it.
 //!
+//! Still missing, for the board's reader: the frames come in here with
+//! the LEDs in their order already. The slots of each LED alone are
+//! there to find that order, so ledcam's own ordering is to take it from
+//! these slots, in place of the old calibration's.
+//!
 //! What a picture shows is given as a share of the way from the darkest
 //! to the brightest that LED's spot showed, as the reader of the board's
 //! video writes it; nothing here needs it in any unit.
@@ -333,18 +338,21 @@ pub fn symbols(
     let t0 = frames.first().map_or(0.0, |f| f.t);
     let t1 = frames.last().map_or(0.0, |f| f.t + grid.exposure);
     let mut out = Vec::new();
-    // Before the first prefix: whole symbols back to the first picture,
-    // as long as each has a picture.
+    // A symbol with no picture near it keeps its place, as all dark, and
+    // the grid goes on: the code corrects whole moments lost, and the
+    // next prefix must fall where it was sent.
+    let read = |l: &Learned, a: f64| {
+        seen(frames, grid, a, a + grid.symbol)
+            .map_or([false; 4], |v| l.nearest(v))
+    };
+    // Before the first prefix: whole symbols back to the video's start.
     let mut before = Vec::new();
     for i in 1.. {
         let a = first.start - i as f64 * grid.symbol;
         if a < t0 {
             break;
         }
-        match seen(frames, grid, a, a + grid.symbol) {
-            Some(v) => before.push(first.nearest(v)),
-            None => break,
-        }
+        before.push(read(first, a));
     }
     before.reverse();
     out.extend(before);
@@ -358,11 +366,7 @@ pub fn symbols(
             None => ((t1 - l.start) / grid.symbol).floor() as usize,
         };
         for i in PREFIX..last {
-            let a = l.start + i as f64 * grid.symbol;
-            match seen(frames, grid, a, a + grid.symbol) {
-                Some(v) => out.push(l.nearest(v)),
-                None => break,
-            }
+            out.push(read(l, l.start + i as f64 * grid.symbol));
         }
     }
     (out, learned)
@@ -435,6 +439,9 @@ mod tests {
         clock: f64,
         /// How far each picture's time is off its own, at most, seconds.
         jitter: f64,
+        /// Whether pictures are lost, as a phone loses them: one in a
+        /// hundred alone, and five in a row once a minute.
+        drops: bool,
     }
 
     /// The light of an LED at a duty, as the phone sees it: brighter than
@@ -466,7 +473,11 @@ mod tests {
             symbols[i as usize].map(light)
         };
         let n = (secs * 30.0) as usize;
-        (0..n)
+        // Five in a row once a minute, somewhere in each minute.
+        let bursts: Vec<usize> = (0..n.div_ceil(1800))
+            .map(|m| m * 1800 + (r.unit() * 1795.0) as usize)
+            .collect();
+        let mut frames: Vec<Frame> = (0..n)
             .map(|f| {
                 let t = t_from + f as f64 / 30.0;
                 let t_true = t + h.jitter * (2.0 * r.unit() - 1.0);
@@ -496,7 +507,17 @@ mod tests {
                 });
                 Frame { t, level }
             })
-            .collect()
+            .collect();
+        if h.drops {
+            let mut f = 0;
+            frames.retain(|_| {
+                let lost = r.unit() < 0.01
+                    || bursts.iter().any(|&b| (b..b + 5).contains(&f));
+                f += 1;
+                !lost
+            });
+        }
+        frames
     }
 
     fn message(n: usize) -> Vec<u8> {
@@ -532,6 +553,7 @@ mod tests {
             swing: 0.0,
             clock: 0.0,
             jitter: 0.0,
+            drops: false,
         };
         let secs = sent.len() as f64 * GRID.symbol + 1.0;
         let frames = video(&sent, 0.013, 0.0, secs, h, 1);
@@ -569,13 +591,22 @@ mod tests {
         }
         let want: Vec<[bool; 4]> =
             sent.iter().map(|s| s.map(|d| d * 2 > FULL)).collect();
-        for noise in [0.05, 0.1, 0.15, 0.2, 0.3] {
+        for (noise, drops) in [
+            (0.05, false),
+            (0.05, true),
+            (0.1, false),
+            (0.1, true),
+            (0.15, false),
+            (0.2, false),
+            (0.3, false),
+        ] {
             let h = Hand {
                 glow: 0.22,
                 noise,
                 swing: 0.2,
                 clock: 2e-4,
                 jitter: 0.002,
+                drops,
             };
             let secs = sent.len() as f64 * GRID.symbol + 1.0;
             let frames = video(&sent, 0.021, 0.0, secs, h, 7);
@@ -592,10 +623,19 @@ mod tests {
             let read = got
                 .as_ref()
                 .map_or(0, |g| g.groups.iter().filter(|g| g.is_some()).count());
+            // From the hand-held video's table on #2282: by the halo, one
+            // picture's spread is 0.05 to 0.14 of the way from dark to
+            // full; by the core, 0.08 to 0.18.
+            let case = match noise {
+                n if n == 0.1 => " (the halo's case)",
+                n if n == 0.15 => " (the core's case)",
+                _ => "",
+            };
+            let lost = if drops { ", pictures lost" } else { "" };
             let worst =
                 learned.iter().map(|l| l.pattern_error).fold(0.0, f64::max);
             println!(
-                "pictures, noise {noise}: {} prefixes, symbols {} of {} wrong ({:.2} %), patterns off by {worst:.3} at most; text: {read} of 8 groups, {wrong_groups} WRONG, whole {}",
+                "pictures, noise {noise}{case}{lost}: {} prefixes, symbols {} of {} wrong ({:.2} %), patterns off by {worst:.3} at most; text: {read} of 8 groups, {wrong_groups} WRONG, whole {}",
                 learned.len(),
                 wrong,
                 want.len(),
@@ -604,7 +644,7 @@ mod tests {
             );
             assert!(on.len() >= want.len(), "noise {noise}: the grid");
             assert_eq!(wrong_groups, 0, "noise {noise}");
-            if noise <= 0.1 {
+            if noise <= 0.1 && !drops {
                 assert!(whole(&got, &t, 8), "noise {noise}");
             }
         }
@@ -629,6 +669,7 @@ mod tests {
             swing: 0.2,
             clock: 2e-4,
             jitter: 0.002,
+            drops: false,
         };
         let len = r.len();
         let mut longest = 0;
@@ -663,5 +704,49 @@ mod tests {
             longest as f64 * GRID.symbol
         );
         assert!(longest <= len + PREFIX, "{longest}");
+    }
+
+    /// A pair of pictures lost in the third group of a round: the grid
+    /// goes on past them, and every group is read.
+    #[test]
+    fn a_lost_pair_of_pictures_costs_no_group() {
+        let _t = Timed::new("a_lost_pair_of_pictures_costs_no_group");
+        let t = message(8);
+        let r = round(&t, LIT);
+        let mut sent = Vec::new();
+        for _ in 0..3 {
+            sent.extend_from_slice(&r);
+        }
+        let h = Hand {
+            glow: 0.22,
+            noise: 0.05,
+            swing: 0.0,
+            clock: 0.0,
+            jitter: 0.0,
+            drops: false,
+        };
+        let secs = sent.len() as f64 * GRID.symbol + 1.0;
+        let mut frames = video(&sent, 0.0, 0.0, secs, h, 3);
+        // The middle of the third group of the second round: one symbol's
+        // two pictures.
+        let at = (r.len() + PREFIX + 2 * N + N / 2) as f64 * GRID.symbol;
+        let before = frames.len();
+        frames.retain(|f| f.t + GRID.exposure < at || f.t >= at + GRID.symbol);
+        assert_eq!(before - frames.len(), 2, "two pictures taken out");
+        let (on, _) = symbols(&frames, &GRID, LIT);
+        let want: Vec<[bool; 4]> =
+            sent.iter().map(|s| s.map(|d| d * 2 > FULL)).collect();
+        assert!(
+            on.len() >= want.len(),
+            "the grid went on: {} of {}",
+            on.len(),
+            want.len()
+        );
+        assert!(whole(&text_of(&on), &t, 8));
+        // The second round alone, from its own prefix: every group.
+        let second = &on[r.len()..2 * r.len() + PREFIX];
+        let read = super::super::round::read(second);
+        let ok = read.iter().filter(|(_, g)| g.is_ok()).count();
+        assert_eq!(ok, 8, "{read:?}");
     }
 }
