@@ -173,11 +173,16 @@ pub fn marks(frames: &[Frame], grid: &Grid) -> Vec<f64> {
     // All four lit or all dark, by their sum: each LED's own middle moves
     // with its gain, which a hand-held phone swings by a fifth, and an LED
     // lit alone at a low gain can fall under it. All four lit stays over
-    // half the way, and one lit stays under a quarter.
+    // three quarters of the way, its gains swung or not. The prefix's
+    // patterns stay under it: two LEDs lit, with their glow, are about
+    // half the way, where noise would let them pass for all four, and the
+    // brightest, two full and two low, is under 0.7 in the tests' phone,
+    // which shows a low duty brighter than it is. One LED lit alone, with
+    // its glow, is near a quarter, and reads as dark or as neither.
     let (lo, hi) = sum_bounds(frames);
     let state = |f: &Frame| -> Option<bool> {
         let s: f64 = f.level.iter().sum();
-        if s > lo + 0.5 * (hi - lo) {
+        if s > lo + 0.75 * (hi - lo) {
             Some(true)
         } else if s < lo + 0.25 * (hi - lo) {
             Some(false)
@@ -223,7 +228,12 @@ pub fn marks(frames: &[Frame], grid: &Grid) -> Vec<f64> {
 }
 
 /// What the prefix that begins at `start` teaches; `None` if a part of
-/// it has no picture, or if an LED showed no rise at full.
+/// it has no picture (the mark's three parts, the slots and the
+/// patterns), or if an LED's rise at full is not more than a fifth of
+/// the middle of the four's.
+///
+/// `lit` are the round's lit levels, as [`super::round::prefix`] takes
+/// them, the highest `FULL`.
 pub fn learn(
     frames: &[Frame],
     grid: &Grid,
@@ -247,6 +257,9 @@ pub fn learn(
         }))
     };
     let d0 = mean(0, MARK_EACH)?;
+    // The lit part is not counted, but a prefix not seen lit was not
+    // seen: a mark found in it may be something else.
+    mean(MARK_EACH, 2 * MARK_EACH)?;
     let d1 = mean(2 * MARK_EACH, MARK)?;
     let dark: [f64; 4] = std::array::from_fn(|k| (d0[k] + d1[k]) / 2.0);
     // What all four showed in each slot: LED k alone at level j.
@@ -259,10 +272,18 @@ pub fn learn(
     }
     let lit_seen: [[f64; 4]; 3] =
         std::array::from_fn(|j| std::array::from_fn(|k| slot_seen[k][j][k]));
-    // An LED that showed no rise at full, as a false mark, a dead LED
-    // or one covered, teaches nothing: every share and level below is
-    // counted against that rise.
-    if (0..4).any(|k| lit_seen[2][k] - dark[k] <= 1e-9) {
+    // An LED that showed little rise at full, as a false mark, a dead
+    // LED or one covered, teaches nothing: every share and level below is
+    // counted against that rise, and a rise that is only noise would
+    // weigh its LED's errors over the others'. Its rise must be more than
+    // a fifth of the middle of the four's; a gain swung by a fifth stays
+    // well above that. A rise that is not a number fails as well.
+    let rises: [f64; 4] = std::array::from_fn(|k| lit_seen[2][k] - dark[k]);
+    let mut sorted = rises;
+    sorted.sort_by(f64::total_cmp);
+    let middle = (sorted[1] + sorted[2]) / 2.0;
+    let low = |x: f64, floor: f64| x.is_nan() || x <= floor;
+    if low(middle, 1e-9) || rises.iter().any(|&r| low(r, 0.2 * middle)) {
         return None;
     }
     let glow: [[f64; 4]; 4] = std::array::from_fn(|j| {
@@ -297,7 +318,7 @@ pub fn learn(
     let mut worst: f64 = 0.0;
     for p in 0..4 {
         let s = MARK + ALONE + p * SLOT;
-        let Some(v) = mean(s, s + SLOT) else { continue };
+        let v = mean(s, s + SLOT)?;
         let duty: Symbol = ideal[s];
         let off = (0..4)
             .map(|k| {
@@ -588,11 +609,12 @@ mod tests {
         assert!(whole(&text_of(&on), &t, 8));
     }
 
-    /// An empty text, prefixes only, with the glow of the hand-held
-    /// videos: a mark is found at each prefix and nowhere else, though
-    /// the slots of one LED alone read as dark by the four's sum and the
-    /// neighbours' patterns as nearly lit, just before the next mark's
-    /// dark.
+    /// An empty text, prefixes only, with the glow and the noise of the
+    /// hand-held videos, its gains steady or swung: a mark is found at
+    /// each prefix and nowhere else. The slots of one LED alone read as
+    /// dark by the four's sum, and the neighbours' patterns, with the next
+    /// mark's dark just after them, must not pass for a mark's lit part:
+    /// two LEDs lit with their glow are about half the way to all four.
     #[test]
     fn an_empty_text_shows_only_its_marks() {
         let r = round(&[], LIT);
@@ -600,27 +622,79 @@ mod tests {
         for _ in 0..4 {
             sent.extend_from_slice(&r);
         }
+        for swing in [0.0, 0.2] {
+            let h = Hand {
+                glow: 0.22,
+                noise: 0.05,
+                swing,
+                clock: 0.0,
+                jitter: 0.0,
+                drops: false,
+            };
+            let secs = sent.len() as f64 * GRID.symbol + 1.0;
+            let frames = video(&sent, 0.013, 0.0, secs, h, 3);
+            let found = marks(&frames, &GRID);
+            let want: Vec<f64> = (0..4)
+                .map(|i| 0.013 + (i * r.len()) as f64 * GRID.symbol)
+                .collect();
+            assert_eq!(
+                found.len(),
+                want.len(),
+                "swing {swing}: {found:?}, want {want:?}"
+            );
+            for (f, w) in found.iter().zip(&want) {
+                assert!(
+                    (f - w).abs() < 0.5 * GRID.symbol,
+                    "swing {swing}: {found:?}, want {want:?}"
+                );
+            }
+        }
+    }
+
+    /// An LED covered, at the hand-held videos' noise: each prefix
+    /// teaches nothing, since that LED's rise is noise, and nothing is
+    /// read with it. The same video uncovered teaches at every prefix.
+    #[test]
+    fn a_covered_led_teaches_nothing() {
+        let t = message(8);
+        let r = round(&t, LIT);
+        let mut sent = Vec::new();
+        for _ in 0..3 {
+            sent.extend_from_slice(&r);
+        }
         let h = Hand {
             glow: 0.22,
-            noise: 0.0,
+            noise: 0.05,
             swing: 0.0,
             clock: 0.0,
             jitter: 0.0,
             drops: false,
         };
         let secs = sent.len() as f64 * GRID.symbol + 1.0;
-        let frames = video(&sent, 0.013, 0.0, secs, h, 3);
-        let found = marks(&frames, &GRID);
-        let want: Vec<f64> = (0..4)
+        let frames = video(&sent, 0.013, 0.0, secs, h, 5);
+        let starts: Vec<f64> = (0..3)
             .map(|i| 0.013 + (i * r.len()) as f64 * GRID.symbol)
             .collect();
-        assert_eq!(found.len(), want.len(), "{found:?}, want {want:?}");
-        for (f, w) in found.iter().zip(&want) {
-            assert!(
-                (f - w).abs() < 0.5 * GRID.symbol,
-                "{found:?}, want {want:?}"
-            );
+        for &s in &starts {
+            assert!(learn(&frames, &GRID, s, LIT).is_some(), "uncovered, {s}");
         }
+        // LED 0 covered: its spot shows the dark and the noise only, as
+        // `video` makes them.
+        let mut rng = Rng(11);
+        let covered: Vec<Frame> = frames
+            .iter()
+            .map(|f| {
+                let mut level = f.level;
+                level[0] = 0.05 + 0.6 * 0.9 * h.noise * rng.normal();
+                Frame { t: f.t, level }
+            })
+            .collect();
+        for &s in &starts {
+            assert!(learn(&covered, &GRID, s, LIT).is_none(), "covered, {s}");
+        }
+        let (on, learned) = symbols(&covered, &GRID, LIT);
+        assert!(learned.is_empty(), "{learned:?}");
+        assert!(on.is_empty());
     }
 
     /// Videos held by hand, at several noises: each symbol's errors, and
@@ -721,11 +795,11 @@ mod tests {
 
     /// How long a video held by hand must be to hold the whole text, from
     /// starts spread over a round and at every symbol near a prefix, on
-    /// pictures: the prefix's slots are needed too, so about a round and
-    /// 80 symbols. Printed.
+    /// pictures: the prefix's slots and patterns are needed too, so about
+    /// a round and a prefix. Printed.
     #[test]
-    fn a_video_of_a_round_and_80_symbols_holds_the_text() {
-        let _t = Timed::new("a_video_of_a_round_and_80_symbols_holds_the_text");
+    fn a_video_of_a_round_and_a_prefix_holds_the_text() {
+        let _t = Timed::new("a_video_of_a_round_and_a_prefix_holds_the_text");
         let n = 8;
         let t = message(n);
         let r = round(&t, LIT);
@@ -747,7 +821,7 @@ mod tests {
         let mut failed: Vec<String> = Vec::new();
         // Starts every half group over a round, and at every symbol from
         // just before a prefix to 80 after it, where the worst lie: the
-        // prefix is cut, and the next one's slots are needed.
+        // prefix is cut, and the next one is needed whole.
         let starts = (len..2 * len)
             .step_by(N / 2)
             .chain(2 * len - 3..=2 * len + 80);

@@ -21,8 +21,8 @@
 //! start of the next is read, and a prefix the reader missed costs no
 //! group if the marks either side of it are found. Each group's count
 //! gives its place modulo 16, so [`text_of`] puts a text of up to 16
-//! groups, 128 bytes, in order; a longer one it does not, as its places
-//! repeat.
+//! groups, 128 bytes, in order; a longer one comes out wrong and short,
+//! as its places repeat, and nothing says so.
 //!
 //! A text that changes carries a new number, 0 to 3, which its groups'
 //! CRC covers and the air does not carry (`ecc`). The reader keeps the
@@ -55,7 +55,9 @@ pub const PREFIX: usize = MARK + ALONE + PATTERNS;
 /// One symbol: each LED's duty, 0 to `FULL`.
 pub type Symbol = [u16; 4];
 
-/// The prefix, with the three lit levels `lit`, lowest first.
+/// The prefix, with the three lit levels `lit`, lowest first. The
+/// highest must be `FULL`, as a reader learns a lit LED's look from its
+/// slot: any other panics.
 pub fn prefix(lit: [u16; 3]) -> Vec<Symbol> {
     assert_eq!(lit[2], FULL, "the highest lit level is the text's, FULL");
     let mut out = Vec::with_capacity(PREFIX);
@@ -107,7 +109,9 @@ pub fn groups_of(text: &[u8], number: u8) -> Vec<Group> {
 
 /// One round: the prefix, then the text's groups at one bit a symbol.
 /// The text's number is 0. A text of no bytes has no groups: the round is
-/// its prefix alone.
+/// its prefix alone. A text of more than 16 groups, 128 bytes, is sent,
+/// but no reader can put it together, as the groups' places repeat: one
+/// that may be longer is cut, or refused, before it gets here.
 pub fn round(text: &[u8], lit: [u16; 3]) -> Vec<Symbol> {
     round_of(text, lit, 0)
 }
@@ -232,10 +236,11 @@ pub fn text_of(on: &[[bool; 4]]) -> Option<Text> {
 /// The text numbered `number` from the groups read, put in order by
 /// their counts. The number of groups comes from the group that ends
 /// where a mark starts, the text's last: its count and one, up to 16
-/// groups. A text of more than 16 groups is not put in order, as the
-/// counts repeat: groups 16 on take the places of 0 on. Without the
-/// last group, the groups read are given in their places, and the end
-/// is not known. `None` only where no group of it was read.
+/// groups. A text of more than 16 groups comes out wrong and short, and
+/// nothing says so: its counts repeat, so groups 16 on take the places
+/// of 0 on, and its last group's count gives a length under 16. Without
+/// the last group, the groups read are given in their places, and the
+/// end is not known. `None` only where no group of it was read.
 fn text_of_number(m: &[usize], reads: &[Read], number: u8) -> Option<Text> {
     let counts: Vec<(usize, usize, [u8; PAYLOAD])> = reads
         .iter()
