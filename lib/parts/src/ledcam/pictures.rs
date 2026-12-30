@@ -1,0 +1,643 @@
+// SPDX-License-Identifier: Apache-2.0
+//! From pictures to symbols, for the round of [`super::round`] (issue
+//! 2282): the levels each picture shows of the four LEDs in, the lit or
+//! dark of each LED in each symbol out, ready for
+//! [`super::round::text_of`].
+//!
+//! The reader finds each prefix's mark, takes its symbol grid from the
+//! mark's two edges, and learns from the prefix what each LED shows:
+//! - dark, from the mark's two dark parts;
+//! - lit at each of the three levels, from its slots alone;
+//! - how much of each LED's light falls on each other LED, from the same
+//!   slots: the glow.
+//!
+//! Each symbol after it is then read from the pictures wholly inside it:
+//! of the 16 ways the four could be lit, the one whose levels, glow
+//! included, lie nearest to what was seen. The four patterns of
+//! neighbours lit together show how well the glow adds up; the reader
+//! prints nothing, but [`Learned::pattern_error`] says it.
+//!
+//! What a picture shows is given as a share of the way from the darkest
+//! to the brightest that LED's spot showed, as the reader of the board's
+//! video writes it; nothing here needs it in any unit.
+use super::round::{
+    prefix, Symbol, ALONE, FULL, MARK, MARK_EACH, PREFIX, SLOT,
+};
+
+/// One picture: when it began, and what it showed of each LED.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    /// When the picture began, in seconds.
+    pub t: f64,
+    /// What it showed of each LED.
+    pub level: [f64; 4],
+}
+
+/// The reader's settings: the symbol's length, and how long a picture
+/// takes in.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Grid {
+    /// The symbol's length, in seconds.
+    pub symbol: f64,
+    /// How long each picture takes in light, in seconds.
+    pub exposure: f64,
+}
+
+/// What a prefix taught the reader.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Learned {
+    /// When the prefix began, in seconds.
+    pub start: f64,
+    /// What each LED showed dark.
+    pub dark: [f64; 4],
+    /// What LED `k` showed alone at lit level `j`: `lit[j][k]`.
+    pub lit: [[f64; 4]; 3],
+    /// Of LED `j`'s rise from dark to fully lit, the share LED `k`'s
+    /// spot shows: `glow[j][k]`, 0 on the diagonal.
+    pub glow: [[f64; 4]; 4],
+    /// The largest difference between what the four patterns of
+    /// neighbours showed and what the slots alone say they should, as a
+    /// share of that LED's rise.
+    pub pattern_error: f64,
+}
+
+impl Learned {
+    /// What the four LEDs should show, lit as `on`, fully, glow included.
+    pub fn expect(&self, on: [bool; 4]) -> [f64; 4] {
+        std::array::from_fn(|k| {
+            let mut v = self.dark[k];
+            for (j, &lit) in on.iter().enumerate() {
+                if lit {
+                    let rise = self.lit[2][j] - self.dark[j];
+                    v += if j == k { rise } else { self.glow[j][k] * rise };
+                }
+            }
+            v
+        })
+    }
+
+    /// Of the 16 ways the four could be lit, the one nearest to `seen`,
+    /// each LED's difference counted against its own rise.
+    pub fn nearest(&self, seen: [f64; 4]) -> [bool; 4] {
+        let rise: [f64; 4] =
+            std::array::from_fn(|k| (self.lit[2][k] - self.dark[k]).max(1e-9));
+        (0..16u8)
+            .map(|c| std::array::from_fn(|k| c >> k & 1 != 0))
+            .min_by(|a: &[bool; 4], b: &[bool; 4]| {
+                let d = |on: [bool; 4]| {
+                    let e = self.expect(on);
+                    (0..4)
+                        .map(|k| ((seen[k] - e[k]) / rise[k]).powi(2))
+                        .sum::<f64>()
+                };
+                d(*a).total_cmp(&d(*b))
+            })
+            .unwrap_or([false; 4])
+    }
+}
+
+/// What the pictures wholly inside `[a, b)` showed, on average; or, if
+/// none is, the picture nearest the middle. `None` if no picture is near.
+fn seen(frames: &[Frame], grid: &Grid, a: f64, b: f64) -> Option<[f64; 4]> {
+    let margin = 0.05 * grid.symbol;
+    let lo = frames.partition_point(|f| f.t < a - grid.symbol);
+    let near = &frames[lo..];
+    let near = &near[..near.partition_point(|f| f.t < b + grid.symbol)];
+    let inside: Vec<&Frame> = near
+        .iter()
+        .filter(|f| f.t >= a + margin && f.t + grid.exposure <= b - margin)
+        .collect();
+    if !inside.is_empty() {
+        let n = inside.len() as f64;
+        return Some(std::array::from_fn(|k| {
+            inside.iter().map(|f| f.level[k]).sum::<f64>() / n
+        }));
+    }
+    let mid = (a + b) / 2.0;
+    near.iter()
+        .filter(|f| (f.t + grid.exposure / 2.0 - mid).abs() < grid.symbol / 2.0)
+        .min_by(|x, y| {
+            (x.t + grid.exposure / 2.0 - mid)
+                .abs()
+                .total_cmp(&(y.t + grid.exposure / 2.0 - mid).abs())
+        })
+        .map(|f| f.level)
+}
+
+/// Each LED's middle between its darkest and brightest in the video,
+/// taken as the 2nd and 98th hundredths, so that a few noisy pictures do
+/// not move it.
+fn middles(frames: &[Frame]) -> [f64; 4] {
+    std::array::from_fn(|k| {
+        let mut v: Vec<f64> = frames.iter().map(|f| f.level[k]).collect();
+        v.sort_by(f64::total_cmp);
+        let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize];
+        (at(0.02) + at(0.98)) / 2.0
+    })
+}
+
+/// The time of the edge where the pictures change from one side to the
+/// other, all four LEDs together; `frames[i]` is the first picture past
+/// the old side. If that picture saw some of each, the edge is where
+/// its exposure turned, by how far it had gone; else halfway between it
+/// and the picture before.
+fn edge(frames: &[Frame], grid: &Grid, i: usize) -> f64 {
+    let sum = |f: &Frame| f.level.iter().sum::<f64>();
+    let (prev, f) = (frames[i - 1], frames[i]);
+    let halfway = (prev.t + grid.exposure + f.t) / 2.0;
+    let Some(next) = frames.get(i + 1) else {
+        return halfway;
+    };
+    let (old, new) = (sum(&prev), sum(next));
+    if (new - old).abs() < 1e-9 {
+        return halfway;
+    }
+    let part = (sum(&f) - old) / (new - old);
+    if (0.1..0.9).contains(&part) {
+        f.t + grid.exposure * (1.0 - part)
+    } else {
+        halfway
+    }
+}
+
+/// When each prefix in the pictures begins: where all four were dark for
+/// about `MARK_EACH` symbols, then lit as long, then dark as long. The
+/// grid is taken from the lit part's two edges.
+pub fn marks(frames: &[Frame], grid: &Grid) -> Vec<f64> {
+    if frames.len() < 3 {
+        return Vec::new();
+    }
+    let mid = middles(frames);
+    let state = |f: &Frame| -> Option<bool> {
+        if f.level.iter().zip(&mid).all(|(v, m)| v > m) {
+            Some(true)
+        } else if f.level.iter().zip(&mid).all(|(v, m)| v < m) {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    // Runs of pictures all lit or all dark, (state, first, last), across
+    // up to two pictures that are neither: one across an edge, or one
+    // that noise moved.
+    let mut runs: Vec<(bool, usize, usize)> = Vec::new();
+    for (i, f) in frames.iter().enumerate() {
+        let Some(s) = state(f) else { continue };
+        match runs.last_mut() {
+            Some(r) if r.0 == s && i <= r.2 + 3 => r.2 = i,
+            _ => runs.push((s, i, i)),
+        }
+    }
+    let long = |r: &(bool, usize, usize)| {
+        frames[r.2].t - frames[r.1].t >= (MARK_EACH as f64 - 1.5) * grid.symbol
+    };
+    let mut out = Vec::new();
+    for w in runs.windows(3) {
+        let (d0, l, d1) = (&w[0], &w[1], &w[2]);
+        if !d0.0
+            && l.0
+            && !d1.0
+            && long(d0)
+            && long(l)
+            && long(d1)
+            && l.1 <= d0.2 + 3
+            && d1.1 <= l.2 + 3
+        {
+            let up = edge(frames, grid, d0.2 + 1);
+            let down = edge(frames, grid, l.2 + 1);
+            let each = MARK_EACH as f64 * grid.symbol;
+            // The prefix began one dark part before the lit part.
+            let lit_start = (up + (down - each)) / 2.0;
+            out.push(lit_start - each);
+        }
+    }
+    out
+}
+
+/// What the prefix that begins at `start` teaches.
+pub fn learn(
+    frames: &[Frame],
+    grid: &Grid,
+    start: f64,
+    lit: [u16; 3],
+) -> Option<Learned> {
+    let at = |i: usize| -> Option<[f64; 4]> {
+        let a = start + i as f64 * grid.symbol;
+        seen(frames, grid, a, a + grid.symbol)
+    };
+    // The mean over symbols `from..to`, the first of each part left out
+    // as its edge.
+    let mean = |from: usize, to: usize| -> Option<[f64; 4]> {
+        let v: Vec<[f64; 4]> = (from + 1..to).filter_map(at).collect();
+        if v.is_empty() {
+            return None;
+        }
+        let n = v.len() as f64;
+        Some(std::array::from_fn(|k| {
+            v.iter().map(|x| x[k]).sum::<f64>() / n
+        }))
+    };
+    let d0 = mean(0, MARK_EACH)?;
+    let d1 = mean(2 * MARK_EACH, MARK)?;
+    let dark: [f64; 4] = std::array::from_fn(|k| (d0[k] + d1[k]) / 2.0);
+    // What all four showed in each slot: LED k alone at level j.
+    let mut slot_seen = [[[0.0; 4]; 3]; 4];
+    for (k, per) in slot_seen.iter_mut().enumerate() {
+        for (j, v) in per.iter_mut().enumerate() {
+            let s = MARK + (k * 3 + j) * SLOT;
+            *v = mean(s, s + SLOT)?;
+        }
+    }
+    let lit_seen: [[f64; 4]; 3] =
+        std::array::from_fn(|j| std::array::from_fn(|k| slot_seen[k][j][k]));
+    let glow: [[f64; 4]; 4] = std::array::from_fn(|j| {
+        let rise = (lit_seen[2][j] - dark[j]).max(1e-9);
+        std::array::from_fn(|k| {
+            if j == k {
+                0.0
+            } else {
+                (slot_seen[j][2][k] - dark[k]) / rise
+            }
+        })
+    });
+    let mut learned = Learned {
+        start,
+        dark,
+        lit: lit_seen,
+        glow,
+        pattern_error: 0.0,
+    };
+    // The patterns: what each should show, from the slots, against what
+    // it showed. The levels below full are taken as seen alone, with the
+    // glow scaled to each.
+    let ideal = prefix(lit);
+    let level_of = |d: u16, k: usize| -> f64 {
+        if d == 0 {
+            return 0.0;
+        }
+        let j = lit.iter().position(|&l| l == d).unwrap_or(2);
+        (learned.lit[j][k] - learned.dark[k])
+            / (learned.lit[2][k] - learned.dark[k]).max(1e-9)
+    };
+    let mut worst: f64 = 0.0;
+    for p in 0..4 {
+        let s = MARK + ALONE + p * SLOT;
+        let Some(v) = mean(s, s + SLOT) else { continue };
+        let duty: Symbol = ideal[s];
+        let off = (0..4)
+            .map(|k| {
+                let e = learned.dark[k]
+                    + (0..4)
+                        .map(|j| {
+                            let rise = learned.lit[2][j] - learned.dark[j];
+                            let part = level_of(duty[j], j) * rise;
+                            if j == k {
+                                part
+                            } else {
+                                learned.glow[j][k] * part
+                            }
+                        })
+                        .sum::<f64>();
+                let rise = (learned.lit[2][k] - learned.dark[k]).max(1e-9);
+                ((v[k] - e) / rise).abs()
+            })
+            .fold(0.0, f64::max);
+        worst = worst.max(off);
+    }
+    learned.pattern_error = worst;
+    Some(learned)
+}
+
+/// The symbols the pictures show, as lit or dark, on the grid of the
+/// prefixes found, for [`super::round::text_of`]: each prefix as it was
+/// sent, as the reader knows it, and each other symbol read with what the
+/// nearest prefix before it taught, or the first prefix for those before
+/// it. Also what each prefix taught. Empty if no prefix is found.
+pub fn symbols(
+    frames: &[Frame],
+    grid: &Grid,
+    lit: [u16; 3],
+) -> (Vec<[bool; 4]>, Vec<Learned>) {
+    let starts = marks(frames, grid);
+    let learned: Vec<Learned> = starts
+        .iter()
+        .filter_map(|&s| learn(frames, grid, s, lit))
+        .collect();
+    let Some(first) = learned.first() else {
+        return (Vec::new(), learned);
+    };
+    let ideal: Vec<[bool; 4]> = prefix(lit)
+        .iter()
+        .map(|s| s.map(|d| d * 2 > FULL))
+        .collect();
+    let t0 = frames.first().map_or(0.0, |f| f.t);
+    let t1 = frames.last().map_or(0.0, |f| f.t + grid.exposure);
+    let mut out = Vec::new();
+    // Before the first prefix: whole symbols back to the first picture,
+    // as long as each has a picture.
+    let mut before = Vec::new();
+    for i in 1.. {
+        let a = first.start - i as f64 * grid.symbol;
+        if a < t0 {
+            break;
+        }
+        match seen(frames, grid, a, a + grid.symbol) {
+            Some(v) => before.push(first.nearest(v)),
+            None => break,
+        }
+    }
+    before.reverse();
+    out.extend(before);
+    for (n, l) in learned.iter().enumerate() {
+        out.extend_from_slice(&ideal);
+        // To the next prefix, by whole symbols, or to the last picture.
+        let last = match learned.get(n + 1) {
+            Some(next) => {
+                ((next.start - l.start) / grid.symbol).round() as usize
+            }
+            None => ((t1 - l.start) / grid.symbol).floor() as usize,
+        };
+        for i in PREFIX..last {
+            let a = l.start + i as f64 * grid.symbol;
+            match seen(frames, grid, a, a + grid.symbol) {
+                Some(v) => out.push(l.nearest(v)),
+                None => break,
+            }
+        }
+    }
+    (out, learned)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::round::{groups, round, text_of, Text, N, PAYLOAD};
+    use super::*;
+
+    /// A small generator of test data, so that the tests need no crate.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+        fn unit(&mut self) -> f64 {
+            (self.next() >> 11) as f64 / (1u64 << 53) as f64
+        }
+        fn normal(&mut self) -> f64 {
+            let (a, b) = (self.unit().max(1e-12), self.unit());
+            (-2.0 * a.ln()).sqrt() * (2.0 * std::f64::consts::PI * b).cos()
+        }
+    }
+
+    /// The lit levels of the tests, none of them the board's choice.
+    const LIT: [u16; 3] = [200, 500, FULL];
+    /// 15 symbols a second, a picture every thirtieth taking in a
+    /// sixtieth.
+    const GRID: Grid = Grid {
+        symbol: 1.0 / 15.0,
+        exposure: 1.0 / 60.0,
+    };
+
+    /// A video held by hand, as a model: what makes it hard.
+    #[derive(Clone, Copy, Debug)]
+    struct Hand {
+        /// Of each LED's light, the share its neighbours' spots show.
+        glow: f64,
+        /// Each picture's noise, as a share of the LED's rise.
+        noise: f64,
+        /// How far each LED's gain swings, slowly, over 20 s.
+        swing: f64,
+        /// How far the board's clock is off the phone's, as a share.
+        clock: f64,
+        /// How far each picture's time is off its own, at most, seconds.
+        jitter: f64,
+    }
+
+    /// The light of an LED at a duty, as the phone sees it: brighter than
+    /// the duty below full.
+    fn light(d: u16) -> f64 {
+        (d as f64 / FULL as f64).powf(0.6)
+    }
+
+    /// The pictures of `symbols` sent from `t_sent`, taken from `t_from`
+    /// for `secs`: each LED's spot sees itself and its neighbours'
+    /// glow, through a gain of its own, over each picture's exposure.
+    fn video(
+        symbols: &[Symbol],
+        t_sent: f64,
+        t_from: f64,
+        secs: f64,
+        h: Hand,
+        seed: u64,
+    ) -> Vec<Frame> {
+        let mut r = Rng(seed);
+        let gain: [f64; 4] = [0.9, 1.0, 1.1, 0.95];
+        let phase: [f64; 4] = std::array::from_fn(|k| 1.7 * k as f64);
+        let sym = GRID.symbol * (1.0 + h.clock);
+        let at = |t: f64| -> [f64; 4] {
+            let i = ((t - t_sent) / sym).floor();
+            if i < 0.0 || i as usize >= symbols.len() {
+                return [0.0; 4];
+            }
+            symbols[i as usize].map(light)
+        };
+        let n = (secs * 30.0) as usize;
+        (0..n)
+            .map(|f| {
+                let t = t_from + f as f64 / 30.0;
+                let t_true = t + h.jitter * (2.0 * r.unit() - 1.0);
+                // The exposure, in eight steps.
+                let mut own = [0.0; 4];
+                for s in 0..8 {
+                    let v = at(t_true + (s as f64 + 0.5) / 8.0 * GRID.exposure);
+                    for (o, x) in own.iter_mut().zip(v) {
+                        *o += x / 8.0;
+                    }
+                }
+                let level = std::array::from_fn(|k| {
+                    let mut v = own[k];
+                    if k > 0 {
+                        v += h.glow * own[k - 1];
+                    }
+                    if k < 3 {
+                        v += h.glow * own[k + 1];
+                    }
+                    let g = gain[k]
+                        * (1.0
+                            + h.swing
+                                * (2.0 * std::f64::consts::PI * t / 20.0
+                                    + phase[k])
+                                    .sin());
+                    0.05 + 0.6 * g * v + 0.6 * gain[k] * h.noise * r.normal()
+                });
+                Frame { t, level }
+            })
+            .collect()
+    }
+
+    fn message(n: usize) -> Vec<u8> {
+        (0..n * PAYLOAD).map(|i| (i * 53 + 7) as u8).collect()
+    }
+
+    fn whole(got: &Option<Text>, t: &[u8], n: usize) -> bool {
+        got.as_ref().is_some_and(|got| {
+            got.end_known
+                && got.groups.len() == n
+                && got
+                    .groups
+                    .iter()
+                    .zip(groups(t))
+                    .all(|(g, w)| *g == Some(w.payload))
+        })
+    }
+
+    /// Three rounds with nothing hard about them: every symbol is read
+    /// right, the glow is learned, and the text is whole.
+    #[test]
+    fn clean_pictures_are_read() {
+        let t = message(8);
+        let r = round(&t, LIT);
+        let mut sent = Vec::new();
+        for _ in 0..3 {
+            sent.extend_from_slice(&r);
+        }
+        let h = Hand {
+            glow: 0.22,
+            noise: 0.0,
+            swing: 0.0,
+            clock: 0.0,
+            jitter: 0.0,
+        };
+        let secs = sent.len() as f64 * GRID.symbol + 1.0;
+        let frames = video(&sent, 0.013, 0.0, secs, h, 1);
+        let (on, learned) = symbols(&frames, &GRID, LIT);
+        assert_eq!(learned.len(), 3, "{learned:?}");
+        for l in &learned {
+            // LED 1's light on LED 0, scaled by their gains: 0.22 * 0.9.
+            assert!((l.glow[1][0] - 0.22 * 0.9).abs() < 0.03, "{:?}", l.glow);
+            assert!(l.glow[0][2].abs() < 0.03, "{:?}", l.glow);
+        }
+        let want: Vec<[bool; 4]> =
+            sent.iter().map(|s| s.map(|d| d * 2 > FULL)).collect();
+        let wrong = on.iter().zip(&want).filter(|(a, b)| a != b).count();
+        assert!(
+            on.len() >= want.len(),
+            "{} symbols of {}",
+            on.len(),
+            want.len()
+        );
+        assert_eq!(wrong, 0);
+        assert!(whole(&text_of(&on), &t, 8));
+    }
+
+    /// Videos held by hand, at several noises: each symbol's errors, and
+    /// what the round's reader made of them, printed. No text may be
+    /// read wrong; at the noises up to 0.1 of a rise, every text whole.
+    #[test]
+    fn handheld_pictures_are_read_and_counted() {
+        let t = message(8);
+        let r = round(&t, LIT);
+        let mut sent = Vec::new();
+        for _ in 0..6 {
+            sent.extend_from_slice(&r);
+        }
+        let want: Vec<[bool; 4]> =
+            sent.iter().map(|s| s.map(|d| d * 2 > FULL)).collect();
+        for noise in [0.05, 0.1, 0.15, 0.2, 0.3] {
+            let h = Hand {
+                glow: 0.22,
+                noise,
+                swing: 0.2,
+                clock: 2e-4,
+                jitter: 0.002,
+            };
+            let secs = sent.len() as f64 * GRID.symbol + 1.0;
+            let frames = video(&sent, 0.021, 0.0, secs, h, 7);
+            let (on, learned) = symbols(&frames, &GRID, LIT);
+            let wrong = on.iter().zip(&want).filter(|(a, b)| a != b).count();
+            let got = text_of(&on);
+            let wrong_groups = got.as_ref().map_or(0, |g| {
+                g.groups
+                    .iter()
+                    .zip(groups(&t))
+                    .filter(|(g, w)| g.is_some_and(|g| g != w.payload))
+                    .count()
+            });
+            let read = got
+                .as_ref()
+                .map_or(0, |g| g.groups.iter().filter(|g| g.is_some()).count());
+            let worst =
+                learned.iter().map(|l| l.pattern_error).fold(0.0, f64::max);
+            println!(
+                "pictures, noise {noise}: {} prefixes, symbols {} of {} wrong ({:.2} %), patterns off by {worst:.3} at most; text: {read} of 8 groups, {wrong_groups} WRONG, whole {}",
+                learned.len(),
+                wrong,
+                want.len(),
+                100.0 * wrong as f64 / want.len() as f64,
+                whole(&got, &t, 8)
+            );
+            assert!(on.len() >= want.len(), "noise {noise}: the grid");
+            assert_eq!(wrong_groups, 0, "noise {noise}");
+            if noise <= 0.1 {
+                assert!(whole(&got, &t, 8), "noise {noise}");
+            }
+        }
+    }
+
+    /// How long a video held by hand must be to hold the whole text, from
+    /// starts spread over a round, on pictures: the prefix's slots are
+    /// needed too, so about a round and 80 symbols. Printed.
+    #[test]
+    fn a_video_of_a_round_and_80_symbols_holds_the_text() {
+        let n = 8;
+        let t = message(n);
+        let r = round(&t, LIT);
+        let mut sent = Vec::new();
+        for _ in 0..4 {
+            sent.extend_from_slice(&r);
+        }
+        let h = Hand {
+            glow: 0.22,
+            noise: 0.05,
+            swing: 0.2,
+            clock: 2e-4,
+            jitter: 0.002,
+        };
+        let len = r.len();
+        let mut longest = 0;
+        for a in (len..2 * len).step_by(N / 2) {
+            let from = a as f64 * GRID.symbol;
+            let holds = |l: usize| {
+                let frames = video(
+                    &sent,
+                    0.0,
+                    from,
+                    l as f64 * GRID.symbol,
+                    h,
+                    a as u64,
+                );
+                whole(&text_of(&symbols(&frames, &GRID, LIT).0), &t, n)
+            };
+            assert!(holds(2 * len), "from {a}");
+            let (mut lo, mut hi) = (0, 2 * len);
+            while lo + 1 < hi {
+                let mid = (lo + hi) / 2;
+                if holds(mid) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            longest = longest.max(hi);
+        }
+        println!(
+            "pictures: {n} groups, a round of {len} symbols: every start tried read within {longest} symbols, the round and {}, {:.1} s",
+            longest - len,
+            longest as f64 * GRID.symbol
+        );
+        assert!(longest <= len + PREFIX, "{longest}");
+    }
+}
