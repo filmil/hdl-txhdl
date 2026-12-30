@@ -2017,3 +2017,134 @@ fn videos_with_a_swinging_gain_are_counted() {
         combos_video(seed, HAND_SWING);
     }
 }
+
+/// The board's text round, as the first real video's phone would have
+/// seen it, from that video's own numbers: its pictures' times, gaps and
+/// all; each LED's darkest and brightest, the 2nd and 98th hundredths of
+/// its levels; and the glow its calibrations measured. Each picture takes
+/// in the symbols it overlaps for half the time to the next, and gets a
+/// noise of up to 3 % of the LED's way either side, the same each run.
+/// The video starts 200 symbols into a round. The four LEDs are given to
+/// the reader shuffled.
+fn real_text_series(shuffle: [usize; 4]) -> (Series, f64) {
+    use txhdl_parts::ledcam::round::{round, FULL};
+    use txhdl_parts::ledcam::text::MESSAGE;
+    let real = handheld_red();
+    let r = decode(&real, SYMBOL);
+    let glow = r.glow.expect("the real video's glow");
+    let sym = r.symbol;
+    let n = real.times.len();
+    let bounds: [(f64, f64); 4] = std::array::from_fn(|k| {
+        let mut v: Vec<f64> =
+            real.levels[k].iter().map(|&x| x as f64).collect();
+        v.sort_by(f64::total_cmp);
+        let at = |q: f64| v[((v.len() - 1) as f64 * q) as usize];
+        (at(0.02), at(0.98))
+    });
+    let sent = round(MESSAGE, board_lit());
+    let exposure = exposure_of(&real.times);
+    // What LED k gave off from time a to time b, as a share of full.
+    let shown = |k: usize, a: f64, b: f64| -> f64 {
+        let (mut t, mut sum) = (a, 0.0);
+        while t < b {
+            let i = ((t / sym).floor() as i64 + 200).max(0) as usize;
+            let end = (((t / sym).floor() + 1.0) * sym).min(b);
+            sum += (end - t) * sent[i % sent.len()][k] as f64 / FULL as f64;
+            t = end.max(t + 1e-12);
+        }
+        sum / (b - a)
+    };
+    let mut seed: u64 = 0x2282;
+    let mut noise = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64 * 2.0 - 1.0
+    };
+    let mut levels: [Vec<f32>; 4] = Default::default();
+    for &t in &real.times {
+        let own: [f64; 4] = std::array::from_fn(|k| shown(k, t, t + exposure));
+        let mut seen = [0.0; 4];
+        for (k, s) in seen.iter_mut().enumerate() {
+            let (lo, hi) = bounds[k];
+            // All four lit reach the brightest, glow included.
+            let all: f64 = 1.0
+                + (0..4).filter(|&j| j != k).map(|j| glow[j][k]).sum::<f64>();
+            let rise = (hi - lo) / all;
+            let light = own[k]
+                + (0..4)
+                    .filter(|&j| j != k)
+                    .map(|j| glow[j][k] * own[j])
+                    .sum::<f64>();
+            *s = lo + rise * (light + 0.03 * noise());
+        }
+        for (c, l) in levels.iter_mut().enumerate() {
+            l.push(seen[shuffle[c]] as f32);
+        }
+    }
+    assert_eq!(levels[0].len(), n);
+    (
+        Series {
+            times: real.times.clone(),
+            levels,
+        },
+        sym,
+    )
+}
+
+/// The LEDs put in order by the round's prefix, not the old calibration,
+/// and the board's text read whole through the tool's path from levels
+/// to text, on the first real video's own times, levels and glow.
+#[test]
+fn the_board_text_through_the_real_videos_numbers() {
+    use txhdl_parts::ledcam::text::MESSAGE;
+    let shuffle = [2, 0, 3, 1];
+    let (series, sym) = real_text_series(shuffle);
+    let r = decode(&series, SYMBOL);
+    println!(
+        "board text: {} calibrations, rule {:?}, slots {:?}, order {:?}",
+        r.calibrations, r.rule, r.layout, r.order
+    );
+    assert_eq!(r.layout, Some(Layout::Prefix), "in order by the prefix");
+    for k in 0..4 {
+        assert_eq!(shuffle[r.order[k]], k, "line {k}: {:?}", r.order);
+    }
+    let ordered = Series {
+        levels: std::array::from_fn(|k| series.levels[r.order[k]].clone()),
+        times: series.times.clone(),
+    };
+    let rr = read_round(&ordered, sym, exposure_of(&series.times), board_lit());
+    let text = rr.text.expect("a text");
+    let read = text.groups.iter().filter(|g| g.is_some()).count();
+    println!(
+        "board text: {} prefixes, {} symbols, {read} of {} groups, end known {}",
+        rr.prefixes,
+        rr.symbols,
+        text.groups.len(),
+        text.end_known
+    );
+    assert!(text.end_known, "the text's end is in the video");
+    let bytes: Vec<u8> = text
+        .groups
+        .iter()
+        .flat_map(|g| g.expect("every group"))
+        .collect();
+    assert_eq!(bytes.as_slice(), MESSAGE.as_slice());
+}
+
+/// The real video's own LEDs, shuffled, are still put in order by the
+/// old calibration's slots, as before the prefix's were added.
+#[test]
+fn the_real_video_shuffled_is_ordered_by_its_calibration() {
+    let real = handheld_red();
+    let shuffle = [3, 1, 0, 2];
+    let series = Series {
+        levels: std::array::from_fn(|c| real.levels[shuffle[c]].clone()),
+        times: real.times.clone(),
+    };
+    let r = decode(&series, SYMBOL);
+    assert_eq!(r.layout, Some(Layout::Calibration));
+    for k in 0..4 {
+        assert_eq!(shuffle[r.order[k]], k, "line {k}: {:?}", r.order);
+    }
+}
