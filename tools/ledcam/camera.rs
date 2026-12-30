@@ -659,6 +659,15 @@ const HAND_PLACE: [usize; 4] = [2, 0, 3, 1];
 /// reads this film at 0.22, and at 0.35 names the limit.
 const GLOW: f64 = 0.12;
 
+/// How far the hand-held video's gain swings about 1, as a phone's
+/// exposure follows the light.
+const HAND_SWING: f64 = 0.2;
+
+/// The hand-held video's gain at time `t`: `1 + swing * sin(2 pi t / 7)`.
+fn hand_gain(t: f64, swing: f64) -> f64 {
+    1.0 + swing * (std::f64::consts::TAU * t / 7.0).sin()
+}
+
 impl HandFilm {
     fn new(leds: &Leds, times: &[f64], seed: u64) -> Self {
         Self::glowing(leds, times, seed, GLOW)
@@ -666,6 +675,18 @@ impl HandFilm {
 
     /// The film with `glow` at the next LED.
     fn glowing(leds: &Leds, times: &[f64], seed: u64, glow: f64) -> Self {
+        Self::made(leds, times, seed, glow, HAND_SWING)
+    }
+
+    /// The video with `glow` at the next LED and the camera's gain
+    /// swinging by `swing` about 1, as `hand_gain` gives it.
+    fn made(
+        leds: &Leds,
+        times: &[f64],
+        seed: u64,
+        glow: f64,
+        swing: f64,
+    ) -> Self {
         let (width, height) = (480usize, 270usize);
         let mut rng = Rng(seed);
         // The board's ground, larger than the picture by the drift.
@@ -699,7 +720,7 @@ impl HandFilm {
                 + 0.7 * prng.normal();
             let turn = 0.017 * (tau * t / 11.0).sin();
             let (c, s) = (turn.cos(), turn.sin());
-            let gain = 1.0 + 0.2 * (tau * t / 7.0).sin();
+            let gain = hand_gain(t, swing);
             let lit: [f64; 4] =
                 std::array::from_fn(|k| leds.lit(k, t - exposure, t));
             let page = (t / 6.0) as u64;
@@ -1865,5 +1886,134 @@ fn a_film_of_brightness_levels_is_read_and_counted() {
                 "LED {k}: levels {shares:?} out of order"
             );
         }
+    }
+}
+
+/// The LEDs of `LedCombos` for `seconds`, its round's table as PWM of 64
+/// periods a symbol, each period lit for its code's share.
+fn combos_leds(seconds: f64) -> Leds {
+    use txhdl_parts::ledcam::combos::{duty, order, symbol, PERIOD, ROUND};
+    const PWM_PER_SYMBOL: usize = 64;
+    let period = SYMBOL / PWM_PER_SYMBOL as f64;
+    let o = order();
+    let mut leds = Leds {
+        changes: Default::default(),
+        sent: Default::default(),
+        ends: Default::default(),
+    };
+    let mut state = [false; 4];
+    let mut push = |leds: &mut Leds, k: usize, t: f64, on: bool| {
+        if state[k] != on {
+            leds.changes[k].push((t, on));
+            state[k] = on;
+        }
+    };
+    for n in 0..(seconds / SYMBOL) as usize {
+        let codes = symbol(n % ROUND, &o);
+        for p in 0..PWM_PER_SYMBOL {
+            let t0 = n as f64 * SYMBOL + p as f64 * period;
+            for (k, &c) in codes.iter().enumerate() {
+                let d = duty(c) as f64 / PERIOD as f64;
+                if d > 0.0 {
+                    push(&mut leds, k, t0, true);
+                }
+                if d < 1.0 {
+                    push(&mut leds, k, t0 + d * period, false);
+                }
+            }
+        }
+    }
+    leds
+}
+
+/// A hand-held video of `LedCombos`, 80 s as the operator is asked
+/// for, in pictures made with seed `seed` (the picture times) and
+/// `seed + 1` (the hand), the gain swinging by `swing`, read by the
+/// reader. Prints the report and each symbol read wrong at two levels
+/// and each combination left out; gives the blocks.
+fn combos_video(seed: u64, swing: f64) -> Vec<super::combos::Block> {
+    let secs = 80.0;
+    let leds = combos_leds(secs + 1.0);
+    let (s, _) = film(&leds, PHONE, secs, seed);
+    let hand = HandFilm::made(&leds, &s.times, seed + 1, GLOW, swing);
+    let (r, found, series) =
+        track::read_film(&hand, &s.times, SYMBOL, &track::Options::default())
+            .expect("read");
+    println!(
+        "combinations video, seeds {seed}/{}, swing {swing}: {:?}, {} calibrations, ordered {}",
+        seed + 1,
+        found.method,
+        r.calibrations,
+        r.ordered
+    );
+    assert!(r.ordered, "the LEDs found and ordered by a calibration");
+    let mut text = String::new();
+    for (i, t) in series.times.iter().enumerate() {
+        text.push_str(&format!("{t:.6}"));
+        for l in &series.levels {
+            text.push_str(&format!(" {:.4}", l[i]));
+        }
+        text.push('\n');
+    }
+    let f = super::levels::parse(&text).expect("levels");
+    let b = super::combos::blocks(&f, SYMBOL);
+    print!("{}", super::combos::report(&b));
+    for k in 0..4 {
+        for line in super::combos::explain(&f, &b, SYMBOL, k, &[0, 4]).lines() {
+            println!("seeds {seed}/{}: {line}", seed + 1);
+        }
+    }
+    let mut numbers: Vec<usize> = b.iter().map(|b| b.number).collect();
+    numbers.sort();
+    numbers.dedup();
+    assert_eq!(
+        numbers,
+        vec![0, 1, 2, 3, 4],
+        "seeds {seed}/{}: every block, named",
+        seed + 1
+    );
+    b
+}
+
+/// Combinations an 80 s video may leave out, for two reasons. A burst
+/// of five dropped pictures, once a minute in the camera model, is a
+/// sixth of a second, two and a half symbols: up to three left out, and
+/// the video holds one burst. And a single dropped picture leaves out
+/// the symbol whose other picture is less than half inside it, which the
+/// reader no longer reads from: up to three more such, each a symbol
+/// whose two pictures straddle its edges, in the camera model's drops.
+const BURST_LEFT_OUT: usize = 6;
+
+/// The whole way, before a bitstream: a hand-held video of `LedCombos`,
+/// 80 s as the operator is asked for, in pictures, read by the reader,
+/// and its blocks counted, the camera's gain still. All five blocks must
+/// be found and named, at most `BURST_LEFT_OUT` combinations left out,
+/// and at two levels, dark and full, no symbol read wrong; the other
+/// counts are printed, since the camera model has no clipping and they
+/// say nothing of a phone.
+#[test]
+fn a_video_of_every_combination_is_read_and_counted() {
+    let b = combos_video(62, 0.0);
+    let left: usize = b.iter().map(|b| b.skipped).sum();
+    assert!(left <= BURST_LEFT_OUT, "{left} left out");
+    for k in 0..4 {
+        let (bad, all) = super::combos::wrong(&b, k, &[0, 4]);
+        assert!(all >= 5 * 2 * 125 / 5 * 9 / 10, "LED {k}: {all} judged");
+        assert_eq!(bad, 0, "LED {k}: {bad} of {all} wrong at two levels");
+    }
+}
+
+/// The same with the gain swinging as `HAND_SWING`, for four seed pairs,
+/// counts printed, nothing held but the blocks found. A gain swing
+/// within a block is not followed yet: the reader's thresholds are its
+/// block's header, and in this model the swing costs up to 3 in 1,000
+/// at two levels (issue 2317). Run by hand:
+///   bazel test //tools/ledcam:ledcam_test --test_output=all
+///     --test_arg=--ignored --test_arg=swinging_gain
+#[test]
+#[ignore = "four videos of 80 s; run by hand, see the comment"]
+fn videos_with_a_swinging_gain_are_counted() {
+    for seed in [62, 72, 82, 92] {
+        combos_video(seed, HAND_SWING);
     }
 }

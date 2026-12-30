@@ -513,6 +513,9 @@ impl<
 /// The part on the AX7A200B, with a text on each line.
 pub mod board;
 
+/// Every combination of five brightness levels on the four LEDs, in
+/// blocks with their own calibration, for measuring only (issue 2282).
+pub mod combos;
 /// Four steady brightness levels on the AX7A200B's LEDs, after the
 /// calibration, for measuring only (issue 2282).
 pub mod levels;

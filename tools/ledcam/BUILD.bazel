@@ -11,6 +11,7 @@ rust_binary(
     name = "ledcam",
     srcs = [
         "camera.rs",
+        "combos.rs",
         "levels.rs",
         "main.rs",
         "track.rs",
@@ -76,4 +77,20 @@ rust_test(
     name = "ledlevels_test",
     crate = ":ledlevels",
     edition = "2021",
+)
+
+# The blocks and levels a video of `LedCombos` shows, every combination
+# of five brightness levels, from the levels.txt that ledcam writes
+# (issue 2282):
+#   bazel run //tools/ledcam:ledcombos -- OUT/levels.txt
+rust_binary(
+    name = "ledcombos",
+    srcs = [
+        "combos.rs",
+        "combos_main.rs",
+        "levels.rs",
+    ],
+    crate_root = "combos_main.rs",
+    edition = "2021",
+    deps = ["//lib/parts:txhdl_parts"],
 )
