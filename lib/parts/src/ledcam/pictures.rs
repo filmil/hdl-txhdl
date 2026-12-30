@@ -678,8 +678,9 @@ mod tests {
     }
 
     /// How long a video held by hand must be to hold the whole text, from
-    /// starts spread over a round, on pictures: the prefix's slots are
-    /// needed too, so about a round and 80 symbols. Printed.
+    /// starts spread over a round and at every symbol near a prefix, on
+    /// pictures: the prefix's slots are needed too, so about a round and
+    /// 80 symbols. Printed.
     #[test]
     fn a_video_of_a_round_and_80_symbols_holds_the_text() {
         let _t = Timed::new("a_video_of_a_round_and_80_symbols_holds_the_text");
@@ -687,7 +688,8 @@ mod tests {
         let t = message(n);
         let r = round(&t, LIT);
         let mut sent = Vec::new();
-        for _ in 0..4 {
+        // Five rounds: the last start and two rounds after it fit.
+        for _ in 0..5 {
             sent.extend_from_slice(&r);
         }
         let h = Hand {
@@ -701,7 +703,13 @@ mod tests {
         let len = r.len();
         let mut longest = 0;
         let mut failed: Vec<String> = Vec::new();
-        for a in (len..2 * len).step_by(N / 2) {
+        // Starts every half group over a round, and at every symbol from
+        // just before a prefix to 80 after it, where the worst lie: the
+        // prefix is cut, and the next one's slots are needed.
+        let starts = (len..2 * len)
+            .step_by(N / 2)
+            .chain(2 * len - 3..=2 * len + 80);
+        for a in starts {
             let from = a as f64 * GRID.symbol;
             let holds = |l: usize| {
                 let frames = video(
