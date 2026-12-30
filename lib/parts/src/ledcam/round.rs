@@ -264,7 +264,7 @@ mod tests {
                 r.len(),
                 longest as f64 / 15.0
             );
-            assert!(longest <= r.len() + N - 1, "{n} groups: {longest}");
+            assert!(longest < r.len() + N, "{n} groups: {longest}");
         }
     }
 
