@@ -216,6 +216,10 @@ group has crossed the edge at this step, the others in the group are
 free, each once, so the group is one wait. State read before a wait,
 at the top of a loop, is read in the previous step and before that
 step's drives commit; state is read after the wait.
+A wait without its \code{.await} is no wait: \code{C::rising();} makes a
+future and drops it. The futures of the runtime are marked
+\code{must\_use}, so the compiler warns of such a line. This
+repository's build runs Clippy with warnings as errors, and refuses it.
 
 \textbf{A process is its waker.} The executor tells processes apart by
 the waker they are polled with: by its data, and by whether the runtime
