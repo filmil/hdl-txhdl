@@ -334,8 +334,69 @@ fn instance(ty: &str, net: &Lowered) -> String {
     )
 }
 
+/// The outputs that nothing drives and that are meant so: the component's
+/// key, the output, as [`undriven`] names it, and why.
+const MEANT: &[(&str, &str, &str)] = &[];
+
+/// The outputs of a component that nothing drives, its children's after its
+/// own, each by its path (issue 2231).
+fn undriven(net: &Lowered) -> Vec<String> {
+    let own = net.undriven().into_iter().map(|(n, _)| n);
+    let kids = net.instances.iter().flat_map(|i| {
+        let of = undriven(&i.unit);
+        of.into_iter().map(|n| format!("{}.{n}", i.name))
+    });
+    own.chain(kids).collect()
+}
+
+/// Refuse a component with an output that nothing drives. The netlist holds
+/// it at 0, which looks as good for one whose driver the lowering lost, so
+/// here somebody has to say that it is meant; and to take that back when it
+/// is so no more, or the next driver lost there would pass.
+fn refuse_undriven(key: &str, net: &Lowered, meant: &[(&str, &str, &str)]) {
+    let found = undriven(net);
+    for (k, m, _) in meant.iter().filter(|(k, _, _)| *k == key) {
+        assert!(
+            found.iter().any(|n| n == m),
+            "`MEANT` of tools/datasheet/main.rs names `{m}` of `{k}`, which \
+             is driven, or is no output of it: take the entry out (issue \
+             2231)"
+        );
+    }
+    let left: Vec<String> = found
+        .into_iter()
+        .filter(|n| !meant.iter().any(|(k, m, _)| *k == key && m == n))
+        .collect();
+    assert!(
+        left.is_empty(),
+        "nothing drives {left:?} of `{key}`: drive it, or, if that is meant, \
+         name it in `MEANT` of tools/datasheet/main.rs with the reason; if \
+         the source does drive it, the lowering has lost the driver, which \
+         is a bug to file (issue 2231)"
+    );
+}
+
+/// Refuse an entry of `meant` whose component has no sheet among `keys`.
+fn refuse_unknown(keys: &[String], meant: &[(&str, &str, &str)]) {
+    for (k, m, _) in meant {
+        assert!(
+            keys.iter().any(|x| x == k),
+            "`MEANT` of tools/datasheet/main.rs names `{m}` of `{k}`, and no \
+             sheet has that key (issue 2231)"
+        );
+    }
+}
+
+thread_local! {
+    /// The keys of the sheets written so far.
+    static KEYS: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// The tables of one component, lowered as `ty` states it.
 fn sheet(key: &str, ty: &str, net: Lowered) {
+    refuse_undriven(key, &net, MEANT);
+    KEYS.with(|k| k.borrow_mut().push(key.to_string()));
     define("type", key, &format!("\\code{{{}}}", tex(ty)));
     let ports: Vec<String> = net
         .ports
@@ -898,4 +959,72 @@ fn main() {
     );
     regs("Doorbell", &razboj::doorbell::doorbell::MAP);
     sheet("Doorbell", "Doorbell", Doorbell::lowered("doorbell"));
+    KEYS.with(|k| refuse_unknown(&k.borrow(), MEANT));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{refuse_undriven, refuse_unknown, undriven};
+    use txhdl::comp::{Clock, DefaultClock, In, Out, Reg, Unit};
+    use txhdl::types::Bit;
+    use txhdl::{join, lower, Trace};
+
+    /// A unit with an output that nothing sets, and one around it.
+    #[derive(Trace, Default)]
+    pub struct Spare {
+        pub n: Reg<Bit>,
+    }
+
+    #[allow(unused_variables)]
+    #[lower]
+    impl Unit for Spare {
+        async fn run(&mut self, a: In<Bit>, (q, spare): (Out<Bit>, Out<Bit>)) {
+            loop {
+                DefaultClock::rising().await;
+                self.n.set(a.get());
+                q.set(self.n);
+            }
+        }
+    }
+
+    #[derive(Trace, Default)]
+    pub struct Around {
+        pub kid: Spare,
+    }
+
+    #[lower]
+    impl Unit for Around {
+        async fn run(&mut self, a: In<Bit>, (q, r): (Out<Bit>, Out<Bit>)) {
+            join!(self.kid.run(a, (q, r))).await;
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "nothing drives [\"spare\"] of `Spare`: drive")]
+    fn an_output_that_nothing_drives_is_refused() {
+        refuse_undriven("Spare", &Spare::lowered("spare_u"), &[]);
+    }
+
+    #[test]
+    fn it_is_found_in_a_child_too_and_passes_with_a_reason() {
+        let net = Around::lowered("around");
+        assert_eq!(undriven(&net), ["kid.spare"]);
+        let why = [("Around", "kid.spare", "for the test")];
+        refuse_undriven("Around", &net, &why);
+        refuse_unknown(&["Around".to_string()], &why);
+    }
+
+    #[test]
+    #[should_panic(expected = "names `q` of `Around`, which is driven")]
+    fn a_reason_for_an_output_that_is_driven_is_refused() {
+        let why = [("Around", "kid.spare", "yes"), ("Around", "q", "no")];
+        refuse_undriven("Around", &Around::lowered("around"), &why);
+    }
+
+    #[test]
+    #[should_panic(expected = "of `Arround`, and no sheet has that key")]
+    fn a_reason_for_no_component_is_refused() {
+        let why = [("Arround", "kid.spare", "a wrong key")];
+        refuse_unknown(&["Around".to_string()], &why);
+    }
 }

@@ -32,6 +32,7 @@ genrule(
     outs = ["dbgpair.v"],
     cmd = "$(location :gen) > $@",
     tools = [":gen"],
+    visibility = ["//tools/undriven:__pkg__"],
 )
 
 # The netlist, made a unit again by Verilator.

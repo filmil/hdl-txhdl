@@ -60,6 +60,7 @@ genrule(
     outs = ["counter.v"],
     cmd = "$(location :counter) verilog > $@",
     tools = [":counter"],
+    visibility = ["//tools/undriven:__pkg__"],
 )
 
 # What a host does: a thousand steps, short ones for every run of the tests,

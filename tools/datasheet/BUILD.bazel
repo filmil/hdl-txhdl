@@ -21,6 +21,14 @@ rust_binary(
     ],
 )
 
+# That a component with an output that nothing drives is refused (#2231).
+rust_test(
+    name = "datasheet_test",
+    crate = ":datasheet",
+    edition = "2021",
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 genrule(
     name = "tables",
     outs = ["ds_tables.tex"],
