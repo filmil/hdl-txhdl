@@ -374,7 +374,8 @@ pub fn symbols(
 
 #[cfg(test)]
 mod tests {
-    use super::super::round::{groups, round, text_of, Text, N, PAYLOAD};
+    use super::super::ecc::{N, PAYLOAD};
+    use super::super::round::{groups, round, text_of, Text};
     use super::*;
 
     /// A small generator of test data, so that the tests need no crate.
