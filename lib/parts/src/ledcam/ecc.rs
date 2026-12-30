@@ -983,8 +983,14 @@ mod compare {
     #[test]
     fn each_text_number_reads_back_and_zero_is_the_plain_code() {
         let table = syndromes();
-        for n in 0..64 {
-            let g = group(n);
+        for n in 0..64u32 {
+            let g = Group {
+                number: 0,
+                count: (n % 16) as u8,
+                payload: std::array::from_fn(|i| {
+                    (n * 37 + i as u32 * 11) as u8
+                }),
+            };
             let bits = checked_bits(&g);
             assert_eq!(crc_with(0, &bits), crc16(bits.iter().copied()));
             for number in 0..NUMBERS {
