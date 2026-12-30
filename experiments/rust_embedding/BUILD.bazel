@@ -231,6 +231,25 @@ rust_library(
         "probe_later_twice",     # E0382: `.await` takes the value
         "probe_later_argument",  # E0277: a channel takes no `Later`
         "probe_later_no_clock",  # E0080, the assert of `mul`
+        # `#[pipelined]`, each with the macro's own message.
+        "probe_pipelined_unawaited",
+        "probe_pipelined_twice",
+        "probe_pipelined_reference",
+        "probe_pipelined_other",
+        "probe_pipelined_raw",
+        "probe_pipelined_no_time",
+        "probe_pipelined_zero",
+        "probe_pipelined_two",
+        "probe_pipelined_mark",
+        "probe_pipelined_own_name",
+        "probe_pipelined_let",
+        "probe_pipelined_clash",
+        "probe_pipelined_shadow",
+        "probe_pipelined_operand",
+        "probe_pipelined_struct",
+        "probe_pipelined_one_way",
+        "probe_pipelined_lazy",
+        "probe_pipelined_own_mux",  # E0659
     ]
 ]
 
