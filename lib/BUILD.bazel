@@ -492,6 +492,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# The macros that stand as statements in a unit's loop: those that print are
+# passed over, and what stands behind one with braces is not (issue 2353).
+rust_test(
+    name = "macro_statement_test",
+    srcs = ["tests/macro_statement.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # An output set on one edge of a clock and read on the other, which the run
 # and the netlist would show differently, is refused (issue 2240).
 rust_test(

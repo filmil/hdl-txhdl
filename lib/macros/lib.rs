@@ -2599,8 +2599,8 @@ fn parse_arg(ts: &[TokenTree]) -> Result<Arg, String> {
 /// attribute gives it; a value used later than it is ready is delayed
 /// by registers to meet the operator, which is what a stage boundary
 /// stored. The body may contain `let x = op(args).await;` statements,
-/// a tail `op(args).await`, and macro calls such as `println!`, which
-/// are skipped.
+/// a tail `op(args).await`, and calls of the macros that print, assert or
+/// panic, such as `println!`, which are skipped.
 #[proc_macro_attribute]
 pub fn pipeline(attr: TokenStream, item: TokenStream) -> TokenStream {
     // Latencies.
@@ -2658,13 +2658,12 @@ pub fn pipeline(attr: TokenStream, item: TokenStream) -> TokenStream {
     let mut calls = Vec::new();
     for st in statements(body) {
         let ts: Vec<TokenTree> = st.into_iter().collect();
-        let is_macro = matches!(
-            (&ts[0], ts.get(1)),
-            (TokenTree::Ident(_), Some(TokenTree::Punct(p)))
-                if p.as_char() == '!'
-        );
-        if is_macro {
-            continue; // println! and friends: not hardware
+        if outside::is_call(&ts) {
+            // `println!` and friends: not hardware.
+            match outside::passed_over(&ts) {
+                Ok(()) => continue,
+                Err(m) => return err(ts[0].span(), &m),
+            }
         }
         match parse_call(&ts) {
             Ok(c) => calls.push(c),
@@ -5948,7 +5947,8 @@ fn wires_code(wires: &[String], helpers: &mut Vec<String>) -> String {
 }
 
 /// The statements of a block, split on `;` at depth zero, and after
-/// the last brace of an `if` chain, which Rust ends without one.
+/// the last brace of an `if` chain, which Rust ends without one, or of a
+/// macro call with braces.
 fn stmts_of(ts: &[TokenTree]) -> Vec<Vec<TokenTree>> {
     let mut out = Vec::new();
     let mut cur: Vec<TokenTree> = Vec::new();
@@ -5973,6 +5973,18 @@ fn stmts_of(ts: &[TokenTree]) -> Vec<Vec<TokenTree>> {
             TokenTree::Group(g)
                 if g.delimiter() == Delimiter::Brace
                     && cur.first().is_some_and(|f| is_ident(f, "for")) =>
+            {
+                cur.push(t.clone());
+                out.push(std::mem::take(&mut cur));
+            }
+            // `with! { .. }` ends at its braces, with no `;`, unless a method
+            // of its value is called (issue 2353).
+            TokenTree::Group(g)
+                if g.delimiter() == Delimiter::Brace
+                    && cur.len() == 2
+                    && outside::is_call(&ts[i - 2..=i])
+                    && !punct_at(ts, i + 1, '.')
+                    && !punct_at(ts, i + 1, '?') =>
             {
                 cur.push(t.clone());
                 out.push(std::mem::take(&mut cur));
@@ -6454,16 +6466,11 @@ fn lower_stmts(
             cx.subst.push((n.to_string(), ename(&format!("{rx}_data"))));
             continue;
         }
-        // `name!(..)`: a macro call, `println!` and the like, which is
-        // not hardware; `if !c` is not one, and neither are the macros
-        // below that lower: the drives, and the statements of what
-        // must hold (issue 502).
-        let is_macro = matches!(
-            (&ts[0], ts.get(1)),
-            (TokenTree::Ident(_), Some(TokenTree::Punct(p)))
-                if p.as_char() == '!'
-        ) && !is_ident(&ts[0], "if");
-        if is_macro
+        // `name!(..)`: a macro call. `println!` and the like are not
+        // hardware; what a macro of the user's own writes may be, and is
+        // refused (issue 2353). The macros below lower: the drives, and the
+        // statements of what must hold (issue 502).
+        if outside::is_call(&ts)
             && !text.starts_with("when!")
             && !text.starts_with("case!")
             && !text.starts_with("with!")
@@ -6471,7 +6478,10 @@ fn lower_stmts(
             && !text.starts_with("assume!")
             && !text.starts_with("cover!")
         {
-            continue;
+            match outside::passed_over(&ts) {
+                Ok(()) => continue,
+                Err(m) => return Err(err(ts[0].span(), &m)),
+            }
         }
         // A receive under the guard: ready is asserted with the guard.
         // With no wait before it, the process takes whatever is
@@ -8400,8 +8410,9 @@ fn find_runs(ts: &[TokenTree], out: &mut Vec<(String, Group, Span)>) {
 /// and one whose body waits is a counted loop. Inside, `let` names a
 /// wire, `with!`, `when!`, `case!` and Rust's `if` and `match` choose
 /// among drives and values, `set` drives an output, channels are sent
-/// on and taken from, and macros such as `println!` are skipped;
-/// anything else is refused with a message that names it.
+/// on and taken from, and the macros that print, assert or panic,
+/// such as `println!`, are skipped; anything else, a macro of your own or
+/// `todo!` too, is refused with a message that names it.
 ///
 /// A process may be an `async fn` of the unit too, `join!(self.a(d),
 /// self.b(q)).await`: it takes `&self` and ports of `run`, and stands in the

@@ -185,6 +185,7 @@ nothing but a true compile-time constant.
 
 `assert!`, `println!` and the rest stay in the source.
 They are Rust, so they cost the language nothing.
+In the loop of a lowered unit the macros that print, assert or panic are passed over by name, and any other macro that does not lower is refused, `todo!` too.
 
 Synthesis skips them.
 The rule that makes this safe is that a construct which is skipped may not
@@ -253,6 +254,9 @@ Those expected to fail are tagged `manual`.
 | `probe_join_macro_in_loop` | May a `join!` stand in the body of a loop? | **Refused:** `` `join!` stands in a loop, and a loop is one process of the netlist``. It would be left out of the netlist, as `println!` is |
 | `probe_wide` | Is a `U<200>`, wider than the `u128` it is kept in, refused? | **Yes**: `error[E0080]: evaluation panicked: a U<N> is at most 128 bits wide`, where such a value is made, or a struct holding one is laid out |
 | `probe_macro_in_macro` | Does `#[lower]` written by a macro's output expand, and does a port's field, `p.tag`, lower? | **Yes** to both: the unit lowers, and the field is the slice of the port's data the value's layout gives it |
+| `probe_lost_macro_set` | May a macro of the user's own, which writes `q.set(..)`, stand in the loop of `run`? | **Refused:** ``cannot lower `drive!(q,d)`: the lowering does not see what `drive!` writes``. Before, the netlist did not have it, with no message (issue 2353). `println!`, `assert!` and their like are passed over still |
+| `probe_lost_macro_fn` | And one that writes a function, whose name is a lowered one's further out? | **Refused:** the same message. Before, the netlist had the one further out |
+| `probe_lost_macro_pipeline` | And in a function under `#[pipeline]`? | **Refused:** the same message |
 | `probe_reserved_field` | Is a field named for a target's reserved word, a register called `next`, refused? | **Yes**, at the field: ``error: field `next` is a reserved word of VHDL: the netlist names it as written and would not analyse, so rename it (see issue 77)`` |
 | `probe_reserved_let` | Are a port called `out` and a computed `let inside` refused? | **Yes**, each where it is named: ``port `out` is a reserved word of VHDL`` and ``the `let` `inside` is a reserved word of Verilog`` |
 | `probe_shadow` | Does a computed `let` with a register's name lower? | **Yes**, since issue 171: the wire takes `pend_w`, chosen by a constant because `#[lower]` does not see the struct, and the netlist says ``// `let pend` is the wire pend_w.`` It was refused before that, with the check's own message |
