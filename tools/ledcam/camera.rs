@@ -2114,7 +2114,9 @@ fn the_board_text_through_the_real_videos_numbers() {
         times: series.times.clone(),
     };
     let rr = read_round(&ordered, sym, exposure_of(&series.times), board_lit());
-    let text = rr.text.expect("a text");
+    assert_eq!(rr.texts.len(), 1, "one text");
+    let text = &rr.texts[0];
+    assert_eq!(text.number, 0);
     let read = text.groups.iter().filter(|g| g.is_some()).count();
     println!(
         "board text: {} prefixes, {} symbols, {read} of {} groups, end known {}",

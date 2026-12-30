@@ -24,10 +24,15 @@
 //! groups, 128 bytes, in order; a longer one it does not, as its places
 //! repeat.
 //!
+//! A text that changes carries a new number, 0 to 3, which its groups'
+//! CRC covers and the air does not carry (`ecc`). The reader keeps the
+//! groups of each number apart: a video in which the text changed gives
+//! two texts, each whole or in part, and never one made of both.
+//!
 //! The three lit levels are a parameter, `lit`, duties out of `FULL`,
 //! the highest of them `FULL`: the text goes at one bit a symbol, dark
 //! and `FULL`, and a reader learns how a lit LED looks from that slot.
-use super::ecc::{receive, send, Group, Lost, N, PAYLOAD};
+use super::ecc::{receive, send, Group, Lost, N, NUMBERS, PAYLOAD};
 
 /// A whole PWM period lit: the duty of a full LED.
 pub const FULL: u16 = 1024;
@@ -81,9 +86,16 @@ pub fn prefix(lit: [u16; 3]) -> Vec<Symbol> {
 /// a text that ended in zero bytes itself. A text that may end in a zero
 /// byte carries its own length or end.
 pub fn groups(text: &[u8]) -> Vec<Group> {
+    groups_of(text, 0)
+}
+
+/// `groups`, for the text numbered `number`.
+pub fn groups_of(text: &[u8], number: u8) -> Vec<Group> {
+    assert!(number < NUMBERS, "a text number is 2 bits");
     text.chunks(PAYLOAD)
         .enumerate()
         .map(|(n, c)| Group {
+            number,
             count: (n % 16) as u8,
             payload: std::array::from_fn(|i| c.get(i).copied().unwrap_or(0)),
         })
@@ -91,9 +103,16 @@ pub fn groups(text: &[u8]) -> Vec<Group> {
 }
 
 /// One round: the prefix, then the text's groups at one bit a symbol.
+/// The text's number is 0. A text of no bytes has no groups: the round is
+/// its prefix alone.
 pub fn round(text: &[u8], lit: [u16; 3]) -> Vec<Symbol> {
+    round_of(text, lit, 0)
+}
+
+/// `round`, for the text numbered `number`.
+pub fn round_of(text: &[u8], lit: [u16; 3], number: u8) -> Vec<Symbol> {
     let mut out = prefix(lit);
-    let lines = send(&groups(text), 1);
+    let lines = send(&groups_of(text, number), 1);
     let len = lines[0].len();
     out.extend((0..len).map(|i| {
         std::array::from_fn(|k| if lines[k][i] != 0 { FULL } else { 0 })
@@ -164,6 +183,8 @@ pub fn read(on: &[[bool; 4]]) -> Vec<Read> {
 /// A text as read from a video.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Text {
+    /// The text's number, which its groups' CRC agreed with.
+    pub number: u8,
     /// The groups in their places, `None` where a place was not read.
     pub groups: Vec<Option<[u8; PAYLOAD]>>,
     /// Whether the text's end is in the video. If not, `groups` runs to
@@ -171,21 +192,53 @@ pub struct Text {
     pub end_known: bool,
 }
 
-/// The text from groups read, put in order by their counts. The number
-/// of groups comes from the group that ends where a mark starts, the
-/// text's last: its count and one, up to 16 groups. A text of more
-/// than 16 groups is not put in order, as the counts repeat: groups 16
-/// on take the places of 0 on. Without the last group, the groups read
-/// are given in their places, and the end is not known. `None` only
-/// where no group was read.
-pub fn text_of(on: &[[bool; 4]]) -> Option<Text> {
-    let m = marks(on);
+/// The texts in the symbols, one for each text number whose groups were
+/// read, in the order of their first group in the video: two where the
+/// text changed in it, at most four. Each is put together from its own
+/// groups alone, as `text_of_number` says.
+pub fn texts_of(on: &[[bool; 4]]) -> Vec<Text> {
     let reads = read(on);
+    let mut numbers: Vec<u8> = Vec::new();
+    for (_, r) in &reads {
+        if let Ok((g, _)) = r {
+            if !numbers.contains(&g.number) {
+                numbers.push(g.number);
+            }
+        }
+    }
+    let m = marks(on);
+    numbers
+        .into_iter()
+        .filter_map(|n| text_of_number(&m, &reads, n))
+        .collect()
+}
+
+/// The text, where the symbols hold groups of one text number only;
+/// `None` where they hold none, or several, for which `texts_of`.
+pub fn text_of(on: &[[bool; 4]]) -> Option<Text> {
+    let mut t = texts_of(on);
+    if t.len() == 1 {
+        t.pop()
+    } else {
+        None
+    }
+}
+
+/// The text numbered `number` from the groups read, put in order by
+/// their counts. The number of groups comes from the group that ends
+/// where a mark starts, the text's last: its count and one, up to 16
+/// groups. A text of more than 16 groups is not put in order, as the
+/// counts repeat: groups 16 on take the places of 0 on. Without the
+/// last group, the groups read are given in their places, and the end
+/// is not known. `None` only where no group of it was read.
+fn text_of_number(m: &[usize], reads: &[Read], number: u8) -> Option<Text> {
     let counts: Vec<(usize, usize, [u8; PAYLOAD])> = reads
         .iter()
         .filter_map(|(s, r)| match r {
-            Ok((g, _)) => Some((*s, g.count as usize, g.payload)),
-            Err(_) => None,
+            Ok((g, _)) if g.number == number => {
+                Some((*s, g.count as usize, g.payload))
+            }
+            _ => None,
         })
         .collect();
     let last = counts
@@ -202,6 +255,7 @@ pub fn text_of(on: &[[bool; 4]]) -> Option<Text> {
         }
     }
     Some(Text {
+        number,
         groups,
         end_known: last.is_some(),
     })
@@ -397,5 +451,69 @@ mod tests {
         for (got, want) in got.groups.iter().zip(groups(&t)) {
             assert_eq!(*got, Some(want.payload));
         }
+    }
+
+    /// A text that changes between two rounds of one video gives two
+    /// texts, each whole and with its end, by the numbers; under one
+    /// number, the same video gives one text made of both, every group
+    /// with a good CRC, as the hole that the number closes.
+    #[test]
+    fn a_text_that_changes_gives_two_texts_never_one_of_both() {
+        let a = text(40);
+        let b: Vec<u8> = (0..40).map(|i| (i * 53 + 5) as u8).collect();
+        for (first, second) in [(0, 1), (1, 2), (3, 0)] {
+            let mut stream = Vec::new();
+            for _ in 0..2 {
+                stream.extend(round_of(&a, LIT, first));
+            }
+            for _ in 0..2 {
+                stream.extend(round_of(&b, LIT, second));
+            }
+            // From the middle of the first round on.
+            let on = lit_or_dark(&stream[50..]);
+            let got = texts_of(&on);
+            assert_eq!(got.len(), 2, "{first} then {second}");
+            for (t, (want, n)) in got.iter().zip([(&a, first), (&b, second)]) {
+                assert_eq!(t.number, n);
+                assert!(t.end_known, "text {n}: its end");
+                let bytes: Vec<u8> = t
+                    .groups
+                    .iter()
+                    .flat_map(|g| g.expect("each group"))
+                    .collect();
+                assert_eq!(&bytes, want, "text {n}");
+            }
+            assert_eq!(text_of(&on), None, "two texts are not one");
+        }
+        // Under one number, a video that ends two groups into the new
+        // text's first round: those two groups take their places over
+        // the old text's.
+        let mut stream = Vec::new();
+        for t in [&a, &a, &b] {
+            stream.extend(round(t, LIT));
+        }
+        let cut = 2 * round(&a, LIT).len() + PREFIX + 2 * N;
+        let mixed = text_of(&lit_or_dark(&stream[50..cut])).expect("one text");
+        let bytes: Vec<u8> = mixed
+            .groups
+            .iter()
+            .flat_map(|g| g.expect("each group"))
+            .collect();
+        assert!(bytes != a && bytes != b, "under one number, a mixture");
+    }
+
+    /// A text of no bytes: the round is its prefix alone, the marks are
+    /// all found, and no text is read.
+    #[test]
+    fn no_text_is_prefixes_only() {
+        assert_eq!(round(&[], LIT), prefix(LIT));
+        let mut stream = Vec::new();
+        for _ in 0..4 {
+            stream.extend(round(&[], LIT));
+        }
+        let on = lit_or_dark(&stream);
+        assert_eq!(marks(&on), vec![0, PREFIX, 2 * PREFIX, 3 * PREFIX]);
+        assert!(texts_of(&on).is_empty());
+        assert_eq!(text_of(&on), None);
     }
 }

@@ -29,9 +29,10 @@
 //! the LEDs in order by whichever slots show it, the old calibration's
 //! first. By the prefix's, the levels go to the round's reader,
 //! `txhdl_parts::ledcam::pictures`, and its symbols to
-//! `txhdl_parts::ledcam::round::text_of`: the text goes to
-//! `OUT/text.bin`, a place not read as zeros, and `OUT/text.places`
-//! says which were read. `--exposure` is how long a picture takes in, in
+//! `txhdl_parts::ledcam::round::texts_of`: each text goes to
+//! `OUT/text<n>.bin`, by its number, a place not read as zeros, and
+//! `OUT/text<n>.places` says which were read; two texts where it changed
+//! in the video. `--exposure` is how long a picture takes in, in
 //! seconds; half the usual time between pictures if not given.
 //!
 //! The camera may be held by hand: the reader follows the picture and
@@ -53,7 +54,7 @@ use track::Film;
 
 use txhdl_parts::ledcam::pictures::{symbols, Frame, Grid};
 use txhdl_parts::ledcam::read::{Deframer, Event};
-use txhdl_parts::ledcam::round::{text_of, Text, MARK_EACH, SLOT};
+use txhdl_parts::ledcam::round::{texts_of, Text, MARK_EACH, SLOT};
 use txhdl_parts::ledcam::table::duty;
 use txhdl_parts::ledcam::{CAL_EACH, CAL_OFF, CAL_ON};
 
@@ -724,15 +725,16 @@ pub struct RoundRead {
     pub prefixes: usize,
     /// The symbols read, lit or dark, from the first prefix's grid on.
     pub symbols: usize,
-    /// The text, if any group was read.
-    pub text: Option<Text>,
+    /// The texts, one for each text number of which a group was read: two
+    /// where the text changed in the video.
+    pub texts: Vec<Text>,
 }
 
 /// The text of the round of issue 2282 in the levels, which must be in
 /// line order: the pictures to `pictures::symbols` on a grid of `symbol`,
 /// each picture taking in `exposure` from its time, with the prefix lit
-/// at `lit`; the symbols to `round::text_of`. Whether the end of the text
-/// is in the video or not, the text says.
+/// at `lit`; the symbols to `round::texts_of`. Whether the end of each
+/// text is in the video or not, the text says.
 pub fn read_round(
     series: &Series,
     symbol: f64,
@@ -752,7 +754,7 @@ pub fn read_round(
     RoundRead {
         prefixes: learned.len(),
         symbols: on.len(),
-        text: text_of(&on),
+        texts: texts_of(&on),
     }
 }
 
@@ -1441,8 +1443,9 @@ fn run() -> Result<(), String> {
 }
 
 /// The round's reader on the levels, in line order: prints what it read
-/// and writes the text to `OUT/text.bin`, each place not read as zeros,
-/// and which places were read to `OUT/text.places`.
+/// and writes each text, by its number `n`, to `OUT/text<n>.bin`, each
+/// place not read as zeros, and which places were read to
+/// `OUT/text<n>.places`.
 fn write_round(
     series: &Series,
     symbol: f64,
@@ -1456,9 +1459,23 @@ fn write_round(
          picture taken as {exposure:.4} s",
         rr.prefixes, rr.symbols
     );
-    let Some(text) = rr.text else {
+    if rr.texts.is_empty() {
         return Err("no group of the round was read".into());
-    };
+    }
+    if rr.texts.len() > 1 {
+        println!(
+            "the text changed in the video: {} texts, kept apart",
+            rr.texts.len()
+        );
+    }
+    for text in &rr.texts {
+        write_text(text, out)?;
+    }
+    Ok(())
+}
+
+/// One text of the round: printed, and written as `write_round` says.
+fn write_text(text: &Text, out: &Path) -> Result<(), String> {
     let (mut bytes, mut places) = (Vec::new(), String::new());
     for (n, g) in text.groups.iter().enumerate() {
         bytes.extend(g.unwrap_or_default());
@@ -1469,7 +1486,8 @@ fn write_round(
     }
     let read = text.groups.iter().filter(|g| g.is_some()).count();
     println!(
-        "text: {read} of {} groups read, its end {}",
+        "text {}: {read} of {} groups read, its end {}",
+        text.number,
         text.groups.len(),
         if text.end_known {
             "in the video"
@@ -1477,9 +1495,11 @@ fn write_round(
             "not in the video: more may follow"
         }
     );
-    for (name, data) in
-        [("text.bin", bytes), ("text.places", places.into_bytes())]
-    {
+    let n = text.number;
+    for (name, data) in [
+        (format!("text{n}.bin"), bytes),
+        (format!("text{n}.places"), places.into_bytes()),
+    ] {
         let f = out.join(name);
         std::fs::write(&f, data)
             .map_err(|e| format!("{}: {e}", f.display()))?;
