@@ -2526,6 +2526,85 @@ impl Future for Tick {
     }
 }
 
+/// An edge that is a number of clocks after the one the process has just
+/// crossed, counted from where this is made and not from where it is
+/// awaited. What the value of an operation waits for (issue 2252).
+///
+/// Its process has to be polled at every edge it is not held at, as the
+/// executor polls it, since nothing wakes a process here.
+pub(crate) struct After {
+    wait: Tick,
+    due: u64,
+}
+
+impl After {
+    /// The edge `clocks` after this one, of the clock and the kind the
+    /// process running now last crossed.
+    #[track_caller]
+    pub(crate) fn clocks(clocks: u64) -> Self {
+        let now = now();
+        let here = clock::EDGE.with(|e| e.get());
+        let Some((clk, edge)) = here.filter(|(c, e)| c.edge_at(now, *e)) else {
+            panic!(
+                "an operation starts at an edge of a clock: wait for one \
+                 before it is called"
+            )
+        };
+        After {
+            wait: Tick {
+                clk: Some(clk),
+                edge,
+            },
+            due: now + clocks * clk.period,
+        }
+    }
+}
+
+impl Future for After {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        let now = now();
+        let p = id_of(cx.waker());
+        let proc_ =
+            clock::PROCS.with(|m| m.borrow().get(p).and_then(|s| s.proc_));
+        // A process that has crossed no edge is in no clock yet, so it could
+        // be of any.
+        let Some(crossed) = proc_ else {
+            panic!(
+                "the value of an operation is awaited in a process that has \
+                 crossed no edge of a clock yet: wait for one first"
+            )
+        };
+        assert!(
+            self.wait.clk == Some(crossed.clk),
+            "the value of an operation is awaited in another clock than the \
+             one it was made in"
+        );
+        if now < self.due {
+            return Poll::Pending;
+        }
+        // A process that has crossed an edge in this step goes on. One that
+        // has not crosses the next there is, this one or a later one, so that
+        // it goes on at an edge and a wait after this one is for another.
+        // That is so where the value comes now, and where it came while the
+        // process was held, as `drive` holds a call.
+        if crossed.edge == now {
+            // What it does next is at that edge, also where a process of
+            // another clock has been polled since it crossed it: a register
+            // it drives latches there, and an operation it starts counts from
+            // there.
+            let edge = if crossed.clk.edge_at(now, Edge::Rising) {
+                Edge::Rising
+            } else {
+                Edge::Falling
+            };
+            clock::EDGE.with(|e| e.set(Some((crossed.clk, edge))));
+            return Poll::Ready(());
+        }
+        Pin::new(&mut self.wait).poll(cx)
+    }
+}
+
 /// A process started at this step's edge of `C`: an invocation of a
 /// pipeline, whose first wait is then the next edge and not this one.
 pub(crate) fn process_in<C: Clock>() -> Process {

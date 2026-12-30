@@ -63,6 +63,59 @@ pub async fn cycles(n: usize) {
     }
 }
 
+/// The operations of a pipelined `async fn` (issue 2252). Each starts when it
+/// is called, and gives a value that is still to come, [`ops::Later`], which
+/// `.await` waits for. So two that are called one after the other run side by
+/// side, where those of this module's own, each an `async fn`, start at their
+/// first poll. They take the plain names when those go.
+pub mod ops {
+    use crate::comp::After;
+    use crate::types::U;
+    use std::future::Future;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    /// The value of an operation, on its way since the operation was called.
+    ///
+    /// It is counted in the clock the process was in then, and awaited
+    /// there; in another clock's process it stops the run. Awaited before it
+    /// is due, it waits for that edge; awaited later, it is ready at once,
+    /// or at the next edge where the process was held when it came. Either
+    /// way a wait after it is for a later edge. Where one process
+    /// polls several calls itself, a value of one and a `tick()` of another
+    /// take the edge from each other, as two `tick()`s do; `drive` gives
+    /// each call a process of its own.
+    ///
+    /// It is not `Copy`, and `.await` takes it, so by its name it is awaited
+    /// once; through a reference it gives its value again. It is no
+    /// `Transaction`, so no channel takes it to another call.
+    #[must_use = "an operation that nobody awaits is hardware for nothing"]
+    pub struct Later<T> {
+        value: T,
+        after: After,
+    }
+
+    impl<T: Copy + Unpin> Future for Later<T> {
+        type Output = T;
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<T> {
+            let value = self.value;
+            Pin::new(&mut self.after).poll(cx).map(|()| value)
+        }
+    }
+
+    /// A product at twice the width of its operands, `CLOCKS` clocks after
+    /// the call. One of no clock is refused: it is an expression,
+    /// `a.mul::<64>(b)`, and has nothing to wait for.
+    #[track_caller]
+    pub fn mul<const CLOCKS: u64>(a: U<32>, b: U<32>) -> Later<U<64>> {
+        const { assert!(CLOCKS != 0, "an operation takes one clock at least") };
+        Later {
+            value: a.mul::<64>(b),
+            after: After::clocks(CLOCKS),
+        }
+    }
+}
+
 /// Drive a pipeline. At every edge of `C` at which an input is
 /// offered and the pipeline is not stalled (below), an invocation of
 /// `f` starts; every invocation in flight is polled each step as a
