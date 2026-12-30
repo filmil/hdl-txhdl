@@ -12,6 +12,7 @@ use super::track::{self, Film};
 use super::*;
 use txhdl::comp::{chan, signal, DefaultClock, Running, Unit};
 use txhdl::types::U;
+use txhdl_parts::ledcam::one::CamOne;
 use txhdl_parts::ledcam::read::{encode, idle, Deframer, Event};
 use txhdl_parts::ledcam::LedCam;
 
@@ -2016,4 +2017,114 @@ fn videos_with_a_swinging_gain_are_counted() {
     for seed in [62, 72, 82, 92] {
         combos_video(seed, HAND_SWING);
     }
+}
+
+/// One line on LED 3 beside three LEDs that are the design's own (issue
+/// 2258), run for `seconds`. `own` says what the three show at a time.
+fn run_one(seconds: f64, own: impl Fn(f64) -> u8) -> Leds {
+    let (tx, rx) = chan::<U<8>, DefaultClock>();
+    let (own_o, own_in) = signal::<U<4>, DefaultClock>();
+    let (pins_o, pins) = signal::<U<4>, DefaultClock>();
+    // 20 s between calibrations, as the FireSim tops have it.
+    let mut one = CamOne::<SYM, 8, 30, 300, 0>::default();
+    let mut sim = Running::new(one.run((rx, own_in), pins_o));
+    let mut rng = Rng(2258);
+    let mut leds = Leds {
+        changes: Default::default(),
+        sent: Default::default(),
+        ends: Default::default(),
+    };
+    let mut prev = 0u8;
+    for c in 0..(seconds / CYCLE) as usize {
+        let t = c as f64 * CYCLE;
+        if tx.ready().to_bool() {
+            let b = rng.next() as u8;
+            tx.send(U::from(b));
+            leds.sent[3].push(b);
+        }
+        own_o.set(U::from(own(t)));
+        sim.cycle();
+        let p = pins.get().raw() as u8;
+        for (k, ch) in leds.changes.iter_mut().enumerate() {
+            if (p ^ prev) >> k & 1 != 0 {
+                ch.push((t, p >> k & 1 != 0));
+            }
+        }
+        prev = p;
+    }
+    leds
+}
+
+/// The line on LED 3 is read whatever the other three show outside the
+/// pattern, and nothing is found on them: dark, all lit, one lit and two
+/// dark, blinking slowly each at its own rate, and flickering as a light for
+/// traffic does. With the clean camera, and with the phone and its times.
+#[test]
+fn one_line_beside_three_leds_of_the_design() {
+    let blink = |t: f64, period: f64| (t / period) as u64 % 2 == 1;
+    type Own = Box<dyn Fn(f64) -> u8>;
+    let owns: [(&str, Own); 5] = [
+        ("dark", Box::new(|_| 0)),
+        ("all lit", Box::new(|_| 7)),
+        ("the middle one lit", Box::new(|_| 2)),
+        (
+            "blinking slowly",
+            Box::new(move |t| {
+                (blink(t, 1.0) as u8)
+                    | ((blink(t, 1.7) as u8) << 1)
+                    | ((blink(t, 3.1) as u8) << 2)
+            }),
+        ),
+        (
+            "flickering",
+            Box::new(move |t| 1 | ((blink(t, 0.12) as u8 * 3) << 1)),
+        ),
+    ];
+    // Every case is told before any fails the test.
+    let mut all = Vec::<String>::new();
+    for (what, own) in owns {
+        let secs = 90.0;
+        let leds = run_one(secs, own);
+        // One video says little of the phone, whose noise, drops and jitter
+        // are random: twenty, each with its own.
+        for (who, cam, videos, floor) in
+            [("clean", CLEAN, 1, 70), ("phone", PHONE, 20, 45)]
+        {
+            let (mut read, mut least) = (0, usize::MAX);
+            let (mut lost, mut bad, mut found) = (0, 0, 0);
+            for seed in 0..videos {
+                let (s, _) = film(&leds, cam, secs - 1.0, 21 + seed);
+                let r = decode(&s, SYMBOL);
+                let line = &r.lines[3];
+                let mut wrong = |w: String| {
+                    all.push(format!("{what}, {who}, video {seed}: {w}"))
+                };
+                if let Err(e) = check_sent(line, &leds.sent[3]) {
+                    wrong(e);
+                }
+                if !r.ordered {
+                    wrong("the LEDs are not in order".into());
+                }
+                for (k, l) in r.lines[..3].iter().enumerate() {
+                    if l.frames != 0 {
+                        wrong(format!("{} frames on LED {k}", l.frames));
+                    }
+                }
+                read += line.bytes.len();
+                least = least.min(line.bytes.len());
+                lost += line.lost;
+                bad += line.bad;
+                found += r.calibrations;
+            }
+            let mean = read / videos as usize;
+            println!(
+                "{what}, {who}: {mean} bytes a video, at least {least}; in \
+                 {videos}: {lost} lost, {bad} bad, {found} calibrations"
+            );
+            if mean < floor {
+                all.push(format!("{what}, {who}: only {mean} bytes a video"));
+            }
+        }
+    }
+    assert!(all.is_empty(), "{all:#?}");
 }
