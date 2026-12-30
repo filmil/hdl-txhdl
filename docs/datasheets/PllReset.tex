@@ -1,0 +1,102 @@
+% SPDX-License-Identifier: Apache-2.0
+% covers: PllReset
+\datasheet{PllReset}{The power down and the reset of the PLL that two GTP
+transceivers share.}
+
+\dsfacts{\code{lib/parts/src/gtp.rs}}{\code{txhdl\_parts::gtp::PllReset}}%
+{\code{//docs:examples}}
+
+\subsection*{Function}
+
+The PLL of a pair of GTP transceivers has to stay powered down until its
+reference clock runs, and needs a reset before it is used. \code{PllReset}
+keeps it powered down until the clock generator is steady, then resets it
+and waits for the lock. It resets the PLL again when the lock does not come
+or is lost. There is one for the
+pair. \code{TxReset} and \code{RxReset}, one of each for a lane, follow its
+\code{down} and \code{up}.
+
+\subsection*{Parameters}
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}lp{0.68\textwidth}@{}}
+\toprule
+Parameter & Meaning \\
+\midrule
+\code{LOCK} & The clocks the PLL has to lock, 33 to $2^{18}$. After them the
+reset begins again. \\
+\code{Domain} & The board's clock, 125 MHz in the times below. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The constant \code{gtp::LOCK} is 250{,}000, which is 2 ms, twice the longest
+time the data sheet DS181 gives the PLL. \code{default()} checks the limit,
+so a unit that breaks it does not compile. The tables below use a
+\code{LOCK} of 200, as \code{ex\_gtpreset} does to keep its run short, and
+\code{DefaultClock} for the board's clock.
+
+\subsection*{What the ports are for}
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}lp{0.72\textwidth}@{}}
+\toprule
+Port & What \\
+\midrule
+\code{steady} & The clock generator's lock. It may change at any time. \\
+\code{lock} & The PLL's lock. It may change at any time. \\
+\code{down} & The PLL's power down. High from the start. \\
+\code{reset} & The PLL's reset. \\
+\code{up} & The PLL is locked. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\dstables{PllReset}
+
+\subsection*{Behaviour}
+
+\begin{itemize}
+\item Both inputs go through two flip-flops.
+\item While the clock generator is not steady, \code{down} is high and
+\code{reset} and \code{up} are low. This holds at any time, also when the
+PLL was locked.
+\item \code{down} stays high for 64 clocks more, 512 ns, which is
+\code{AWAKE}. As it falls, \code{reset} rises for 16 clocks, which is
+\code{HOLD}. Then the unit waits for the lock.
+\item \code{up} rises with the lock. Without a lock within \code{LOCK} clocks
+the reset begins again, and so on without end.
+\item When the lock is lost, \code{up} falls and the reset begins again at
+once. The PLL is not powered down for that.
+\end{itemize}
+
+No other input resets the PLL, since a reset of it stops both lanes.
+
+\subsection*{Verification}
+
+\begin{itemize}
+\item \code{//lib/parts:parts\_test} runs it with two lanes around a model of
+the transceivers written from the vendor's guide, UG482. The model stops the
+test when the reset is too short. The lock stays away, it is lost at each
+clock of a receiver's reset, and the clock generator is not steady.
+\item \code{//lib/examples:ex\_gtpreset} starts all four reset units and
+loses the lock once. The build checks the netlist against that run, at the
+ports and at every register, under nvc in
+\code{//docs:gtpreset\_sim\_pll\_reset\_pll\_reset\_tb\_test} and under
+Verilator in \code{//docs:gtpreset\_vsim\_pll\_reset\_test}.
+\end{itemize}
+
+\subsection*{Used by}
+
+\code{ex\_gtpreset}, in section ``The Resets of a Transceiver'' of the
+examples document.
+
+\subsection*{Limits}
+
+The model shows that the unit does what the guide says, and not that the
+silicon does it. The unit has not been placed or timed.
+
+In a simulation \code{down} is low until the unit has run once. So the unit
+comes first in the \code{join!} that runs the reset units, and the others see
+the power down from the first clock on. In a netlist \code{down} is high from
+the start, whatever the order.

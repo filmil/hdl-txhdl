@@ -1,0 +1,103 @@
+% SPDX-License-Identifier: Apache-2.0
+% covers: LinkReset
+\datasheet{LinkReset}{The reset of a \code{BoardLink}, high until both of
+its clocks have seen it.}
+
+\dsfacts{\code{lib/parts/src/gtp.rs}}{\code{txhdl\_parts::gtp::LinkReset}}%
+{\code{//docs:examples}}
+
+\subsection*{Function}
+
+A \code{BoardLink} has registers on the host's clock and on the board's, and
+its \code{rst} has to be high for three rising edges of each. The host's
+clock may be far slower than the board's, or stand still, so no count of the
+board's clocks is long enough. \code{LinkReset} counts answers of the host's
+side instead. It resets the link and no transceiver.
+
+\subsection*{Parameters}
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}lp{0.68\textwidth}@{}}
+\toprule
+Parameter & Meaning \\
+\midrule
+\code{HostClock} & The link's host's clock. \\
+\code{BoardClock} & The link's board's clock. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+The tables below use \code{DefaultClock} for the host and \code{ClkBoard}
+for the board, as the sheet of \code{BoardLink} does.
+
+\subsection*{What the ports are for}
+
+\begin{center}\footnotesize
+\begin{tabular}{@{}lp{0.72\textwidth}@{}}
+\toprule
+Port & What \\
+\midrule
+\code{ask} & The wish for a reset of the link, on the board's clock. \\
+\code{link\_rst} & The link's \code{rst}, from a register on the board's
+clock. \\
+\code{begin\_ok} & The link's users may offer words and commands, on the
+host's clock. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\dstables{LinkReset}
+
+\subsection*{Behaviour}
+
+\begin{itemize}
+\item \code{link\_rst} is high from the start and with each \code{ask}.
+\item The board's side sends a bit, the lowest of \code{round}, to the host's
+side, which sends it back through three registers. Two flip-flops on the
+board's side bring the answer back. When the answer is the bit that was sent,
+\code{round} goes on by one and the bit turns over. The eighth answer ends the
+reset.
+\item An \code{ask} during the reset begins the eight again.
+\item While the host's clock stands still, \code{link\_rst} stays high.
+\item \code{begin\_ok} is low while the host's side sees \code{link\_rst}
+high. That is two clocks of the host's after \code{link\_rst} itself, at both
+ends of the reset. So it may still be high while the first clocks of a reset
+pass, and is low before the reset ends. For the host's side a fall of it is a
+reset, also when it was high for a single clock.
+\end{itemize}
+
+The unit may itself be reset at any moment, and the host's clock may miss
+that. Old values then lie in the flip-flops between the two sides, and an old
+answer can look like a new one. There are five such flip-flops, three on the
+host's side and two on the board's, so at most five of the eight answers are
+old. A new one has gone through three registers of the host's clock, one with
+each edge, and by then so many edges have seen \code{link\_rst} high.
+
+\subsection*{Verification}
+
+\begin{itemize}
+\item \code{//lib/parts:parts\_test} begins a second reset at each tick after
+a first, with an \code{ask} or with a reset of the unit itself, and counts
+the edges that see \code{link\_rst}. The host's clock is the board's, nearly
+that, slower, faster, ten times slower, and one that misses the unit's own
+reset. In two more tests the host's clock stops at each tick of a reset.
+\item \code{//lib/examples:ex\_gtpreset} has a host's clock three times
+slower than the board's, and asks for one reset. The build checks the
+netlist against that run, at the ports and at every register, under nvc in
+\code{//docs:gtpreset\_sim\_link\_reset\_\allowbreak link\_reset\_tb\_test} and under
+Verilator in \code{//docs:gtpreset\_vsim\_link\_reset\_test}.
+\end{itemize}
+
+\subsection*{Used by}
+
+\code{ex\_gtpreset}, in section ``The Resets of a Transceiver'' of the
+examples document.
+
+\subsection*{Limits}
+
+The unit brings \code{begin\_ok} to the host's clock and nothing else. An
+\code{ask} from the host's clock has to be brought to the board's outside
+it.
+
+No simulation here shows what two flip-flops do for a value that is caught
+while it changes. The unit has not been placed or timed.

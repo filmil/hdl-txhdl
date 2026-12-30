@@ -46,8 +46,10 @@ use txhdl_parts::ethslots::EthSlots;
 use txhdl_parts::fifo::Fifo;
 use txhdl_parts::flashwin::FlashWin;
 use txhdl_parts::gpio::Gpio;
+use txhdl_parts::gtp::{LinkReset, PllReset, RxReset, TxReset};
 use txhdl_parts::hdmi::{vga, Hdmi, I2cInit};
 use txhdl_parts::i2c::I2c;
+use txhdl_parts::lineorder::LineOrder;
 use txhdl_parts::mdio::Mdio;
 use txhdl_parts::mmu::Mmu8;
 use txhdl_parts::plic::Plic3;
@@ -514,6 +516,11 @@ fn main() {
         ),
     );
     sheet(
+        "LineOrder",
+        "LineOrder<64, Domain<ClkLine>>",
+        <LineOrder![LOST = 64, Domain = ClkLine]>::lowered("line_order"),
+    );
+    sheet(
         "LinePair",
         "LinePair<8, 3, 4, 6, 32, 0, 1024, Domain<ClkPix>>",
         <LinePair![
@@ -532,6 +539,13 @@ fn main() {
         "LineStore<32, 2, 16, 16>",
         <LineStore![ADDR = 32, ID = 2, BEATS = 16, COUNT = 16]>::lowered(
             "linestore",
+        ),
+    );
+    sheet(
+        "LinkReset",
+        "LinkReset<HostClock<DefaultClock>, BoardClock<ClkBoard>>",
+        <LinkReset![HostClock = DefaultClock, BoardClock = ClkBoard]>::lowered(
+            "link_reset",
         ),
     );
     sheet(
@@ -566,9 +580,26 @@ fn main() {
     sheet("NoBeats", "NoBeats", NoBeats::lowered("nobeats"));
     sheet("NoReads", "NoReads", NoReads::<1>::lowered("noreads"));
     sheet(
+        "PllReset",
+        "PllReset<200, Domain<DefaultClock>>",
+        <PllReset![LOCK = 200, Domain = DefaultClock]>::lowered("pll_reset"),
+    );
+    sheet(
+        "RxReset",
+        "RxReset<12, 400, Domain<DefaultClock>>",
+        <RxReset![RECOVERY = 12, LATEST = 400, Domain = DefaultClock]>::lowered(
+            "rx_reset",
+        ),
+    );
+    sheet(
         "Station",
         "Station3<4, 16, U<2>, U<16>, U<16>>",
         Station3::<4, 16, U<2>, U<16>, U<16>>::lowered("station"),
+    );
+    sheet(
+        "TxReset",
+        "TxReset<400, Domain<DefaultClock>>",
+        <TxReset![LATEST = 400, Domain = DefaultClock]>::lowered("tx_reset"),
     );
     sheet(
         "AxiHost",
