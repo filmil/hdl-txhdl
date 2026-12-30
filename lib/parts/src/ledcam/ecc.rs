@@ -22,9 +22,12 @@
 //!   LEDs at one moment, each fall in four different blocks: a burst of
 //!   up to eight symbols on one LED, or two whole moments, is corrected.
 //! - **Scrambler:** each LED's bits are XORed with a PN sequence,
-//!   x⁷ + x⁶ + 1 from a seed of its own, started again after each
-//!   calibration, so that long runs of one level are rare and the grid
-//!   keeps finding edges.
+//!   x⁷ + x⁶ + 1 from a seed of its own, started again at every group,
+//!   so that long runs of one level are rare and the grid keeps finding
+//!   edges. A group so stands on its own: it is read wherever the grid
+//!   finds it, before a prefix as well as after, and its count gives its
+//!   place. The same bytes in two groups look alike on the LEDs, so a
+//!   reader does not find its grid by comparing groups.
 //! - **Bits a symbol:** a symbol carries `b` bits, 1 to 3. Each LED's
 //!   scrambled bits are cut into groups of `b`, first bit highest, and
 //!   each group is Gray coded into one of 2^b levels; a group of 31 bits
@@ -298,9 +301,9 @@ pub fn unpack(levels: &[u8], b: usize) -> Vec<bool> {
 /// The levels each LED shows for `groups` after a calibration, at `b`
 /// bits a symbol: each group spread, scrambled, packed.
 pub fn send(groups: &[Group], b: usize) -> [Vec<u8>; 4] {
-    let mut pn: [Pn; 4] = std::array::from_fn(Pn::new);
     let mut out: [Vec<u8>; 4] = Default::default();
     for g in groups {
+        let mut pn: [Pn; 4] = std::array::from_fn(Pn::new);
         let lines = spread(&blocks(g));
         for ((line, p), o) in lines.iter().zip(&mut pn).zip(&mut out) {
             let bits: Vec<bool> =
@@ -320,9 +323,9 @@ pub fn receive(
     let table = syndromes();
     let per = N.div_ceil(b);
     let groups = levels.iter().map(|l| l.len() / per).min().unwrap_or(0);
-    let mut pn: [Pn; 4] = std::array::from_fn(Pn::new);
     (0..groups)
         .map(|n| {
+            let mut pn: [Pn; 4] = std::array::from_fn(Pn::new);
             let lines: [[bool; N]; 4] = std::array::from_fn(|k| {
                 let bits = unpack(&levels[k][n * per..(n + 1) * per], b);
                 std::array::from_fn(|i| bits[i] ^ pn[k].next_bit())
@@ -802,10 +805,10 @@ mod compare {
                 lines[k].iter().map(|&x| x as u8).collect()
             });
             // The blocks as received, descrambled, as `receive` takes them.
-            let mut pn: [Pn; 4] = std::array::from_fn(Pn::new);
             for (n, (sent, got)) in
                 groups.iter().zip(receive(&back, 1)).enumerate()
             {
+                let mut pn: [Pn; 4] = std::array::from_fn(Pn::new);
                 let rx: [[bool; N]; 4] = std::array::from_fn(|k| {
                     std::array::from_fn(|i| {
                         (back[k][n * N + i] != 0) ^ pn[k].next_bit()
@@ -901,8 +904,9 @@ mod compare {
                 // At 3 %, thirty times the measured rate, groups with two
                 // or more blocks taken for other words pass the CRC with
                 // a chance of 2^-16 each; one block alone, as the CRC's
-                // test shows, all but never. Room of one, and ten times
-                // that chance.
+                // test shows, all but never. The bound is one, and ten
+                // times that chance rounded up: 2 as soon as any group
+                // has more than one block taken for another word.
                 Noise::Flips(p) if p > 0.02 => {
                     let bound = 1 + (10 * n.reached_more).div_ceil(1 << 16);
                     assert!(
@@ -935,5 +939,88 @@ mod compare {
                 (round / N) as f64 * bytes / secs(round + PREFIX),
             );
         }
+    }
+
+    /// The CRC's choice measured: a million groups at 3 % flips, each
+    /// group's four blocks given the same errors under CCITT's 0x1021
+    /// (from all ones) and under this code's CRC, and the groups that
+    /// either lets through with wrong bytes counted. About five are
+    /// expected with 0x1021 and next to none with this one. Run by hand:
+    ///   bazel test //lib/parts:parts_test --test_output=all
+    ///     --test_arg=--ignored --test_arg=crc_choice
+    #[test]
+    #[ignore = "a million groups; run by hand, see the comment"]
+    fn the_crc_choice_on_a_million_groups() {
+        let ccitt = |bits: &[bool]| {
+            let mut c: u16 = 0xffff;
+            for &b in bits {
+                let top = c & 0x8000 != 0;
+                c <<= 1;
+                if top != b {
+                    c ^= 0x1021;
+                }
+            }
+            c
+        };
+        let ours = |bits: &[bool]| crc16(bits.iter().copied());
+        let table = syndromes();
+        let mut r = Rng(77);
+        let mut wrong = [0usize; 2];
+        let mut reached = [0usize; 2];
+        let groups = 1_000_000;
+        for _ in 0..groups {
+            let g = Group {
+                count: (r.next() & 15) as u8,
+                payload: std::array::from_fn(|_| r.next() as u8),
+            };
+            // The same errors for both, on the four blocks' 124 bits.
+            let errors: [u32; BLOCKS] =
+                std::array::from_fn(|_| {
+                    (0..N).fold(0u32, |e, i| {
+                        if r.unit() < 0.03 {
+                            e | 1 << i
+                        } else {
+                            e
+                        }
+                    })
+                });
+            let crcs: [&dyn Fn(&[bool]) -> u16; 2] = [&ccitt, &ours];
+            for (v, crc) in crcs.iter().enumerate() {
+                let mut bits = checked_bits(&g);
+                let c = crc(&bits);
+                bits.extend((0..16).rev().map(|i| c >> i & 1 != 0));
+                let mut back = Vec::with_capacity(BLOCKS * K);
+                let mut misread = false;
+                let mut refused = false;
+                for (b, e) in errors.iter().enumerate() {
+                    let d = bits[b * K..(b + 1) * K]
+                        .iter()
+                        .fold(0u32, |a, &x| a << 1 | x as u32);
+                    match decode(&table, encode(d) ^ e) {
+                        Some((got, _)) => {
+                            misread |= got != d;
+                            back.extend(
+                                (0..K).rev().map(|i| got >> i & 1 != 0),
+                            );
+                        }
+                        None => refused = true,
+                    }
+                }
+                if refused || !misread {
+                    continue;
+                }
+                reached[v] += 1;
+                if crc(&back[..68])
+                    == back[68..].iter().fold(0u16, |a, &x| a << 1 | x as u16)
+                {
+                    wrong[v] += 1;
+                }
+            }
+        }
+        println!(
+            "a million groups at 3 %: reached the CRC with a block taken for another word: CCITT {}, ours {}; read WRONG: CCITT {}, ours {}",
+            reached[0], reached[1], wrong[0], wrong[1]
+        );
+        assert!(wrong[1] <= wrong[0], "ours let more through than CCITT");
     }
 }

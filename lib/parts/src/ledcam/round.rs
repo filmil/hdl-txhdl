@@ -1,0 +1,317 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A round of the text code on the board (issue 2282): the prefix, then
+//! the text in groups of [`super::ecc`], over and over. The software
+//! model, as `ecc` is, that a board design and the reader follow.
+//!
+//! The prefix takes the calibration's place, and does its work:
+//! - **The mark**, `MARK_EACH` symbols all dark, as many all lit, as many
+//!   all dark. Nothing else in a round lights all four for as long, so a
+//!   reader finds it without a flag, and times its grid from it.
+//! - **Each LED alone at each lit level**: LED 0 at its three lit
+//!   levels, then LED 1, and so on, `SLOT` symbols each. From these a
+//!   reader learns the LEDs' order, each LED's own level at each lit
+//!   level, and how much of it falls on each neighbour.
+//! - **Neighbours together at known levels**: four patterns of `SLOT`
+//!   symbols, which show whether the neighbours' glow adds up as the
+//!   slots alone say.
+//!
+//! A group stands on its own, as its scrambler starts anew with it: the
+//! reader reads the groups forwards after each prefix and backwards
+//! before it, so a video that holds only the end of one round and the
+//! start of the next is read. Each group's count gives its place modulo
+//! 16, so from one prefix alone a text of up to 16 groups, 128 bytes, is
+//! put in order; a longer one by its neighbours.
+//!
+//! The three lit levels are a parameter, `lit`, duties out of `FULL`:
+//! they are to be chosen after the combinations video, and nothing here
+//! hangs on any of them. The text itself goes at one bit a symbol, dark
+//! and `FULL`.
+use super::ecc::{receive, send, Group, Lost, N, PAYLOAD};
+
+/// A whole PWM period lit: the duty of a full LED.
+pub const FULL: u16 = 1024;
+/// Symbols of each part of the mark.
+pub const MARK_EACH: usize = 10;
+/// The mark: dark, lit, dark.
+pub const MARK: usize = 3 * MARK_EACH;
+/// Symbols of each slot of the prefix after the mark.
+pub const SLOT: usize = 4;
+/// Each LED alone at each of its three lit levels.
+pub const ALONE: usize = 4 * 3 * SLOT;
+/// The neighbours' patterns.
+pub const PATTERNS: usize = 4 * SLOT;
+/// The prefix: 94 symbols, 6.3 s at 15 a second.
+pub const PREFIX: usize = MARK + ALONE + PATTERNS;
+
+/// One symbol: each LED's duty, 0 to `FULL`.
+pub type Symbol = [u16; 4];
+
+/// The prefix, with the three lit levels `lit`, lowest first.
+pub fn prefix(lit: [u16; 3]) -> Vec<Symbol> {
+    let mut out = Vec::with_capacity(PREFIX);
+    out.extend([[0; 4]; MARK_EACH]);
+    out.extend([[FULL; 4]; MARK_EACH]);
+    out.extend([[0; 4]; MARK_EACH]);
+    for k in 0..4 {
+        for &level in &lit {
+            let mut s = [0; 4];
+            s[k] = level;
+            out.extend(std::iter::repeat_n(s, SLOT));
+        }
+    }
+    let [low, mid, high] = lit;
+    for s in [
+        [mid; 4],
+        [high, 0, high, 0],
+        [0, high, 0, high],
+        [low, high, low, high],
+    ] {
+        out.extend(std::iter::repeat_n(s, SLOT));
+    }
+    out
+}
+
+/// The text cut into groups of `PAYLOAD` bytes, the last padded with
+/// zeros, each with its place modulo 16 as its count.
+pub fn groups(text: &[u8]) -> Vec<Group> {
+    text.chunks(PAYLOAD)
+        .enumerate()
+        .map(|(n, c)| Group {
+            count: (n % 16) as u8,
+            payload: std::array::from_fn(|i| c.get(i).copied().unwrap_or(0)),
+        })
+        .collect()
+}
+
+/// One round: the prefix, then the text's groups at one bit a symbol.
+pub fn round(text: &[u8], lit: [u16; 3]) -> Vec<Symbol> {
+    let mut out = prefix(lit);
+    let lines = send(&groups(text), 1);
+    let len = lines[0].len();
+    out.extend((0..len).map(|i| {
+        std::array::from_fn(|k| if lines[k][i] != 0 { FULL } else { 0 })
+    }));
+    out
+}
+
+/// Where a mark starts in symbols read as lit or dark: `MARK_EACH` all
+/// dark, as many all lit, as many all dark.
+pub fn marks(on: &[[bool; 4]]) -> Vec<usize> {
+    let all = |p: usize, lit: bool| {
+        on[p..p + MARK_EACH]
+            .iter()
+            .all(|s| s.iter().all(|&x| x == lit))
+    };
+    (0..on.len().saturating_sub(MARK - 1))
+        .filter(|&p| {
+            all(p, false)
+                && all(p + MARK_EACH, true)
+                && all(p + 2 * MARK_EACH, false)
+        })
+        .collect()
+}
+
+/// A group read, or why not, with the symbol it starts at.
+pub type Read = (usize, Result<(Group, u32), Lost>);
+
+/// The groups read after each mark, forwards to the next mark or the
+/// end, and before it, backwards to the end of the prefix before or the
+/// start: whole groups only, each with the symbol it starts at, in the
+/// order of the symbols.
+pub fn read(on: &[[bool; 4]]) -> Vec<Read> {
+    let m = marks(on);
+    let mut starts = Vec::new();
+    for (i, &p) in m.iter().enumerate() {
+        // Forwards from the end of this prefix.
+        let end = m.get(i + 1).copied().unwrap_or(on.len());
+        let mut s = p + PREFIX;
+        while s + N <= end {
+            starts.push(s);
+            s += N;
+        }
+        // Backwards from the first mark to the start; before a later
+        // mark the groups were read forwards from the mark before.
+        if i == 0 {
+            let mut s = p;
+            while s >= N {
+                s -= N;
+                starts.push(s);
+            }
+        }
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    starts
+        .into_iter()
+        .map(|s| {
+            let levels: [Vec<u8>; 4] = std::array::from_fn(|k| {
+                on[s..s + N].iter().map(|x| x[k] as u8).collect()
+            });
+            let r = receive(&levels, 1).into_iter().next().expect("a group");
+            (s, r)
+        })
+        .collect()
+}
+
+/// The text from groups read, put in order by their counts: `None` where
+/// a place modulo 16 was not read. Up to 16 groups.
+pub fn text_of(reads: &[Read], groups: usize) -> Vec<Option<[u8; PAYLOAD]>> {
+    let mut out = vec![None; groups];
+    for (_, r) in reads {
+        if let Ok((g, _)) = r {
+            if let Some(slot) = out.get_mut(g.count as usize) {
+                *slot = Some(g.payload);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Some lit levels for the tests, none of them the board's choice.
+    const LIT: [u16; 3] = [100, 400, FULL];
+
+    fn text(n: usize) -> Vec<u8> {
+        (0..n).map(|i| (i * 37 + 11) as u8).collect()
+    }
+
+    fn lit_or_dark(s: &[Symbol]) -> Vec<[bool; 4]> {
+        s.iter().map(|x| x.map(|d| d * 2 > FULL)).collect()
+    }
+
+    /// The prefix is 94 symbols, its slots light one LED each, and a
+    /// mark is found only where it starts, in many rounds.
+    #[test]
+    fn the_mark_is_found_only_at_its_place() {
+        assert_eq!(prefix(LIT).len(), 94);
+        for (n, s) in prefix(LIT)[MARK..MARK + ALONE].iter().enumerate() {
+            let k = n / (3 * SLOT);
+            assert!(
+                s.iter().enumerate().all(|(j, &d)| (j == k) == (d != 0)),
+                "{n}"
+            );
+        }
+        for len in [8, 64, 120, 128] {
+            let r = round(&text(len), LIT);
+            let mut stream = Vec::new();
+            for _ in 0..4 {
+                stream.extend_from_slice(&r);
+            }
+            let want: Vec<usize> = (0..4).map(|i| i * r.len()).collect();
+            assert_eq!(marks(&lit_or_dark(&stream)), want, "{len} bytes");
+        }
+    }
+
+    /// Every round gives its text's groups back, forwards.
+    #[test]
+    fn a_round_is_read_forwards() {
+        let t = text(100);
+        let r = round(&t, LIT);
+        let got = read(&lit_or_dark(&r));
+        let want = groups(&t);
+        assert_eq!(got.len(), want.len());
+        for ((at, g), w) in got.iter().zip(&want) {
+            assert_eq!(g.as_ref().map(|x| x.0), Ok(*w), "group at {at}");
+        }
+    }
+
+    /// How long a video must be to hold one prefix and the whole text,
+    /// starting anywhere: for texts of 1 to 16 groups, every start in a
+    /// round, the shortest stretch from which every group is read. It is
+    /// at most the round and one group less a symbol: the groups before
+    /// a mark are read backwards from it, and a stretch that starts just
+    /// inside a group needs that group from after the next prefix.
+    /// Printed for each length.
+    #[test]
+    fn a_video_of_a_round_and_a_group_holds_the_text() {
+        for n in [1, 2, 4, 8, 12, 16] {
+            let t = text(n * PAYLOAD);
+            let r = round(&t, LIT);
+            let mut stream = Vec::new();
+            for _ in 0..4 {
+                stream.extend_from_slice(&r);
+            }
+            let on = lit_or_dark(&stream);
+            let whole = |a: usize, len: usize| {
+                text_of(&read(&on[a..a + len]), n)
+                    .iter()
+                    .zip(groups(&t))
+                    .all(|(got, want)| *got == Some(want.payload))
+            };
+            // The shortest length for each start, by halving: a longer
+            // stretch from the same start holds all a shorter one does.
+            let longest = (r.len()..2 * r.len())
+                .map(|a| {
+                    assert!(whole(a, 2 * r.len()), "{n} groups from {a}");
+                    let (mut lo, mut hi) = (0, 2 * r.len());
+                    while lo + 1 < hi {
+                        let mid = (lo + hi) / 2;
+                        if whole(a, mid) {
+                            hi = mid;
+                        } else {
+                            lo = mid;
+                        }
+                    }
+                    hi
+                })
+                .max()
+                .unwrap_or(0);
+            println!(
+                "{n} groups, a round of {} symbols: every start read within {longest} symbols, {:.1} s",
+                r.len(),
+                longest as f64 / 15.0
+            );
+            assert!(longest <= r.len() + N - 1, "{n} groups: {longest}");
+        }
+    }
+
+    /// Runs of one level on one LED, and moments with no edge on any LED,
+    /// over random texts: counted and printed, not bounded, as the data
+    /// and the scrambler together can make any pattern. The grid lives
+    /// from all four LEDs together.
+    #[test]
+    fn runs_and_edges_are_counted() {
+        let mut x = 0x2545_f491_4f6c_dd1du64;
+        let mut t = vec![0u8; 16 * PAYLOAD * 50];
+        for b in t.iter_mut() {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            *b = x as u8;
+        }
+        let lines = send(&groups(&t), 1);
+        let len = lines[0].len();
+        let mut long_runs = 0;
+        let mut longest = 0;
+        for l in &lines {
+            let mut run = 1;
+            for i in 1..len {
+                run = if l[i] == l[i - 1] { run + 1 } else { 1 };
+                longest = longest.max(run);
+                if run == 10 {
+                    long_runs += 1;
+                }
+            }
+        }
+        let still = (1..len)
+            .filter(|&i| lines.iter().all(|l| l[i] == l[i - 1]))
+            .count();
+        let mut still_run = 0;
+        let mut still_longest = 0;
+        for i in 1..len {
+            still_run = if lines.iter().all(|l| l[i] == l[i - 1]) {
+                still_run + 1
+            } else {
+                0
+            };
+            still_longest = still_longest.max(still_run);
+        }
+        println!(
+            "over {len} symbols of random text: runs of 10 or more on one LED {long_runs}, the longest {longest}; moments with no edge on any LED {still} ({:.1} %), the longest stretch of them {still_longest}",
+            100.0 * still as f64 / len as f64
+        );
+    }
+}
