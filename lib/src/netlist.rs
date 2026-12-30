@@ -815,6 +815,26 @@ pub fn inlined_end() -> Vec<(String, Expr)> {
     INLINE.with(|f| f.borrow_mut().pop().map(|(w, _)| w).unwrap_or_default())
 }
 
+/// The function that a call in a lowered body goes to, `given`, which has to
+/// be TxHDL's own: each function of Rust has a type of its own, so `F` is the
+/// type of `txhdls` alone. `#[lower]` writes this for `mux`, `sra` and
+/// `lt_signed`, which it reads as TxHDL's by their names (issue 2341).
+#[doc(hidden)]
+#[inline(always)]
+pub const fn same<F: Copy>(_txhdls: F, given: F) -> F {
+    given
+}
+
+/// As [`same`], for a name that the lowering reads as a function under
+/// `#[lower]` in the file: `T` is the type of that name, which stands beside
+/// such a function.
+#[doc(hidden)]
+#[inline(always)]
+#[allow(clippy::extra_unused_type_parameters)]
+pub const fn lowered<T, F: Copy>(given: F) -> F {
+    given
+}
+
 /// A value bound in a helper that `#[lower]` reached through its
 /// `lowered`, from another file: the expression itself when it is read
 /// once or costs nothing to read again, and otherwise a wire of the unit

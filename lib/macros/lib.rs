@@ -1262,6 +1262,7 @@ mod seq;
 mod groups;
 
 mod condition;
+mod ours;
 mod outside;
 mod process;
 // `#[named_type_params]`: type parameters given by name (#1899).
@@ -5344,6 +5345,7 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
                             }),
                         };
                     }
+                    ours::takes(&f, v.len())?;
                     return Ok(match f.as_str() {
                         "sra" => ebin(">>>", &v[0], &v[1]),
                         "lt_signed" => ebin("<s", &v[0], &v[1]),

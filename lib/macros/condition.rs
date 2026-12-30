@@ -12,7 +12,7 @@
 //! it are left as they are, and so is what stands in the arguments of a
 //! macro that is not known here, whose tokens need not be Rust.
 use super::outside::word;
-use super::{is_ident, punct_at};
+use super::{is_ident, ours, punct_at};
 use proc_macro::{Delimiter, Group, Spacing, Span, TokenStream, TokenTree};
 
 /// The macros of the runtime whose arguments are Rust as it is written.
@@ -55,7 +55,7 @@ pub(crate) fn wrapped(body: TokenStream) -> TokenStream {
 /// constant, whose value cannot call a trait's function. A constant in a
 /// type or in the length of an array is not told apart, and an `if` in it is
 /// refused by the compiler.
-fn kept(ts: &[TokenTree], k: usize) -> Option<usize> {
+pub(crate) fn kept(ts: &[TokenTree], k: usize) -> Option<usize> {
     let group = |at: usize| matches!(ts.get(at), Some(TokenTree::Group(_)));
     if punct_at(ts, k, '#') && group(k + 1) {
         return Some(k + 2);
@@ -166,17 +166,21 @@ fn call(cond: TokenStream, at: Span) -> Vec<TokenTree> {
     out
 }
 
-/// `#[lower]` on a function: its body, unless it is a `const fn`, which
-/// cannot call a trait's function.
+/// `#[lower]` on a function: its body, but a `const fn` keeps its `if`s, as
+/// it cannot call a trait's function.
 pub(crate) fn in_fn(item: TokenStream) -> TokenStream {
     let mut ts: Vec<TokenTree> = item.into_iter().collect();
     let at = ts.iter().position(|t| is_ident(t, "fn")).unwrap_or(0);
-    if ts[..at].iter().any(|t| is_ident(t, "const")) {
-        return ts.into_iter().collect();
-    }
+    let of_const = ts[..at].iter().any(|t| is_ident(t, "const"));
     if let Some(TokenTree::Group(g)) = ts.last().cloned() {
         if g.delimiter() == Delimiter::Brace {
-            let mut ng = Group::new(g.delimiter(), wrapped(g.stream()));
+            let mut body = g.stream();
+            if !of_const {
+                body = wrapped(body);
+            }
+            // The lowering that other files use reads the three names as
+            // TxHDL's, also if the file has a lowered one (issue 2341).
+            let mut ng = Group::new(g.delimiter(), ours::held(body, &[]));
             ng.set_span(g.span());
             ts.pop();
             ts.push(TokenTree::Group(ng));

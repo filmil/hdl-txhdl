@@ -276,3 +276,35 @@ rust_library(
     deps = DEPS + ["//lib/parts:txhdl_parts"],
     tags = ["manual"],
 )
+
+# Expected to fail (#2341): a function called `mux`, `sra` or `lt_signed` that
+# is not TxHDL's, in what is lowered.
+[
+    rust_library(
+        name = name,
+        srcs = [name + ".rs"],
+        edition = "2021",
+        proc_macro_deps = MACROS,
+        tags = ["manual"],
+        deps = DEPS,
+    )
+    for name in [
+        "probe_own_mux",
+        "probe_own_mux_glob",
+        "probe_own_mux_imported",
+        "probe_own_mux_in_fn",
+        "probe_own_mux_beside_closure",
+        "probe_own_mux_let",
+        "probe_own_mux_field",
+        "probe_own_mux_turbofish",
+        "probe_own_mux_const",
+        "probe_own_mux_helper",  # E0747
+        "probe_own_mux_other_lowered",
+        "probe_own_mux_use_in_loop",  # the macro's own message
+        "probe_own_mux_use_in_closure",
+        "probe_own_mux_fn_in_closure",
+        "probe_own_mux_one",  # the macro's own message
+        "probe_own_sra",
+        "probe_own_lt_signed",
+    ]
+]
