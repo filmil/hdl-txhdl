@@ -3,7 +3,7 @@
 //! software model, the reference that a board design and the reader
 //! follow.
 //!
-//! The first film of the LED test lost texts not to symbols read wrong
+//! The first video of the LED test lost texts not to symbols read wrong
 //! but at their edges, and a frame of the line code above is lost to one
 //! bad symbol and can take the next frame's flag with it. This code has
 //! no flags and no stuffing. After each calibration the four LEDs send
@@ -51,8 +51,30 @@ pub const GROUP_SYMBOLS: usize = N;
 /// The CRC-16's polynomial, x¹⁶ + x¹² + x⁵ + 1, run from all ones and
 /// not reflected (CRC-16/CCITT-FALSE, over bits).
 pub const CRC16_POLY: u16 = 0x1021;
-/// The scrambler's seeds, one per LED, none zero.
-pub const PN_SEEDS: [u8; 4] = [0x01, 0x2b, 0x55, 0x6e];
+/// The scrambler's state `n` steps after `seed`.
+const fn pn_after(seed: u8, n: usize) -> u8 {
+    let mut s = seed;
+    let mut i = 0;
+    while i < n {
+        let fb = (s >> 6 ^ s >> 5) & 1;
+        s = (s << 1 | fb) & 0x7f;
+        i += 1;
+    }
+    s
+}
+
+/// How far along LED 0's sequence each LED's scrambler starts. Far apart,
+/// so that neighbours never show each other's last symbols, the worst
+/// case for glow and for a picture across an edge.
+pub const PN_SHIFTS: [usize; 4] = [0, 32, 64, 96];
+/// The scrambler's seeds, one per LED: LED 0's seed 0x01 moved on by
+/// `PN_SHIFTS`.
+pub const PN_SEEDS: [u8; 4] = [
+    pn_after(0x01, PN_SHIFTS[0]),
+    pn_after(0x01, PN_SHIFTS[1]),
+    pn_after(0x01, PN_SHIFTS[2]),
+    pn_after(0x01, PN_SHIFTS[3]),
+];
 
 /// The remainder of `v` modulo `G`.
 fn rem(mut v: u32) -> u32 {
@@ -417,6 +439,27 @@ mod tests {
         }
     }
 
+    /// Each LED's scrambler runs LED 0's sequence from its shift, so the
+    /// four never run near one another; the seeds are printed.
+    #[test]
+    fn the_scrambler_runs_four_shifts_far_apart() {
+        let zero: Vec<bool> = {
+            let mut p = Pn::new(0);
+            (0..254).map(|_| p.next_bit()).collect()
+        };
+        for k in 0..4 {
+            let mut p = Pn::new(k);
+            let mine: Vec<bool> = (0..127).map(|_| p.next_bit()).collect();
+            assert_eq!(
+                mine[..],
+                zero[PN_SHIFTS[k]..PN_SHIFTS[k] + 127],
+                "LED {k}"
+            );
+            assert_ne!(PN_SEEDS[k], 0, "LED {k}");
+        }
+        println!("scrambler seeds: {:#04x?}", PN_SEEDS);
+    }
+
     /// Spread and gathered, the blocks are the same; each LED's symbols
     /// in a row, and the four LEDs at one moment, are in four blocks.
     #[test]
@@ -537,5 +580,234 @@ mod tests {
             assert_eq!(got.map(|x| x.0), Ok(gs[0]));
             assert_eq!(got.unwrap().1, 8);
         }
+    }
+}
+
+/// The old line code against this one, symbol by symbol, with no
+/// pictures: each side sends texts of `PAYLOAD` bytes after each
+/// calibration of today's board, `CAL_LEN` symbols every `EVERY`, the
+/// symbols go through some noise at one bit a symbol, and each side's
+/// reader reads them back. A text is read, lost, or read WRONG: given
+/// out as good with bytes that were not sent.
+#[cfg(test)]
+mod compare {
+    use super::*;
+    use crate::ledcam::board::EVERY;
+    use crate::ledcam::read::{encode as old_encode, idle, Deframer, Event};
+    use crate::ledcam::CAL_LEN;
+
+    /// Symbols a second, a fifteenth of a second each.
+    const RATE: f64 = 15.0;
+    /// The prefix the board will send with each calibration: the mark,
+    /// each LED alone at three lit levels, neighbour patterns (#2282).
+    const PREFIX: usize = 94;
+    /// Calibration periods sent for each kind of noise.
+    const PERIODS: usize = 500;
+    /// On average one burst, or one loss of whole moments, in this many
+    /// symbols.
+    const EVENT_EVERY: f64 = 200.0;
+
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+        fn unit(&mut self) -> f64 {
+            (self.next() >> 11) as f64 / (1u64 << 53) as f64
+        }
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Noise {
+        /// Each symbol flipped alone with this chance.
+        Flips(f64),
+        /// Runs of this many symbols flipped on one LED.
+        Burst(usize),
+        /// This many whole moments in a row lost: each LED's symbol a
+        /// guess.
+        Moments(usize),
+    }
+
+    fn noisy(lines: &mut [Vec<bool>; 4], noise: Noise, r: &mut Rng) {
+        let len = lines.iter().map(|l| l.len()).min().unwrap_or(0);
+        match noise {
+            Noise::Flips(p) => {
+                for l in lines.iter_mut() {
+                    for x in l.iter_mut() {
+                        if r.unit() < p {
+                            *x = !*x;
+                        }
+                    }
+                }
+            }
+            Noise::Burst(n) => {
+                for i in 0..len {
+                    if r.unit() < 1.0 / EVENT_EVERY {
+                        let k = r.below(4);
+                        for x in lines[k].iter_mut().skip(i).take(n) {
+                            *x = !*x;
+                        }
+                    }
+                }
+            }
+            Noise::Moments(n) => {
+                for i in 0..len {
+                    if r.unit() < 1.0 / EVENT_EVERY {
+                        for l in lines.iter_mut() {
+                            for x in l.iter_mut().skip(i).take(n) {
+                                *x = r.next() & 1 != 0;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Texts read, lost and read wrong, and the texts sent.
+    #[derive(Default, Debug)]
+    struct Count {
+        read: usize,
+        lost: usize,
+        wrong: usize,
+        sent: usize,
+    }
+
+    /// The old code: each LED its own line, frames of `PAYLOAD` bytes
+    /// as long as they fit in `EVERY` symbols with the closing flag.
+    fn old(noise: Noise, seed: u64) -> Count {
+        let mut r = Rng(seed);
+        let mut c = Count::default();
+        for _ in 0..PERIODS {
+            let mut sent: [Vec<(u8, Vec<u8>)>; 4] = Default::default();
+            let mut lines: [Vec<bool>; 4] = Default::default();
+            for (k, line) in lines.iter_mut().enumerate() {
+                let mut run = (false, 0u8);
+                let mut seq = 0u8;
+                loop {
+                    let payload: Vec<u8> =
+                        (0..PAYLOAD).map(|_| r.next() as u8).collect();
+                    let mut try_run = run;
+                    let f = old_encode(seq, &payload, &mut try_run);
+                    // Room for this frame and a closing flag of at most 9.
+                    if line.len() + f.len() + 9 > EVERY {
+                        break;
+                    }
+                    line.extend(f);
+                    run = try_run;
+                    sent[k].push((seq, payload));
+                    seq = (seq + 1) & 15;
+                }
+                line.extend(idle(&mut run));
+            }
+            noisy(&mut lines, noise, &mut r);
+            for (k, line) in lines.iter().enumerate() {
+                c.sent += sent[k].len();
+                let mut d = Deframer::new();
+                let mut got = vec![false; sent[k].len()];
+                for &x in line {
+                    if let Some(Event::Frame { seq, payload }) = d.push(x) {
+                        match sent[k].iter().position(|s| s.0 == seq) {
+                            Some(j) if sent[k][j].1 == payload => got[j] = true,
+                            _ => c.wrong += 1,
+                        }
+                    }
+                }
+                let read = got.iter().filter(|&&g| g).count();
+                c.read += read;
+                c.lost += sent[k].len() - read;
+            }
+        }
+        c
+    }
+
+    /// This code: `EVERY / N` groups after each calibration, all four
+    /// LEDs together.
+    fn new(noise: Noise, seed: u64) -> Count {
+        let mut r = Rng(seed);
+        let mut c = Count::default();
+        for _ in 0..PERIODS {
+            let groups: Vec<Group> = (0..EVERY / N)
+                .map(|n| Group {
+                    count: (n % 16) as u8,
+                    payload: std::array::from_fn(|_| r.next() as u8),
+                })
+                .collect();
+            let levels = send(&groups, 1);
+            let mut lines: [Vec<bool>; 4] = std::array::from_fn(|k| {
+                levels[k].iter().map(|&v| v != 0).collect()
+            });
+            noisy(&mut lines, noise, &mut r);
+            let back: [Vec<u8>; 4] = std::array::from_fn(|k| {
+                lines[k].iter().map(|&x| x as u8).collect()
+            });
+            for (g, got) in groups.iter().zip(receive(&back, 1)) {
+                c.sent += 1;
+                match got {
+                    Ok((h, _)) if h == *g => c.read += 1,
+                    Ok(_) => c.wrong += 1,
+                    Err(_) => c.lost += 1,
+                }
+            }
+        }
+        c
+    }
+
+    /// Both codes under each noise, printed side by side; this code
+    /// never reads a text wrong. The net rates, in bytes a second of
+    /// texts sent, follow, with the calibration, and with the prefix.
+    #[test]
+    fn the_old_code_against_this_one() {
+        let mut noises = vec![
+            Noise::Flips(0.001),
+            Noise::Flips(0.004),
+            Noise::Flips(0.012),
+            Noise::Flips(0.03),
+        ];
+        noises.extend((2..=10).map(Noise::Burst));
+        noises.extend([Noise::Moments(1), Noise::Moments(2)]);
+        for (i, &noise) in noises.iter().enumerate() {
+            let o = old(noise, 1000 + i as u64);
+            let n = new(noise, 2000 + i as u64);
+            let what = match noise {
+                Noise::Flips(p) if i == 0 => format!(
+                    "flips {:.1} % (measured on the first video)",
+                    p * 100.0
+                ),
+                Noise::Flips(p) => format!("flips {:.1} %", p * 100.0),
+                Noise::Burst(b) => {
+                    format!("bursts of {b} on one LED, one in {EVENT_EVERY} symbols")
+                }
+                Noise::Moments(m) => {
+                    format!(
+                        "{m} whole moments lost, one in {EVENT_EVERY} symbols"
+                    )
+                }
+            };
+            println!(
+                "{what}: old read {} lost {} WRONG {} of {}; new read {} lost {} WRONG {} of {}",
+                o.read, o.lost, o.wrong, o.sent, n.read, n.lost, n.wrong, n.sent
+            );
+            assert!(n.sent >= PERIODS * (EVERY / N), "{what}: {} sent", n.sent);
+            assert_eq!(n.wrong, 0, "{what}: this code read {} wrong", n.wrong);
+        }
+        // Texts sent per calibration period, without noise.
+        let per_old = old(Noise::Flips(0.0), 1).sent as f64 / PERIODS as f64;
+        let per_new = (EVERY / N) as f64;
+        let bytes = PAYLOAD as f64;
+        let secs = |sym: usize| sym as f64 / RATE;
+        println!(
+            "net rate, bytes a second: old {:.2}, new {:.2}, new with the prefix of {PREFIX} each calibration {:.2}",
+            per_old * bytes / secs(EVERY + CAL_LEN),
+            per_new * bytes / secs(EVERY + CAL_LEN),
+            per_new * bytes / secs(EVERY + CAL_LEN + PREFIX),
+        );
     }
 }
