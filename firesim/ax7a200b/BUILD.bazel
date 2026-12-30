@@ -66,6 +66,98 @@ rust_test(
     edition = "2021",
 )
 
+# The Verilog of `board_led` and `bus_watch`, at the board's numbers.
+rust_binary(
+    name = "status_netlist",
+    srcs = ["status_netlist.rs"],
+    edition = "2021",
+    deps = [
+        ":board_status",
+        "//lib:txhdl",
+    ],
+)
+
+genrule(
+    name = "board_led_v",
+    outs = ["board_led.v"],
+    cmd = "$(location :status_netlist) > $@",
+    tools = [":status_netlist"],
+)
+
+# What each bitstream is made from, by design, but for the module below that
+# says so.
+_SOURCES = {
+    "gcd": [
+        ":board_led_v",
+        ":hostlink_v",
+        ":gcd/FireSim-generated.sv",
+        "//eth:mac_v",
+        "//eth:eth_rgmii",
+        "//lib/board:chan_cdc",
+        "firesim_eth_top.v",
+    ],
+    "rocket": [
+        ":board_led_v",
+        ":rocket_link_v",
+        "@firesim_rocket_nitefury//:sv",
+        "//eth:mac_v",
+        "//eth:eth_rgmii",
+        "//lib/board:chan_cdc",
+        "rocket_eth_top.v",
+        "rocket_resets.v",
+    ],
+} | {
+    design: [
+        ":board_led_v",
+        ":hostlink_v",
+        "//eth:mac_v",
+        "//eth:eth_rgmii",
+        "//firesim/ax7a200b/" + design + ":box_sources",
+        "//lib/board:chan_cdc",
+        "firesim_eth_top.v",
+    ]
+    for design in [
+        "counter",
+        "vreteno",
+    ]
+}
+
+# The first three bytes that LED 4 sends: the version of the table and the
+# design, as board_status.rs has them, and 16 bits of a hash of the sources
+# above and of the constraints. The hash is of what is in the files, so the same
+# files give the same bitstream, whenever and wherever it is built. Vivado's
+# version and the settings of the rules are not in it.
+[
+    genrule(
+        name = design + "_build_id",
+        srcs = _SOURCES[design] + [
+            ":rocket_xdc" if design == "rocket" else ":xdc",
+        ],
+        outs = [design + "_build_id.v"],
+        cmd = "$(location :build_id) " + number + " $(SRCS) > $@",
+        tools = [":build_id"],
+    )
+    for design, number in {
+        "gcd": "1",
+        "counter": "2",
+        "rocket": "3",
+        "vreteno": "4",
+    }.items()
+]
+
+rust_binary(
+    name = "build_id",
+    srcs = ["build_id.rs"],
+    edition = "2021",
+    deps = [":board_status"],
+)
+
+rust_test(
+    name = "build_id_test",
+    crate = ":build_id",
+    edition = "2021",
+)
+
 # The Verilog of `host_bridge`, with HostLink, LiteMaster and the board's
 # registers inside.
 rust_binary(
@@ -171,6 +263,7 @@ filegroup(
     name = "xdc",
     srcs = [
         "ax7a200b_firesim.xdc",
+        "board_led.xdc",
         "//eth:echo_xdc",
     ],
 )
@@ -181,14 +274,7 @@ filegroup(
 #   bazel build //firesim/ax7a200b:gcd_eth_pnr
 vivado_synthesis2(
     name = "gcd_eth_synth",
-    srcs = [
-        ":hostlink_v",
-        ":gcd/FireSim-generated.sv",
-        "//eth:mac_v",
-        "//eth:eth_rgmii",
-        "//lib/board:chan_cdc",
-        "firesim_eth_top.v",
-    ],
+    srcs = _SOURCES["gcd"] + [":gcd_build_id"],
     part = "xc7a200tfbg484-2",
     top = "firesim_eth_top",
     xdcs = [":xdc"],
@@ -211,14 +297,7 @@ vivado_place_and_route2(
 [
     vivado_synthesis2(
         name = design + "_eth_synth",
-        srcs = [
-            ":hostlink_v",
-            "//eth:mac_v",
-            "//eth:eth_rgmii",
-            "//firesim/ax7a200b/" + design + ":box_sources",
-            "//lib/board:chan_cdc",
-            "firesim_eth_top.v",
-        ],
+        srcs = _SOURCES[design] + [":" + design + "_build_id"],
         part = "xc7a200tfbg484-2",
         top = "firesim_eth_top",
         xdcs = [":xdc"],
@@ -309,6 +388,7 @@ filegroup(
     name = "rocket_xdc",
     srcs = [
         "ax7a200b_rocket.xdc",
+        "board_led.xdc",
         "//cpu/vreteno:board/ax7a200_ddr3.xdc",
         "//eth:echo_xdc",
     ],
@@ -316,15 +396,7 @@ filegroup(
 
 vivado_synthesis2(
     name = "rocket_eth_synth",
-    srcs = [
-        ":rocket_link_v",
-        "@firesim_rocket_nitefury//:sv",
-        "//eth:mac_v",
-        "//eth:eth_rgmii",
-        "//lib/board:chan_cdc",
-        "rocket_eth_top.v",
-        "rocket_resets.v",
-    ],
+    srcs = _SOURCES["rocket"] + [":rocket_build_id"],
     part = "xc7a200tfbg484-2",
     top = "rocket_eth_top",
     xdcs = [":rocket_xdc"],

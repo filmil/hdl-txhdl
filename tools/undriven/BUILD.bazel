@@ -8,6 +8,7 @@ NETLISTS = [
     "//cpu/vreteno:board.v",
     "//cpu/vreteno/dbgpair:dbgpair.v",
     "//eth:eth_mac.v",
+    "//firesim/ax7a200b:board_led.v",
     "//firesim/ax7a200b:hostlink.v",
     "//firesim/ax7a200b:rocket_link.v",
     "//firesim/ax7a200b/counter:counter.v",
