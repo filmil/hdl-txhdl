@@ -18,14 +18,15 @@
 //! A group stands on its own, as its scrambler starts anew with it: the
 //! reader reads the groups forwards after each prefix and backwards
 //! before it, so a video that holds only the end of one round and the
-//! start of the next is read. Each group's count gives its place modulo
-//! 16, so from one prefix alone a text of up to 16 groups, 128 bytes, is
-//! put in order; a longer one by its neighbours.
+//! start of the next is read, and a prefix the reader missed costs no
+//! group if the marks either side of it are found. Each group's count
+//! gives its place modulo 16, so [`text_of`] puts a text of up to 16
+//! groups, 128 bytes, in order; a longer one it does not, as its places
+//! repeat.
 //!
-//! The three lit levels are a parameter, `lit`, duties out of `FULL`:
-//! they are to be chosen after the combinations video, and nothing here
-//! hangs on any of them. The text itself goes at one bit a symbol, dark
-//! and `FULL`.
+//! The three lit levels are a parameter, `lit`, duties out of `FULL`,
+//! the highest of them `FULL`: the text goes at one bit a symbol, dark
+//! and `FULL`, and a reader learns how a lit LED looks from that slot.
 use super::ecc::{receive, send, Group, Lost, N, PAYLOAD};
 
 /// A whole PWM period lit: the duty of a full LED.
@@ -48,6 +49,7 @@ pub type Symbol = [u16; 4];
 
 /// The prefix, with the three lit levels `lit`, lowest first.
 pub fn prefix(lit: [u16; 3]) -> Vec<Symbol> {
+    assert_eq!(lit[2], FULL, "the highest lit level is the text's, FULL");
     let mut out = Vec::with_capacity(PREFIX);
     out.extend([[0; 4]; MARK_EACH]);
     out.extend([[FULL; 4]; MARK_EACH]);
@@ -122,7 +124,10 @@ pub type Read = (usize, Result<(Group, u32), Lost>);
 /// The groups read after each mark, forwards to the next mark or the
 /// end, and before it, backwards to the end of the prefix before or the
 /// start: whole groups only, each with the symbol it starts at, in the
-/// order of the symbols.
+/// order of the symbols. Between two marks a round apart the two ways
+/// give the same groups; where a mark between them was missed they do
+/// not, and the groups before the later mark are still read backwards
+/// from it, while those read forwards past the missed prefix are lost.
 pub fn read(on: &[[bool; 4]]) -> Vec<Read> {
     let m = marks(on);
     let mut starts = Vec::new();
@@ -134,14 +139,12 @@ pub fn read(on: &[[bool; 4]]) -> Vec<Read> {
             starts.push(s);
             s += N;
         }
-        // Backwards from the first mark to the start; before a later
-        // mark the groups were read forwards from the mark before.
-        if i == 0 {
-            let mut s = p;
-            while s >= N {
-                s -= N;
-                starts.push(s);
-            }
+        // Backwards to the end of the prefix before, or the start.
+        let from = if i == 0 { 0 } else { m[i - 1] + PREFIX };
+        let mut s = p;
+        while s >= from + N {
+            s -= N;
+            starts.push(s);
         }
     }
     starts.sort_unstable();
@@ -170,9 +173,11 @@ pub struct Text {
 
 /// The text from groups read, put in order by their counts. The number
 /// of groups comes from the group that ends where a mark starts, the
-/// text's last: its count and one, up to 16 groups. Without it, the
-/// groups read are given in their places, and the end is not known.
-/// `None` only where no group was read.
+/// text's last: its count and one, up to 16 groups. A text of more
+/// than 16 groups is not put in order, as the counts repeat: groups 16
+/// on take the places of 0 on. Without the last group, the groups read
+/// are given in their places, and the end is not known. `None` only
+/// where no group was read.
 pub fn text_of(on: &[[bool; 4]]) -> Option<Text> {
     let m = marks(on);
     let reads = read(on);
@@ -215,6 +220,28 @@ mod tests {
 
     fn lit_or_dark(s: &[Symbol]) -> Vec<[bool; 4]> {
         s.iter().map(|x| x.map(|d| d * 2 > FULL)).collect()
+    }
+
+    /// A prefix spoiled so that its mark is not found costs the groups
+    /// read forwards past it, but those before the next mark are read
+    /// backwards from that mark: three rounds give all their groups.
+    #[test]
+    fn a_missed_prefix_costs_no_round() {
+        let r = round(&text(64), LIT);
+        let groups = (r.len() - PREFIX) / N;
+        let mut stream = Vec::new();
+        for _ in 0..3 {
+            stream.extend_from_slice(&r);
+        }
+        let mut on = lit_or_dark(&stream);
+        // One symbol of the second mark's lit part read dark.
+        on[r.len() + MARK_EACH + 3] = [false; 4];
+        assert_eq!(marks(&on), vec![0, 2 * r.len()]);
+        let ok = read(&on).iter().filter(|(_, x)| x.is_ok()).count();
+        assert_eq!(ok, 3 * groups);
+        let t = text_of(&on).expect("a text");
+        assert!(t.end_known && t.groups.len() == groups);
+        assert!(t.groups.iter().all(Option::is_some));
     }
 
     /// The prefix is 94 symbols, its slots light one LED each, and a

@@ -222,7 +222,8 @@ pub fn marks(frames: &[Frame], grid: &Grid) -> Vec<f64> {
     out
 }
 
-/// What the prefix that begins at `start` teaches.
+/// What the prefix that begins at `start` teaches; `None` if a part of
+/// it has no picture, or if an LED showed no rise at full.
 pub fn learn(
     frames: &[Frame],
     grid: &Grid,
@@ -258,6 +259,12 @@ pub fn learn(
     }
     let lit_seen: [[f64; 4]; 3] =
         std::array::from_fn(|j| std::array::from_fn(|k| slot_seen[k][j][k]));
+    // An LED that showed no rise at full, as a false mark, a dead LED
+    // or one covered, teaches nothing: every share and level below is
+    // counted against that rise.
+    if (0..4).any(|k| lit_seen[2][k] - dark[k] <= 1e-9) {
+        return None;
+    }
     let glow: [[f64; 4]; 4] = std::array::from_fn(|j| {
         let rise = (lit_seen[2][j] - dark[j]).max(1e-9);
         std::array::from_fn(|k| {
@@ -579,6 +586,41 @@ mod tests {
         );
         assert_eq!(wrong, 0);
         assert!(whole(&text_of(&on), &t, 8));
+    }
+
+    /// An empty text, prefixes only, with the glow of the hand-held
+    /// videos: a mark is found at each prefix and nowhere else, though
+    /// the slots of one LED alone read as dark by the four's sum and the
+    /// neighbours' patterns as nearly lit, just before the next mark's
+    /// dark.
+    #[test]
+    fn an_empty_text_shows_only_its_marks() {
+        let r = round(&[], LIT);
+        let mut sent = Vec::new();
+        for _ in 0..4 {
+            sent.extend_from_slice(&r);
+        }
+        let h = Hand {
+            glow: 0.22,
+            noise: 0.0,
+            swing: 0.0,
+            clock: 0.0,
+            jitter: 0.0,
+            drops: false,
+        };
+        let secs = sent.len() as f64 * GRID.symbol + 1.0;
+        let frames = video(&sent, 0.013, 0.0, secs, h, 3);
+        let found = marks(&frames, &GRID);
+        let want: Vec<f64> = (0..4)
+            .map(|i| 0.013 + (i * r.len()) as f64 * GRID.symbol)
+            .collect();
+        assert_eq!(found.len(), want.len(), "{found:?}, want {want:?}");
+        for (f, w) in found.iter().zip(&want) {
+            assert!(
+                (f - w).abs() < 0.5 * GRID.symbol,
+                "{found:?}, want {want:?}"
+            );
+        }
     }
 
     /// Videos held by hand, at several noises: each symbol's errors, and
