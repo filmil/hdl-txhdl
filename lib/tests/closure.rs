@@ -300,3 +300,41 @@ fn closures_are_read_where_they_are_written() {
         uncommented(ScopesInline::lowered("unit"))
     );
 }
+
+/// One more, by a `let` with a lint's attribute, which is no other statement
+/// than the `let` (issue 2342).
+#[lower]
+fn one_more(a: U<8>) -> U<8> {
+    #[allow(clippy::let_and_return)]
+    let sum = a + U::<8>::from(1u8);
+    sum
+}
+
+/// The same in a function and in a closure.
+#[derive(Trace, Default)]
+pub struct Allowed {
+    pub r: Reg<U<8>>,
+}
+
+#[lower]
+impl Unit for Allowed {
+    async fn run(&mut self, d: In<U<8>>, q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            let two_more = |a: U<8>| {
+                #[allow(clippy::let_and_return)]
+                let sum = a + U::<8>::from(2u8);
+                sum
+            };
+            self.r.set(one_more(d.get()) ^ two_more(d.get()));
+            q.set(self.r.get());
+        }
+    }
+}
+
+#[test]
+fn a_let_under_an_attribute_of_a_lint_is_read() {
+    let v = uncommented(Allowed::lowered("unit"));
+    let sum = |n: u8| format!("d + 8'b{n:08b}");
+    assert!(v.contains(&sum(1)) && v.contains(&sum(2)), "{v}");
+}
