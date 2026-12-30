@@ -15,6 +15,7 @@ rust_proc_macro(
         "macros/lib.rs",
         "macros/groups.rs",
         "macros/condition.rs",
+        "macros/ours.rs",
         "macros/outside.rs",
         "macros/process.rs",
         "macros/regmap.rs",
@@ -201,6 +202,7 @@ filegroup(
         "macros/named.rs",
         "macros/groups.rs",
         "macros/condition.rs",
+        "macros/ours.rs",
         "macros/outside.rs",
         "macros/process.rs",
         "macros/regmap.rs",
@@ -606,6 +608,25 @@ rust_test(
 rust_test(
     name = "raw_width_test",
     srcs = ["tests/raw_width.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
+# `mux`, `sra` and `lt_signed` are TxHDL's in a unit by every road that the
+# names come by (issue 2341).
+rust_test(
+    name = "own_functions_test",
+    srcs = ["tests/own_functions.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
+# And one of the file's own under `#[lower]` is itself.
+rust_test(
+    name = "own_lowered_test",
+    srcs = ["tests/own_lowered.rs"],
     edition = "2021",
     proc_macro_deps = [":txhdl_macros"],
     deps = [":txhdl"],

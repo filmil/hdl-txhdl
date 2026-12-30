@@ -20,7 +20,7 @@ use super::outside::{
     bare, is_group, is_lint, join_at, names_self, shown, word,
 };
 use super::{
-    condition, err, fn_run, is_ident, named, punct_at, restarting,
+    condition, err, fn_run, is_ident, named, ours, punct_at, restarting,
     split_commas, text_of,
 };
 use proc_macro::{Delimiter, Group, Literal, Span, TokenStream, TokenTree};
@@ -175,15 +175,22 @@ pub(crate) fn lower_impl(toks: &[TokenTree]) -> TokenStream {
 }
 
 /// The tokens of an `impl` with a `Bit` taken by each `if` in the bodies of
-/// its functions (issue 2212), but for a `const fn`.
+/// its functions (issue 2212), but for a `const fn`, and with each call that
+/// the lowering takes for TxHDL's held to be that (issue 2341).
 pub(crate) fn with_conditions(mut toks: Vec<TokenTree>) -> Vec<TokenTree> {
     let Some(TokenTree::Group(body)) = toks.last().cloned() else {
         return toks;
     };
     let mut bt: Vec<TokenTree> = body.stream().into_iter().collect();
+    let helpers: Vec<String> = crate::HELPERS
+        .with(|h| h.borrow().iter().map(|h| h.name.clone()).collect());
     for f in functions(&bt, "", true) {
         if !f.of_const {
-            let ts = condition::wrapped(f.body.into_iter().collect());
+            let mut ts = condition::wrapped(f.body.into_iter().collect());
+            // What is lowered: `run`, and the processes.
+            if f.name == "run" || f.fault.is_none() {
+                ts = ours::held(ts, &helpers);
+            }
             bt[f.at] = braces(ts, bt[f.at].span());
         }
     }
