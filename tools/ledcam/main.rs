@@ -1314,3 +1314,8 @@ mod camera;
 // taken in here for the tests that film `LedLevels` (issue 2282).
 #[cfg(test)]
 mod levels;
+// The count of a video of every combination of brightness levels,
+// which `ledcombos` prints; taken in for the test that records
+// `LedCombos` (issue 2282).
+#[cfg(test)]
+mod combos;

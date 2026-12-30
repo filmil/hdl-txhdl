@@ -55,6 +55,7 @@ rust_library(
         "src/i2c.rs",
         "src/ledcam.rs",
         "src/ledcam/board.rs",
+        "src/ledcam/combos.rs",
         "src/ledcam/levels.rs",
         "src/mdio.rs",
         "src/mmu.rs",

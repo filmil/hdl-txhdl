@@ -181,6 +181,69 @@ vivado_place_and_route2(
     xdcs = [":ledcam_xdc"],
 )
 
+# The combinations test of issue 2282, `LedCombos`: every combination
+# of five brightness levels on the four LEDs, in five blocks with their
+# own calibration, from a table in a block RAM. Run with a short symbol
+# and its netlist simulated against the run.
+rust_binary(
+    name = "combos_replay",
+    srcs = ["combos_replay.rs"],
+    edition = "2021",
+    deps = [
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
+
+waveform(
+    name = "ledcombos",
+    example = ":combos_replay",
+    lowered = ("ledcombos", "ledcombos"),
+    signals = [
+        "//clocks/clk=>clk",
+        "//ledcombos/pos=>pos",
+        "//pins=>pins",
+    ],
+    from_tick = 0,
+    until = 8192,
+)
+
+# The same top and pins as the text design.
+#   bazel build //ledcam:combos_pnr       the bitstream, combos_pnr.bit
+rust_binary(
+    name = "combos_netlist",
+    srcs = ["combos_netlist.rs"],
+    edition = "2021",
+    deps = ["//lib/parts:txhdl_parts"],
+)
+
+genrule(
+    name = "combos_board_v",
+    outs = ["ledcam_combos_board.v"],
+    cmd = "$(location :combos_netlist) > $@",
+    tools = [":combos_netlist"],
+)
+
+vivado_synthesis2(
+    name = "combos_synth",
+    srcs = [
+        ":combos_board_v",
+        "board/ledcam_top.v",
+    ],
+    part = "xc7a200tfbg484-2",
+    tags = ["manual"],
+    top = "ledcam_top",
+    xdcs = [":ledcam_xdc"],
+)
+
+vivado_place_and_route2(
+    name = "combos_pnr",
+    post_route_design = POST_ROUTE,
+    synthesis = ":combos_synth",
+    tags = ["manual"],
+    xdcs = [":ledcam_xdc"],
+)
+
 # A phone's video into pictures and times, and the reader on them:
 #   bazel run //ledcam:video -- VIDEO WORKDIR
 sh_binary(

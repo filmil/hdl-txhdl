@@ -1867,3 +1867,82 @@ fn a_film_of_brightness_levels_is_read_and_counted() {
         }
     }
 }
+
+/// The LEDs of `LedCombos` for `seconds`, its round's table as PWM of 64
+/// periods a symbol, each period lit for its code's share.
+fn combos_leds(seconds: f64) -> Leds {
+    use txhdl_parts::ledcam::combos::{duty, order, symbol, PERIOD, ROUND};
+    const PWM_PER_SYMBOL: usize = 64;
+    let period = SYMBOL / PWM_PER_SYMBOL as f64;
+    let o = order();
+    let mut leds = Leds {
+        changes: Default::default(),
+        sent: Default::default(),
+        ends: Default::default(),
+    };
+    let mut state = [false; 4];
+    let mut push = |leds: &mut Leds, k: usize, t: f64, on: bool| {
+        if state[k] != on {
+            leds.changes[k].push((t, on));
+            state[k] = on;
+        }
+    };
+    for n in 0..(seconds / SYMBOL) as usize {
+        let codes = symbol(n % ROUND, &o);
+        for p in 0..PWM_PER_SYMBOL {
+            let t0 = n as f64 * SYMBOL + p as f64 * period;
+            for (k, &c) in codes.iter().enumerate() {
+                let d = duty(c) as f64 / PERIOD as f64;
+                if d > 0.0 {
+                    push(&mut leds, k, t0, true);
+                }
+                if d < 1.0 {
+                    push(&mut leds, k, t0 + d * period, false);
+                }
+            }
+        }
+    }
+    leds
+}
+
+/// The whole way, before a bitstream: a hand-held video of `LedCombos`,
+/// 80 s as the operator is asked for, in pictures, read by the reader,
+/// and its blocks counted. All five blocks must be found and named, and
+/// at two levels, dark and full, no symbol read wrong; the other counts
+/// are printed, since the camera model has no clipping and they say
+/// nothing of a phone.
+#[test]
+fn a_video_of_every_combination_is_read_and_counted() {
+    let secs = 80.0;
+    let leds = combos_leds(secs + 1.0);
+    let (s, _) = film(&leds, PHONE, secs, 62);
+    let hand = HandFilm::new(&leds, &s.times, 63);
+    let (r, found, series) =
+        track::read_film(&hand, &s.times, SYMBOL, &track::Options::default())
+            .expect("read");
+    println!(
+        "combinations video: {:?}, {} calibrations, ordered {}",
+        found.method, r.calibrations, r.ordered
+    );
+    assert!(r.ordered, "the LEDs found and ordered by a calibration");
+    let mut text = String::new();
+    for (i, t) in series.times.iter().enumerate() {
+        text.push_str(&format!("{t:.6}"));
+        for l in &series.levels {
+            text.push_str(&format!(" {:.4}", l[i]));
+        }
+        text.push('\n');
+    }
+    let f = super::levels::parse(&text).expect("levels");
+    let b = super::combos::blocks(&f, SYMBOL);
+    print!("{}", super::combos::report(&b));
+    let mut numbers: Vec<usize> = b.iter().map(|b| b.number).collect();
+    numbers.sort();
+    numbers.dedup();
+    assert_eq!(numbers, vec![0, 1, 2, 3, 4], "every block, named");
+    for k in 0..4 {
+        let (bad, all) = super::combos::wrong(&b, k, &[0, 4]);
+        assert!(all >= 5 * 2 * 125 / 5 * 9 / 10, "LED {k}: {all} judged");
+        assert_eq!(bad, 0, "LED {k}: {bad} of {all} wrong at two levels");
+    }
+}
