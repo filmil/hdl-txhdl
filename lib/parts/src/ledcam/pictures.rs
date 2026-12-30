@@ -627,10 +627,12 @@ mod tests {
             // From the hand-held video's table on #2282: by the halo, one
             // picture's spread is 0.05 to 0.14 of the way from dark to
             // full; by the core, 0.08 to 0.18.
-            let case = match noise {
-                n if n == 0.1 => " (the halo's case)",
-                n if n == 0.15 => " (the core's case)",
-                _ => "",
+            let case = if noise == 0.1 {
+                " (the halo's case)"
+            } else if noise == 0.15 {
+                " (the core's case)"
+            } else {
+                ""
             };
             let lost = if drops { ", pictures lost" } else { "" };
             let worst =
