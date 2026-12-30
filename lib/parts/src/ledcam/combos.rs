@@ -26,7 +26,7 @@
 //! - the block's number, readable by lit and dark alone: LEDs 0 to 2
 //!   show it in binary with LED 3 lit, then all four show its
 //!   complement;
-//! - each LED alone at the lower three of the five levels;
+//! - each LED alone at the three middle levels of the five;
 //! - all four alike at each step of a ladder from 512 down to 8 cycles,
 //!   which also shows the levels between the five;
 //! - the block's [`PER_BLOCK`] combinations, one symbol each.
@@ -81,7 +81,7 @@ pub const PER_BLOCK: usize = COMBOS / BLOCKS;
 pub const CAL: usize = CAL_ON + CAL_OFF + 4 * CAL_EACH;
 /// Symbols of the block's number.
 pub const NUMBER: usize = 2;
-/// Symbols of each LED alone at the lower three levels.
+/// Symbols of each LED alone at the three middle levels.
 pub const ALONE: usize = 4 * 3 * EACH;
 /// Symbols of the ladder.
 pub const LADDER_LEN: usize = LADDER.len() * EACH;
@@ -246,7 +246,7 @@ pub struct LedCombos<const SYM: usize> {
 impl<const SYM: usize> LedCombos<SYM> {
     /// The parameters the documents allow, checked where it is built.
     const CHECKED: () = {
-        assert!(SYM >= 1, "a symbol is at least one cycle");
+        assert!(SYM >= PERIOD, "a symbol is at least one PWM period");
         assert!(SYM <= u32::MAX as usize, "a symbol fits 32 bits of cycles");
         assert!(PERIOD == 1024, "the period is the counter's ten bits");
     };
