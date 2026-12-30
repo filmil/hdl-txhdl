@@ -238,6 +238,18 @@ rust_binary(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
+# The resets of a transceiver and its link:  bazel run //lib/examples:ex_gtpreset
+rust_binary(
+    name = "ex_gtpreset",
+    srcs = ["ex_gtpreset.rs"],
+    edition = "2021",
+    deps = [
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+    proc_macro_deps = ["//lib:txhdl_macros"],
+)
+
 # An asynchronous FIFO between two clocks:  bazel run //lib/examples:ex_fifo
 rust_binary(
     name = "ex_fifo",
@@ -2848,6 +2860,7 @@ SOURCES = [n + ".rs" for n in EXAMPLES] + [
         "ex_cdc.rs",
         "ex_boardlink.rs",
         "ex_lineorder.rs",
+        "ex_gtpreset.rs",
         "ex_dtm.rs",
         "ex_dma.rs",
         "ex_dmaw.rs",
