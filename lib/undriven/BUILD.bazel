@@ -1,0 +1,72 @@
+# SPDX-License-Identifier: Apache-2.0
+# An output that nothing in a unit drives is 0 in the netlist, as in the run
+# (issue 2231): the text, and what Verilator and nvc make of it.
+load("@rules_nvc//nvc:rules.bzl", "vhdl_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load(":lint.bzl", "verilator_lint")
+
+rust_library(
+    name = "undriven_units",
+    srcs = ["units.rs"],
+    edition = "2021",
+    proc_macro_deps = ["//lib:txhdl_macros"],
+    deps = ["//lib:txhdl"],
+)
+
+#   bazel test //lib/undriven:all
+rust_test(
+    name = "undriven_test",
+    srcs = ["undriven_test.rs"],
+    edition = "2021",
+    deps = [
+        ":undriven_units",
+        "//lib:txhdl",
+    ],
+)
+
+rust_binary(
+    name = "gen",
+    srcs = ["gen.rs"],
+    edition = "2021",
+    deps = [":undriven_units"],
+)
+
+UNITS = [
+    "look",
+    "room",
+    "unset",
+    "some1",
+    "field",
+    "outer",
+    "whole",
+    "carry",
+    "idle",
+    "halves",
+    "sends",
+    "passes",
+]
+
+genrule(
+    name = "netlists",
+    outs = [u + ".v" for u in UNITS + ["empty"]] +
+           [u + ".vhd" for u in UNITS],
+    cmd = "$(location :gen) $(RULEDIR)",
+    tools = [":gen"],
+    # Its test reads one of them, which has such an output.
+    visibility = ["//tools/undriven:__pkg__"],
+)
+
+# Verilator reads each; a warning stops the build.
+verilator_lint(
+    name = "lint",
+    srcs = [u + ".v" for u in UNITS + ["empty"]],
+)
+
+# And nvc runs them, but for the last, with what is driven at ones: a second
+# driver at 0 makes that an 'X'.
+vhdl_test(
+    name = "undriven_sim",
+    srcs = [u + ".vhd" for u in UNITS] + ["tb.vhd"],
+    entities = ["undriven_tb"],
+    deps = [],
+)

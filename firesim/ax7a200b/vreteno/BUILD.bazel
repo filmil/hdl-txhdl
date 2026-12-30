@@ -40,6 +40,7 @@ genrule(
     outs = ["machine.v"],
     cmd = "$(location :vreteno) verilog > $@",
     tools = [":vreteno"],
+    visibility = ["//tools/undriven:__pkg__"],
 )
 
 genrule(

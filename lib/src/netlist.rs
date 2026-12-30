@@ -1377,6 +1377,10 @@ pub struct Process {
     pub body: Vec<Stmt>,
 }
 
+/// What a netlist says beside an output it holds at 0 because nothing drives
+/// it, in both languages, so that a search finds them all (issue 2231).
+pub const UNDRIVEN: &str = "nothing in this unit drives it";
+
 /// A unit as `#[lower]` read it: what its `run` needs from its ports,
 /// its registers from its fields, and its processes, one per loop of
 /// `run`. The two emitters render it.
@@ -2677,6 +2681,69 @@ impl Lowered {
             }
         }
         out
+    }
+    /// The outputs of this module that nothing in it drives, by the net's
+    /// name and width: a plain output no process sets, the `ready` of a
+    /// channel nothing is taken from, the `valid` and the `data` of one
+    /// nothing is sent on, where no child is joined to them either. The
+    /// netlist holds each at 0, as the run does (issue 2231).
+    ///
+    /// It cannot tell one that the source never drives from one whose driver
+    /// the lowering lost, since nothing here says which ports the source
+    /// uses. Two checks stand beside it: `//tools/datasheet:tables` does not
+    /// build if a component with a datasheet has one, unless a list there says
+    /// why, and `//tools/undriven:boards_test` holds the netlists of the
+    /// boards, which have no sheet, to have none.
+    pub fn undriven(&self) -> Vec<(String, usize)> {
+        if self.foreign.is_some() {
+            return Vec::new();
+        }
+        let mut drives = Vec::new();
+        for p in &self.procs {
+            drives_of(&p.body, &[], &mut drives);
+        }
+        let mut driven: std::collections::HashSet<String> =
+            drives.into_iter().map(|(t, _)| t).collect();
+        driven.extend(self.wires.iter().map(|(n, _)| n.clone()));
+        for inst in &self.instances {
+            for (port, net) in &inst.conns {
+                let ports = &inst.unit.ports;
+                let kind = ports.iter().find(|p| p.0 == *port).map(|p| p.1);
+                for end in kind.iter().flat_map(Self::driven_strands) {
+                    driven.insert(format!("{net}{end}"));
+                }
+            }
+        }
+        let mut left = Vec::new();
+        for (n, k, w, _) in &self.ports {
+            // A group that a unit of units split is driven by its fields.
+            if let Some(g) = self.group(n).filter(|g| g.split) {
+                if *k == Kind::Out {
+                    left.extend(g.fields.iter().cloned());
+                }
+                continue;
+            }
+            for end in Self::driven_strands(k) {
+                let width = if *end == "_data" || end.is_empty() {
+                    *w
+                } else {
+                    1
+                };
+                left.push((format!("{n}{end}"), width));
+            }
+        }
+        left.retain(|(n, _)| !driven.contains(n));
+        left
+    }
+    /// The nets of a port that the port's own unit drives. A pad is not among
+    /// them, since the other side may drive it.
+    fn driven_strands(k: &Kind) -> &'static [&'static str] {
+        match k {
+            Kind::Out => &[""],
+            Kind::Tx => &["_data", "_valid"],
+            Kind::Rx => &["_ready"],
+            _ => &[],
+        }
     }
     /// Whether this unit or any child joins children by a channel,
     /// so the netlist needs the channel module once.
@@ -4015,6 +4082,15 @@ impl Lowered {
         for l in &comb {
             writeln!(out, "{l}").unwrap();
         }
+        for (n, w) in self.undriven() {
+            // A value with no bits has a port of one, as `range` writes it.
+            let zero = if w <= 1 {
+                "1'b0".to_string()
+            } else {
+                format!("{w}'h0")
+            };
+            writeln!(out, "  assign {n} = {zero}; // {UNDRIVEN}").unwrap();
+        }
         writeln!(out, "endmodule").unwrap();
         // The children's modules follow the parent's, each whole.
         for inst in &self.instances {
@@ -4710,6 +4786,10 @@ impl Lowered {
         }
         for l in &comb {
             writeln!(out, "{l}").unwrap();
+        }
+        for (n, w) in self.undriven() {
+            let zero = if w == 1 { "'0'" } else { "(others => '0')" };
+            writeln!(out, "  {n} <= {zero}; -- {UNDRIVEN}").unwrap();
         }
         writeln!(out, "end architecture;").unwrap();
         out
