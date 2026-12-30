@@ -7490,10 +7490,14 @@ fn lower_structural(
     // or the array port, whose element `e` is `net_e` (issue 635).
     let mut arr_ends: Vec<(String, String)> = Vec::new();
     let is_chan = |k: &str| k == "Tx" || k == "Rx";
+    let mut joined_all = false;
     for st in statements(body) {
         let mut ts: Vec<TokenTree> = st.into_iter().collect();
         if ts.is_empty() {
             continue;
+        }
+        if joined_all {
+            return Err(outside::behind_children(&ts));
         }
         // `#[unregistered]` before a `let` of `chan()`: the channel's
         // receiver sees an offer in the cycle it is made (issue 1293).
@@ -7806,11 +7810,13 @@ fn lower_structural(
             continue;
         }
         // A join of the children: every `self.FIELD.run(ins, outs)`.
-        outside::join_of_children(&ts)?;
         let mut calls: Vec<(String, Group, Span)> = Vec::new();
         find_runs(&ts, &mut calls);
         let mut arrays: Vec<(String, String, Group, Span)> = Vec::new();
         find_array_runs(&ts, &mut arrays);
+        let kids = !calls.is_empty() || !arrays.is_empty();
+        outside::of_children(&ts, kids)?;
+        joined_all = kids;
         // An array of children: an instance per child, `F_i`, made when
         // `lowered` runs, each joined by what its index names (issue 635).
         for (field, idx, args, span) in &arrays {
