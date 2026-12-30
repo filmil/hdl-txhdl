@@ -1459,6 +1459,18 @@ fn write_round(
          picture taken as {exposure:.4} s",
         rr.prefixes, rr.symbols
     );
+    // Texts of an earlier video in the same OUT would look like texts
+    // of this one: removed first.
+    for n in 0..4 {
+        for ext in ["bin", "places"] {
+            let f = out.join(format!("text{n}.{ext}"));
+            match std::fs::remove_file(&f) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(format!("{}: {e}", f.display())),
+            }
+        }
+    }
     if rr.texts.is_empty() {
         return Err("no group of the round was read".into());
     }
@@ -1468,10 +1480,25 @@ fn write_round(
             rr.texts.len()
         );
     }
+    // A text of one group beside one of more may be a group misread
+    // that passed under another number, not a text of its own.
+    let most = rr.texts.iter().map(read_of).max().unwrap_or(0);
     for text in &rr.texts {
         write_text(text, out)?;
+        if rr.texts.len() > 1 && read_of(text) == 1 && most > 1 {
+            println!(
+                "text {}: one group only, beside a text of {most}: it may be \
+                 a group misread, not a text",
+                text.number
+            );
+        }
     }
     Ok(())
+}
+
+/// The groups of a text that were read.
+fn read_of(text: &Text) -> usize {
+    text.groups.iter().filter(|g| g.is_some()).count()
 }
 
 /// One text of the round: printed, and written as `write_round` says.
@@ -1484,7 +1511,7 @@ fn write_text(text: &Text, out: &Path) -> Result<(), String> {
             if g.is_some() { "read" } else { "missing" }
         ));
     }
-    let read = text.groups.iter().filter(|g| g.is_some()).count();
+    let read = read_of(text);
     println!(
         "text {}: {read} of {} groups read, its end {}",
         text.number,

@@ -27,7 +27,10 @@
 //! A text that changes carries a new number, 0 to 3, which its groups'
 //! CRC covers and the air does not carry (`ecc`). The reader keeps the
 //! groups of each number apart: a video in which the text changed gives
-//! two texts, each whole or in part, and never one made of both.
+//! two texts, each whole or in part, and not one made of both. That holds
+//! for up to four texts in one video. A fifth has the first one's number
+//! again, and a board loaded or reset in the middle of a video starts at
+//! number 0 again: either can still put two texts together as one.
 //!
 //! The three lit levels are a parameter, `lit`, duties out of `FULL`,
 //! the highest of them `FULL`: the text goes at one bit a symbol, dark
@@ -195,7 +198,9 @@ pub struct Text {
 /// The texts in the symbols, one for each text number whose groups were
 /// read, in the order of their first group in the video: two where the
 /// text changed in it, at most four. Each is put together from its own
-/// groups alone, as `text_of_number` says.
+/// groups alone, as `text_of_number` says. Two texts of one number, the
+/// first and the fifth in a video, or two either side of a reset, are
+/// still put together: the number tells four texts apart, no more.
 pub fn texts_of(on: &[[bool; 4]]) -> Vec<Text> {
     let reads = read(on);
     let mut numbers: Vec<u8> = Vec::new();

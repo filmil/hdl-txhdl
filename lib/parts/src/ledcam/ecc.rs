@@ -1010,9 +1010,11 @@ mod compare {
     /// (from all ones) and under this code's CRC, and the groups that
     /// either lets through with wrong bytes counted. About five are
     /// expected with 0x1021 and next to none with this one. Also counted:
-    /// this one with the reader's four tries of the text number, which
-    /// lets through near 4 · 2⁻¹⁶ of the groups that reach the CRC with a
-    /// block taken for another word. Run by hand:
+    /// with the reader's four tries of the text number, the groups that
+    /// pass under another number than the true one, near 3 · 2⁻¹⁶ of
+    /// those that reach the CRC with a block taken for another word. They
+    /// do not spoil the text, which is read under its own number, but
+    /// show as a second text of one group. Run by hand:
     ///   bazel test //lib/parts:parts_test --test_output=all
     ///     --test_arg=--ignored --test_arg=crc_choice
     #[test]
@@ -1033,8 +1035,11 @@ mod compare {
         let table = syndromes();
         let mut r = Rng(77);
         let mut wrong = [0usize; 2];
-        // Ours with the reader's four tries of the text number.
-        let mut wrong_four = 0usize;
+        // Ours with the reader's four tries of the text number: the
+        // groups that pass under the true number, 0, which spoil the
+        // text, and those that pass under another only, which show as a
+        // second text of their own.
+        let mut wrong_other = 0usize;
         let mut reached = [0usize; 2];
         let groups = 1_000_000;
         for _ in 0..groups {
@@ -1086,15 +1091,16 @@ mod compare {
                     wrong[v] += 1;
                 }
                 if v == 1
-                    && (0..NUMBERS).any(|n| crc_with(n, &back[..68]) == sent)
+                    && crc(&back[..68]) != sent
+                    && (1..NUMBERS).any(|n| crc_with(n, &back[..68]) == sent)
                 {
-                    wrong_four += 1;
+                    wrong_other += 1;
                 }
             }
         }
         println!(
-            "a million groups at 3 %: reached the CRC with a block taken for another word: CCITT {}, ours {}; read WRONG: CCITT {}, ours {}, ours with the four text numbers tried {}",
-            reached[0], reached[1], wrong[0], wrong[1], wrong_four
+            "a million groups at 3 %: reached the CRC with a block taken for another word: CCITT {}, ours {}; read WRONG: CCITT {}, ours {}; with the four text numbers tried, ours under the true number {} (in the text), under another only {} (a second text)",
+            reached[0], reached[1], wrong[0], wrong[1], wrong[1], wrong_other
         );
         assert!(wrong[1] <= wrong[0], "ours let more through than CCITT");
     }
