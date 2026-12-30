@@ -74,10 +74,10 @@ Table~\ref{tab:w-units} details the hardware units lowered to Verilog and VHDL,
 while Table~\ref{tab:w-systems} catalogues the integrated systems composed from
 them. These tables reflect the documented corpus baseline; ongoing peripheral
 development is tracked via active repository issues. In aggregate, the
-implementation spans 146\,412 physical lines of Rust: 30\,756 across runtime
-abstractions and procedural macros, 35\,223 in reusable subsystem parts,
-24\,034 distributed across 146 compiled examples, 40\,624 comprising the
-Vreteno processor and its FPGA board envelope, and 15\,775 spanning the Razboj
+implementation spans 170\,524 physical lines of Rust: 40\,206 across runtime
+abstractions and procedural macros, 44\,918 in reusable subsystem parts,
+27\,587 distributed across 166 compiled examples, 42\,046 comprising the
+Vreteno processor and its FPGA board envelope, and 15\,767 spanning the Razboj
 GPU, DDR3 controller, Ethernet MAC, HDMI rasterizer, PCIe bridge, and unified
 SoC.
 
@@ -85,13 +85,19 @@ SoC.
 \caption{The lowered units, and which netlists are simulated.}
 \label{tab:w-units}
 \centering\footnotesize
-\begin{tabular}{@{}p{0.50\columnwidth}lp{0.22\columnwidth}@{}}
+% One page has to hold it: a longer one is cut off, and the build does not
+% show LaTeX's warning.
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{@{}p{0.60\columnwidth}lp{0.22\columnwidth}@{}}
 \toprule
 Unit & Where & Simulated \\
 \midrule
 The channel, a buffer of two & runtime & inside a parent \\
 Buffer; FIFO & parts & both \\
 A channel across two clocks & parts & yes \\
+One end of a link between two boards, over a serial lane & parts & yes \\
+The order of a recovered line's characters & parts & yes \\
+The resets of a serial transceiver, 3; the link's own & parts & all four \\
 Memory engines, 3; tie-offs, 2 & parts & the engines \\
 A scanout from memory: two lines, each asked one or two rows ahead, their fetch, and the video peripheral it joins & parts & all three \\
 Stations of 2 to 10 inputs & parts & 2 and 3 \\
@@ -126,7 +132,7 @@ Vreteno, a hart with its Sv32 unit and data cache; boot and data memory, timer, 
 The board, one unit of units, with two harts and DDR3 & \code{cpu} & under Vivado \\
 Rasteriser; framebuffer & \code{gpu} & both \\
 PCIe BAR registers; the BAR as one unit & \code{pcie} & not yet \\
-The examples' own units & examples & 118, in 81 files, all 81 \\
+The examples' own units & examples & 125, in 88 files, 87 of them \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -363,6 +369,15 @@ reset provenance; a windowed watchdog timer that forces a reset when software
 heartbeats lapse; and an AXI-to-Wishbone bridge enabling seamless integration of
 legacy IP cores.
 
+A link for two boards, over one lane of a serial transceiver on each, gives
+every word once, unchanged and in order, or it ends the session and says so. One
+end by itself, without a transceiver, was placed and routed, and with four
+characters a clock it meets a clock of 125\,MHz. The unit that finds the order of
+a recovered line's characters, the three that reset the transceiver and the one
+that resets the link are checked in simulation only. The three run there against
+a model written from the transceiver's guide. No transceiver was part of any of
+these checks.
+
 The bus ecosystem accommodates bidirectional complexity. Address routers steer
 requests from a single host across multiple subordinate endpoints; arbiters
 multiplex multiple competing hosts onto a single peripheral channel using fair
@@ -447,18 +462,19 @@ divergence between text and reality. Each lowered module in
 Table~\ref{tab:w-units} is verified twice in parallel: as VHDL under \code{nvc}
 and as Verilog under Verilator, with port transitions asserted against the
 golden trace captured during native Rust simulation. Running \code{bazel test
-//...} invokes 969 automated targets, including 318 co-simulated netlists, the
+//...} invokes 1\,083 automated targets, including 348 co-simulated netlists, the
 golden ISA CPU model, bare-metal software test programs, in-circuit debug
 sessions linking OpenOCD and GDB over the JTAG transport, Razboj graphics
 regressions, peripheral unit tests, full SoC integration runs, ten formal
 property proofs, automated diagram boundary checks, and compiler toolchains.
-Twenty-nine long-running targets are reserved for manual or nightly
+Thirty-six long-running targets are reserved for manual or nightly
 qualification: optimized board simulations, the mipmapped GL test's plain
 build, DDR3 memory controller verification under the Vivado simulator,
 standalone and root-port PCIe endpoint regressions, randomized AXI link
-fuzzing, datasheet completeness audits, four clock generators simulated under
-Vivado, bitstream flash preservation and programming checks, three kernel and
-OpenSBI path checks, and nine Linux
+fuzzing, the full sweep of the board link's sessions, six long FireSim runs,
+five of them of designs cut in two, datasheet completeness audits, four clock
+generators simulated under Vivado, bitstream flash preservation and
+programming checks, three kernel and OpenSBI path checks, and nine Linux
 runs: six boots verifying networking, interactive shell responsiveness and a
 deflated kernel, the console demo, the initramfs, and the root on NFS.
 
