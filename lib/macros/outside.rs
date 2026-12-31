@@ -125,56 +125,92 @@ pub(crate) fn join_at(ts: &[TokenTree], k: usize) -> Option<(&Group, usize)> {
     }
 }
 
-/// Refuses a `join!` in a statement of a unit of units that joins nothing,
-/// that nothing awaits, or that holds something else than children: the
-/// netlist takes the children wherever they stand and leaves out all else,
-/// so the two would differ with no word (issue 2236). A `join2` is let by
-/// with what it holds itself still (issue 2238).
-pub(crate) fn join_of_children(st: &[TokenTree]) -> Result<(), TokenStream> {
+/// Holds the statement of the children in a unit of units: a join of
+/// children or one child, awaited, and nothing more, since the netlist takes
+/// the children wherever they stand in it and leaves out all else (issues
+/// 2236, 2238 and 2339). `kids` says whether a child was found in it. One
+/// with none in it, which is no `let` that is read, is refused behind this.
+pub(crate) fn of_children(
+    st: &[TokenTree],
+    kids: bool,
+) -> Result<(), TokenStream> {
     let mut k = 0;
     while is_lint(st, k) {
         k += 2;
     }
     let st = &st[k..];
-    let Some((g, next)) = join_at(st, 0) else {
-        return no_join_within(st);
+    let end = match join_at(st, 0) {
+        // In parentheses of its own.
+        None if is_group(st, 0, Delimiter::Parenthesis) && kids => {
+            if let TokenTree::Group(g) = &st[0] {
+                children(g)?;
+            }
+            1
+        }
+        Some((g, next)) => {
+            if g.stream().is_empty() && is_join_macro(st, 0) {
+                return Err(err(st[0].span(), NOTHING));
+            }
+            children(g)?;
+            next
+        }
+        None => match child_at(st) {
+            Some(next) => next,
+            None if kids => {
+                return Err(quoted(
+                    st,
+                    "has a child in it and is no join of children: the \
+                     netlist would have the child and nothing else of it. \
+                     Write `self.a.run(..).await`, or \
+                     `join!(self.a.run(..), self.b.run(..)).await`",
+                ))
+            }
+            None => return no_join_within(st),
+        },
     };
-    if !is_join_macro(st, 0) {
-        return joins_in_join2(g);
-    }
-    if g.stream().is_empty() {
-        return Err(err(st[0].span(), NOTHING));
-    }
-    if !(punct_at(st, next, '.') && word(st, next + 1, "await")) {
+    if !(punct_at(st, end, '.') && word(st, end + 1, "await")) {
         return Err(quoted(st, NOT_AWAITED));
     }
-    if next + 2 != st.len() {
+    if end + 2 != st.len() {
         return Err(quoted(
-            &st[next + 2..],
-            "stands behind the `.await` of a `join!`, and the netlist would \
-             not have it",
+            &st[end + 2..],
+            "stands behind the `.await` of the children, and the netlist \
+             would not have it",
         ));
     }
-    children(g)
+    Ok(())
 }
 
-/// Checks each `join!` among the arguments of a `join2`, and refuses one
-/// that stands anywhere else in them.
-fn joins_in_join2(args: &Group) -> Result<(), TokenStream> {
-    for arg in split_commas(args) {
-        let arg = bare(arg);
-        match join_at(&arg, 0) {
-            Some((g, next)) if next == arg.len() => {
-                if is_join_macro(&arg, 0) {
-                    children(g)?;
-                } else {
-                    joins_in_join2(g)?;
-                }
-            }
-            _ => no_join_within(&arg)?,
-        }
+/// The refusal of a statement behind the one of the children.
+pub(crate) fn behind_children(st: &[TokenTree]) -> TokenStream {
+    quoted(
+        st,
+        "stands behind the children, which never end: the Rust run does not \
+         come to it. Join all the children in one statement, the last, \
+         `join!(self.a.run(..), self.b.run(..)).await`",
+    )
+}
+
+/// Behind a child that `ts` begins with: `self.kid.run(..)`, or a `join_all`
+/// over an array of children.
+fn child_at(ts: &[TokenTree]) -> Option<usize> {
+    let kid = word(ts, 0, "self")
+        && punct_at(ts, 1, '.')
+        && matches!(ts.get(2), Some(TokenTree::Ident(_)))
+        && punct_at(ts, 3, '.')
+        && word(ts, 4, "run")
+        && is_group(ts, 5, Delimiter::Parenthesis);
+    if kid {
+        return Some(6);
     }
-    Ok(())
+    let at = after_path(ts, 0);
+    match (word(ts, at, "join_all"), ts.get(at + 1)) {
+        (true, Some(TokenTree::Group(g))) => {
+            let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+            array_run(&inner).map(|_| at + 2)
+        }
+        _ => None,
+    }
 }
 
 /// Refuses a `join!` anywhere in some tokens, in a block or a condition
@@ -239,21 +275,7 @@ fn children(args: &Group) -> Result<(), TokenStream> {
                 continue;
             }
         }
-        let kid = arg.len() == 6
-            && word(&arg, 0, "self")
-            && punct_at(&arg, 1, '.')
-            && punct_at(&arg, 3, '.')
-            && word(&arg, 4, "run")
-            && is_group(&arg, 5, Delimiter::Parenthesis);
-        let at = after_path(&arg, 0);
-        let array = match (word(&arg, at, "join_all"), &arg[at..]) {
-            (true, [_, TokenTree::Group(g)]) => {
-                let inner: Vec<TokenTree> = g.stream().into_iter().collect();
-                array_run(&inner).is_some()
-            }
-            _ => false,
-        };
-        if !(kid || array) {
+        if child_at(&arg) != Some(arg.len()) {
             return Err(quoted(
                 &arg,
                 "stands in a join of children and is none: the netlist would \
