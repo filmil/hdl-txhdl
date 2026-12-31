@@ -27,6 +27,8 @@ const IR_USER4: u32 = 0x23;
 const GOOD: u16 = 0b0001_0111;
 const SILENT: u16 = 0b1010_0001;
 const SEEN: u16 = 1 << 3;
+/// What the cage says of the signal, which decides nothing.
+const LOSS: u16 = 1 << 7;
 
 #[derive(Clone, Copy, PartialEq)]
 enum State {
@@ -328,7 +330,8 @@ fn the_status_names_the_cages() {
     done.good(&[
         "sfp: the bit error test is there, its PLL is up\n",
         "sfp: SFP1: good\n",
-        "sfp: SFP2: no signal, the receiver does not run, ",
+        "sfp: SFP2: the receiver does not run, the line stands still or is \
+         not checked, not good, the cage says: no signal\n",
         "sfp: SFP2: pattern 31, invert_tx 0, invert_rx 0, near 0, swing 8, \
          hold 0\n",
     ]);
@@ -382,13 +385,35 @@ fn a_measurement_without_errors() {
     assert_eq!(done.pulses, [1, 1, 1, 1, 3, 3]);
 }
 
+/// A passive cable may leave the pin open, and the loopback has no cable.
+#[test]
+fn a_cage_without_a_signal_fails_nothing() {
+    let lanes = Lanes {
+        states: [GOOD | LOSS; 2],
+        ..FINE
+    };
+    let commands = "sfp_open; sfp_wait 5; sfp_measure 1; sfp_status";
+    let done = openocd("cage", lanes, commands);
+    done.good(&[
+        "sfp: both lanes are good\n",
+        "sfp: SFP1: good, the cage says: no signal\n",
+        "sfp: SFP2: good, the cage says: no signal\n",
+    ]);
+    assert_eq!(done.log.matches(" a bit: ok\n").count(), 2, "{}", done.log);
+}
+
 /// Nothing that is wrong with one lane may pass for a good measurement.
 #[test]
 fn a_measurement_fails_for_each_reason() {
     let states = [GOOD, SILENT];
     let still = [GOOD | 1 << 5, GOOD];
     for (name, lanes, says, others) in [
-        ("silent", Lanes { states, ..FINE }, "SFP2: no signal", 0),
+        (
+            "silent",
+            Lanes { states, ..FINE },
+            "SFP2: the receiver does not run, ",
+            0,
+        ),
         (
             "still",
             Lanes {
@@ -396,7 +421,6 @@ fn a_measurement_fails_for_each_reason() {
                 ..FINE
             },
             "SFP1: the line stands still or is not checked: BAD",
-            0,
             0,
         ),
         (

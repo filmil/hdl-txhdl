@@ -69,11 +69,12 @@ proc sfp_lane {lane} {
     return [array get l]
 }
 
-# What keeps a lane from being measured, or nothing.
+# What keeps a lane from being measured, or nothing. What the cage says of
+# the signal is not among it: a passive cable may leave that pin open, and
+# the loopback inside the transceiver needs no cable at all.
 proc sfp_wrong_with {lane} {
     array set l $lane
     set all {}
-    if {$l(loss)} { lappend all "no signal" }
     if {!$l(sends)} { lappend all "the transmitter does not run" }
     if {!$l(runs)} { lappend all "the receiver does not run" }
     if {$l(still)} { lappend all "the line stands still or is not checked" }
@@ -104,6 +105,7 @@ proc sfp_status {} {
         if {$what eq ""} { set what "good" }
         if {$l(seen)} { append what ", an error was seen" }
         if {$l(late)} { append what ", its reset was late" }
+        if {$l(loss)} { append what ", the cage says: no signal" }
         echo "$name: $what"
         echo "$name: $l(blocks) blocks, $l(wrongs) words with an error,\
               $l(starts) new starts"
