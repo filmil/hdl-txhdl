@@ -21,8 +21,9 @@
 //! start of the next is read, and a prefix the reader missed costs no
 //! group if the marks either side of it are found. Each group's count
 //! gives its place modulo 16, so [`text_of`] puts a text of up to 16
-//! groups, 128 bytes, in order; a longer one comes out wrong and short,
-//! as its places repeat, and nothing says so.
+//! groups, 128 bytes, in order. A longer one repeats its places: where a
+//! video holds two groups of one place, the place is told as a clash and
+//! not read.
 //!
 //! A text that changes carries a new number, 0 to 3, which its groups'
 //! CRC covers and the air does not carry (`ecc`). The reader keeps the
@@ -30,7 +31,8 @@
 //! two texts, each whole or in part, and not one made of both. That holds
 //! for up to four texts in one video. A fifth has the first one's number
 //! again, and a board loaded or reset in the middle of a video starts at
-//! number 0 again: either can still put two texts together as one.
+//! number 0 again: where the two texts' groups of one place differ, the
+//! place is told as a clash and not read, so no text is made of both.
 //!
 //! The three lit levels are a parameter, `lit`, duties out of `FULL`,
 //! the highest of them `FULL`: the text goes at one bit a symbol, dark
@@ -110,8 +112,8 @@ pub fn groups_of(text: &[u8], number: u8) -> Vec<Group> {
 /// One round: the prefix, then the text's groups at one bit a symbol.
 /// The text's number is 0. A text of no bytes has no groups: the round is
 /// its prefix alone. A text of more than 16 groups, 128 bytes, is sent,
-/// but no reader can put it together, as the groups' places repeat: one
-/// that may be longer is cut, or refused, before it gets here.
+/// but no reader can put it together, as the groups' places repeat and
+/// clash: one that may be longer is cut, or refused, before it gets here.
 pub fn round(text: &[u8], lit: [u16; 3]) -> Vec<Symbol> {
     round_of(text, lit, 0)
 }
@@ -197,14 +199,19 @@ pub struct Text {
     /// Whether the text's end is in the video. If not, `groups` runs to
     /// the last place read, and more may follow it.
     pub end_known: bool,
+    /// The places read with two different groups, which are `None` in
+    /// `groups`: two texts of one number in the video, or a text of more
+    /// than 16 groups. A text with a clash may be neither text.
+    pub clashes: usize,
 }
 
 /// The texts in the symbols, one for each text number whose groups were
 /// read, in the order of their first group in the video: two where the
 /// text changed in it, at most four. Each is put together from its own
 /// groups alone, as `text_of_number` says. Two texts of one number, the
-/// first and the fifth in a video, or two either side of a reset, are
-/// still put together: the number tells four texts apart, no more.
+/// first and the fifth in a video, or two either side of a reset, give
+/// one text with its clashes counted: the number tells four texts apart,
+/// no more.
 pub fn texts_of(on: &[[bool; 4]]) -> Vec<Text> {
     let reads = read(on);
     let mut numbers: Vec<u8> = Vec::new();
@@ -236,11 +243,12 @@ pub fn text_of(on: &[[bool; 4]]) -> Option<Text> {
 /// The text numbered `number` from the groups read, put in order by
 /// their counts. The number of groups comes from the group that ends
 /// where a mark starts, the text's last: its count and one, up to 16
-/// groups. A text of more than 16 groups comes out wrong and short, and
-/// nothing says so: its counts repeat, so groups 16 on take the places
-/// of 0 on, and its last group's count gives a length under 16. Without
-/// the last group, the groups read are given in their places, and the
-/// end is not known. `None` only where no group of it was read.
+/// groups. A place read with two different groups is left out and
+/// counted as a clash: a text of more than 16 groups, whose counts
+/// repeat, is told so where the video holds both groups of a place, and
+/// so are two texts of one number. Without the last group, the groups
+/// read are given in their places, and the end is not known. `None` only
+/// where no group of it was read.
 fn text_of_number(m: &[usize], reads: &[Read], number: u8) -> Option<Text> {
     let counts: Vec<(usize, usize, [u8; PAYLOAD])> = reads
         .iter()
@@ -259,15 +267,24 @@ fn text_of_number(m: &[usize], reads: &[Read], number: u8) -> Option<Text> {
         None => counts.iter().map(|&(_, c, _)| c + 1).max()?,
     };
     let mut groups = vec![None; len];
+    let mut clash = vec![false; len];
     for &(_, c, p) in &counts {
-        if let Some(slot) = groups.get_mut(c) {
-            *slot = Some(p);
+        match groups.get_mut(c) {
+            Some(Some(q)) if *q != p => clash[c] = true,
+            Some(slot) => *slot = Some(p),
+            None => {}
+        }
+    }
+    for (g, &x) in groups.iter_mut().zip(&clash) {
+        if x {
+            *g = None;
         }
     }
     Some(Text {
         number,
         groups,
         end_known: last.is_some(),
+        clashes: clash.iter().filter(|&&x| x).count(),
     })
 }
 
@@ -304,7 +321,7 @@ mod tests {
         let ok = read(&on).iter().filter(|(_, x)| x.is_ok()).count();
         assert_eq!(ok, 3 * groups);
         let t = text_of(&on).expect("a text");
-        assert!(t.end_known && t.groups.len() == groups);
+        assert!(t.end_known && t.groups.len() == groups && t.clashes == 0);
         assert!(t.groups.iter().all(Option::is_some));
     }
 
@@ -464,9 +481,10 @@ mod tests {
     }
 
     /// A text that changes between two rounds of one video gives two
-    /// texts, each whole and with its end, by the numbers; under one
-    /// number, the same video gives one text made of both, every group
-    /// with a good CRC, as the hole that the number closes.
+    /// texts, each whole and with its end, by the numbers. Under one
+    /// number, as two texts of number 0 behind one another, every group
+    /// has a good CRC, and the places read with both texts' groups are
+    /// told as clashes and not read: no text made of both.
     #[test]
     fn a_text_that_changes_gives_two_texts_never_one_of_both() {
         let a = text(40);
@@ -496,20 +514,39 @@ mod tests {
             assert_eq!(text_of(&on), None, "two texts are not one");
         }
         // Under one number, a video that ends two groups into the new
-        // text's first round: those two groups take their places over
-        // the old text's.
+        // text's first round: its two groups clash with the old text's
+        // in their places, and the old text's other three are read.
         let mut stream = Vec::new();
         for t in [&a, &a, &b] {
             stream.extend(round(t, LIT));
         }
         let cut = 2 * round(&a, LIT).len() + PREFIX + 2 * N;
-        let mixed = text_of(&lit_or_dark(&stream[50..cut])).expect("one text");
-        let bytes: Vec<u8> = mixed
-            .groups
+        let one = text_of(&lit_or_dark(&stream[50..cut])).expect("one text");
+        assert_eq!(one.clashes, 2, "{one:?}");
+        assert!(one.end_known);
+        let want: Vec<Option<[u8; PAYLOAD]>> = groups(&a)
             .iter()
-            .flat_map(|g| g.expect("each group"))
+            .enumerate()
+            .map(|(n, g)| (n >= 2).then_some(g.payload))
             .collect();
-        assert!(bytes != a && bytes != b, "under one number, a mixture");
+        assert_eq!(one.groups, want, "under one number, no mixture");
+    }
+
+    /// A text of 17 groups: group 16 has group 0's count, so its last
+    /// group gives a length of one, and place 0 is read with two
+    /// different groups. It is told as a clash, and nothing is read.
+    #[test]
+    fn a_text_of_17_groups_is_told_as_a_clash() {
+        let t = text(17 * PAYLOAD);
+        let r = round(&t, LIT);
+        let mut stream = Vec::new();
+        for _ in 0..2 {
+            stream.extend_from_slice(&r);
+        }
+        let got = text_of(&lit_or_dark(&stream)).expect("a text");
+        assert!(got.end_known);
+        assert_eq!(got.groups, vec![None], "{got:?}");
+        assert_eq!(got.clashes, 1, "{got:?}");
     }
 
     /// A text of no bytes: the round is its prefix alone, the marks are

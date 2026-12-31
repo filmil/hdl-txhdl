@@ -32,7 +32,9 @@
 //! `txhdl_parts::ledcam::round::texts_of`: each text goes to
 //! `OUT/text<n>.bin`, by its number, a place not read as zeros, and
 //! `OUT/text<n>.places` says which were read; two texts where it changed
-//! in the video. `--exposure` is how long a picture takes in, in
+//! in the video. A place read with two different groups, as two texts of
+//! one number give, is a clash: it is not read, the reader says so, and
+//! it fails once it has written the texts. `--exposure` is how long a picture takes in, in
 //! seconds; half the usual time between pictures if not given.
 //!
 //! The camera may be held by hand: the reader follows the picture and
@@ -1405,6 +1407,7 @@ fn run() -> Result<(), String> {
             }
         );
     }
+    clear_out(Path::new(out))?;
     if r.layout == Some(Layout::Prefix) {
         return write_round(&series, r.symbol, exposure, Path::new(out));
     }
@@ -1459,18 +1462,6 @@ fn write_round(
          picture taken as {exposure:.4} s",
         rr.prefixes, rr.symbols
     );
-    // Texts of an earlier video in the same OUT would look like texts
-    // of this one: removed first.
-    for n in 0..4 {
-        for ext in ["bin", "places"] {
-            let f = out.join(format!("text{n}.{ext}"));
-            match std::fs::remove_file(&f) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(format!("{}: {e}", f.display())),
-            }
-        }
-    }
     if rr.texts.is_empty() {
         return Err("no group of the round was read".into());
     }
@@ -1491,6 +1482,35 @@ fn write_round(
                  a group misread, not a text",
                 text.number
             );
+        }
+    }
+    let clashes: usize = rr.texts.iter().map(|t| t.clashes).sum();
+    if clashes > 0 {
+        return Err(format!(
+            "{clashes} places read with two different groups: two texts of \
+             one number in the video, or a text of more than 16 groups"
+        ));
+    }
+    Ok(())
+}
+
+/// Removes the texts and lines of an earlier video in `out`, which would
+/// look like this one's: a board of either code may follow the other in
+/// one OUT, and `ledcam/read.sh` prints lines only where there is no text.
+fn clear_out(out: &Path) -> Result<(), String> {
+    let names = (0..4).flat_map(|n| {
+        [
+            format!("text{n}.bin"),
+            format!("text{n}.places"),
+            format!("line{n}.bin"),
+        ]
+    });
+    for name in names {
+        let f = out.join(name);
+        match std::fs::remove_file(&f) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", f.display())),
         }
     }
     Ok(())
@@ -1522,6 +1542,13 @@ fn write_text(text: &Text, out: &Path) -> Result<(), String> {
             "not in the video: more may follow"
         }
     );
+    if text.clashes > 0 {
+        println!(
+            "text {}: {} places read with two different groups, not read: \
+             it may be two texts of one number",
+            text.number, text.clashes
+        );
+    }
     let n = text.number;
     for (name, data) in [
         (format!("text{n}.bin"), bytes),

@@ -229,6 +229,55 @@ mod tests {
         }
     }
 
+    /// A symbol of no whole number of PWM periods, 213 cycles past
+    /// them, as the board's 3,333,333 is: each word is taken at the
+    /// first period's start after its symbol begins, so it shows for two
+    /// periods or three here, and the table goes on in order over and
+    /// over, no word left out or shown twice.
+    #[test]
+    fn a_symbol_of_no_whole_periods_shows_every_word_in_order() {
+        const ODD: usize = 2 * PERIOD + 213;
+        let (own_o, own) = signal::<U<4>, DefaultClock>();
+        let (take_o, take) = signal::<U<4>, DefaultClock>();
+        let (pins_o, pins) = signal::<U<4>, DefaultClock>();
+        own_o.set(U::from(0u8));
+        take_o.set(U::from(15u8));
+        let t = table();
+        let mut unit = LedTable::<ODD, LEN>::with(&t);
+        let mut sim = Running::new(unit.run((own, take), pins_o));
+        // Each period's word, from the cycles each LED was lit in it.
+        let mut runs: Vec<(u16, usize)> = Vec::new();
+        for _ in 0..3 * LEN * ODD / PERIOD {
+            let mut lit = [0usize; 4];
+            for _ in 0..PERIOD {
+                sim.cycle();
+                let p = pins.get().raw() as usize ^ POL;
+                for (k, n) in lit.iter_mut().enumerate() {
+                    *n += p >> k & 1;
+                }
+            }
+            let word = (0..4).fold(0u16, |w, k| {
+                let c = (0..9)
+                    .min_by_key(|&c| duty(c).abs_diff(lit[k]))
+                    .unwrap_or(0);
+                w | (c as u16) << (4 * k)
+            });
+            match runs.last_mut() {
+                Some(r) if r.0 == word => r.1 += 1,
+                _ => runs.push((word, 1)),
+            }
+        }
+        // The first period is all dark, before a word was taken; the
+        // last run may be cut.
+        assert_eq!(runs[0].0, 0, "{runs:?}");
+        let words = &runs[1..runs.len() - 1];
+        assert!(words.len() >= 2 * LEN, "{runs:?}");
+        for (i, &(w, n)) in words.iter().enumerate() {
+            assert_eq!(w, t[i % LEN], "word {i}: {runs:?}");
+            assert!((2..=3).contains(&n), "word {i}, {n} periods: {runs:?}");
+        }
+    }
+
     /// A pin the design keeps, `take` low, shows `own`.
     #[test]
     fn own_shows_where_not_taken() {

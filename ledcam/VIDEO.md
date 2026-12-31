@@ -89,4 +89,6 @@ file holds the bytes as read, a group not read as zeros.
 
 A text typed on the host design shows from the next round, and a round
 is the time the host names in its answer; a video that runs at least a
-round past that answer holds every group of it once.
+round past that answer holds every group of it once. Record at least two
+rounds past it: then each group is there twice, and a group lost in one
+copy, as where the phone's exposure has drifted, is read from the other.

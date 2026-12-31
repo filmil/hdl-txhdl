@@ -179,8 +179,12 @@ fn checked_bits(g: &Group) -> Vec<bool> {
     v
 }
 
-/// A group's four blocks.
+/// A group's four blocks. A number of `NUMBERS` or more, or a count of
+/// 16 or more, panics: either would be cut to its bits, and the group
+/// sent as another one.
 pub fn blocks(g: &Group) -> [u32; BLOCKS] {
+    assert!(g.number < NUMBERS, "a text number is 2 bits");
+    assert!(g.count < 16, "a count is 4 bits");
     let mut bits = checked_bits(g);
     let c = crc_with(g.number, &bits);
     bits.extend((0..16).rev().map(|i| c >> i & 1 != 0));
@@ -372,6 +376,17 @@ pub fn receive(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A text number past its 2 bits is refused, not cut to them.
+    #[test]
+    #[should_panic(expected = "a text number is 2 bits")]
+    fn a_number_past_two_bits_panics() {
+        blocks(&Group {
+            number: NUMBERS,
+            count: 0,
+            payload: [0; PAYLOAD],
+        });
+    }
 
     /// A small generator of test data, so that the tests need no crate.
     struct Lcg(u64);
