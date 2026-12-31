@@ -79,7 +79,8 @@ set_max_delay -datapath_only -from $clk_board -to [get_clocks {clk_recovered_0 c
 # A request stands from one scan's end to the next one's. The answer to it
 # is there 40 ns after the change has arrived, and is loaded two of the
 # cable's clocks after the request at the soonest, which are 66 ns. With
-# 8 ns each way that makes 56 ns.
+# 8 ns each way that makes 56 ns. The board's reset goes the second way too.
+# It ends once the clock generator has its lock, long before a host's scan.
 set_max_delay -datapath_only -from [get_clocks tck] -to $clk_board 8.000
 set_max_delay -datapath_only -from $clk_board -to [get_clocks tck] 8.000
 

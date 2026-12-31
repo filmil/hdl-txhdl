@@ -3,9 +3,11 @@
 
 `ax7a200_sfp.xdc` bounds each way from one clock to another. A constraint
 whose clocks or cells are not there is a warning in Vivado and no more, so
-the build looks for itself: that each bound is on the paths that it is for,
-that these paths end at the registers that the design means them to, and that
-there are no other ways between the clocks.
+the build looks for itself: that each bound is on every path between its two
+clocks, that the registers which the design means to be reached that way are,
+and that the pairs of clocks with no bound have no path. A path that nobody
+meant, between two clocks with a bound, has the bound too and fails nothing
+here; the report of the crossings at the end is for reading.
 """
 
 _PROCS = [
@@ -39,18 +41,23 @@ _PROCS = [
     '  puts "crossing: none between $one and $other"',
     "}",
 
-    # The registers of a name, which have to be there.
-    "proc sfp_registers {pattern} {",
-    '  set cells [get_cells -quiet -hierarchical -filter "IS_SEQUENTIAL && NAME =~ $pattern"]',
-    '  if {[llength $cells] == 0} { error "no register is $pattern" }',
-    "  return $cells",
+    # The registers of some names, each of which has to be there. They come
+    # from one search, since lists of cells that Tcl joins may lose what they
+    # are.
+    "proc sfp_registers {patterns} {",
+    "  set names {}",
+    "  foreach pattern $patterns {",
+    '    set cells [get_cells -quiet -hierarchical -filter "IS_SEQUENTIAL && NAME =~ $pattern"]',
+    '    if {[llength $cells] == 0} { error "no register is $pattern" }',
+    '    lappend names "NAME =~ $pattern"',
+    "  }",
+    '  return [get_cells -hierarchical -filter "IS_SEQUENTIAL && ([join $names { || }])"]',
     "}",
 
     # Each register `to` has a path from one of `from`. With `every` at 0 one
     # of them is enough, for a word some of whose bits are constant.
     "proc sfp_reaches {from to every} {",
-    "  set sources {}",
-    "  foreach pattern $from { set sources [concat $sources [sfp_registers $pattern]] }",
+    "  set sources [sfp_registers $from]",
     "  set targets [sfp_registers $to]",
     "  set reached {}",
     "  foreach path [sfp_paths $sources $targets] {",
