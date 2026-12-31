@@ -30,3 +30,12 @@ module far_box(
   assign answer_valid = 1'b0;
   assign answer = 16'h0;
 endmodule
+
+module more_box(
+  input clock,
+  input reset,
+  input [15:0] word,
+  output [15:0] more
+);
+  assign more = 16'h0;
+endmodule
