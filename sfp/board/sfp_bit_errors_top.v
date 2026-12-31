@@ -17,6 +17,13 @@
 // happens to the PLL, to a lane or to a cable. One generator makes both, 125
 // MHz for the logic and 250 MHz for the words sent.
 //
+// That buffer is part of a transceiver's tile, so its clock may begin only
+// after the configuration, or break off while the generator locks. The
+// clocking guide, UG472 (v1.14), has the generator lock by itself after
+// power on (p. 83), but asks for a reset when its input clock changes (p. 78)
+// or comes back (p. 91). So the board's other oscillator, of 200 MHz, watches
+// the lock, and resets the generator for as long as there is none.
+//
 // The reset is the generator's lock, brought to the board's clock. The
 // registers on the lanes' clocks have none: they start with the
 // configuration.
@@ -34,6 +41,9 @@ module sfp_bit_errors_top (
     // The transceivers' reference clock, 125 MHz.
     input  wire refclk_p,
     input  wire refclk_n,
+    // The board's 200 MHz.
+    input  wire sys_clk_p,
+    input  wire sys_clk_n,
     // The first cage, lane 0.
     input  wire sfp1_rx_p,
     input  wire sfp1_rx_n,
@@ -70,8 +80,29 @@ module sfp_bit_errors_top (
       .O(refclk_buf)
   );
 
+  // The generator's reset: 80 ns in each 328 us without a lock. It locks
+  // within 100 us (DS181, MMCM_TLOCKMAX).
+  wire sys, clk_sys, locked;
+  IBUFDS sys_in (
+      .I(sys_clk_p),
+      .IB(sys_clk_n),
+      .O(sys)
+  );
+  BUFG sys_bufg (
+      .I(sys),
+      .O(clk_sys)
+  );
+  (* ASYNC_REG = "TRUE" *) reg [1:0] locked_sync = 2'b00;
+  reg [15:0] unlocked = 16'd0;
+  reg mmcm_rst = 1'b0;
+  always @(posedge clk_sys) begin
+    locked_sync <= {locked_sync[0], locked};
+    unlocked <= locked_sync[1] ? 16'd0 : unlocked + 16'd1;
+    mmcm_rst <= &unlocked[15:4];
+  end
+
   // 125 MHz times 8 is 1 GHz, over 8 and over 4.
-  wire fb, fb_buf, board, line, locked;
+  wire fb, fb_buf, board, line;
   wire clk_board, clk_line;
   MMCME2_BASE #(
       .CLKIN1_PERIOD(8.0),
@@ -97,7 +128,7 @@ module sfp_bit_errors_top (
       .CLKOUT6(),
       .LOCKED(locked),
       .PWRDWN(1'b0),
-      .RST(1'b0)
+      .RST(mmcm_rst)
   );
   BUFG fb_bufg (
       .I(fb),
@@ -130,8 +161,8 @@ module sfp_bit_errors_top (
   );
 
   // The clock that watches the PLL's lock must come neither from the PLL's
-  // reference nor from the PLL (p. 36), and there is no third one here: the
-  // watch is off, and the lock itself does not need it.
+  // reference nor from the PLL (p. 36). The watch is off, as nothing here
+  // looks at it, and the lock itself does not need it.
   GTPE2_COMMON #(
       .PLL0_FBDIV(4),
       .PLL0_FBDIV_45(5),

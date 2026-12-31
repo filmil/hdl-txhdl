@@ -104,6 +104,7 @@ CROSSINGS = _PROCS + [
     "set sfp_board [get_clocks -of_objects [get_pins mmcm/CLKOUT0]]",
     "set sfp_line [get_clocks -of_objects [get_pins mmcm/CLKOUT1]]",
     "set sfp_tck [get_clocks tck]",
+    "set sfp_sys [get_clocks sys_clk]",
     "set sfp_recovered_0 [get_clocks clk_recovered_0]",
     "set sfp_recovered_1 [get_clocks clk_recovered_1]",
     "sfp_bounded $sfp_recovered_0 $sfp_board 5.0",
@@ -118,6 +119,11 @@ CROSSINGS = _PROCS + [
     "sfp_apart $sfp_recovered_0 $sfp_tck",
     "sfp_apart $sfp_recovered_1 $sfp_tck",
     "sfp_apart $sfp_line $sfp_tck",
+    "sfp_apart $sfp_sys $sfp_board",
+    "sfp_apart $sfp_sys $sfp_line",
+    "sfp_apart $sfp_sys $sfp_tck",
+    "sfp_apart $sfp_sys $sfp_recovered_0",
+    "sfp_apart $sfp_sys $sfp_recovered_1",
 ] + _reaches(_REGISTERS, "lane0") + _reaches(_REGISTERS, "lane1") + _reaches(_READOUT, "") + [
     "puts [report_cdc -details -return_string]",
 ]

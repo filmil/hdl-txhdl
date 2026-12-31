@@ -13,7 +13,9 @@
 //             Then the cables are cut, and every word counts as wrong.
 //   near      The cables are cut, and each transceiver listens to its own
 //             transmitter. The settings are written while the receivers
-//             run, so they start anew on the way that the board has.
+//             run, so they start anew on the way that the board has. Here
+//             the reference begins late, after the clock generator has been
+//             given its first reset.
 //   swapped   The two wires of the pair into the second cage are exchanged:
 //             lane 1 counts wrong words, lane 0 none.
 //   inverted  The same, with lane 1 told to invert what it receives: no
@@ -40,9 +42,12 @@ module bit_errors_tb;
   integer faults = 0;
   reg [8*16-1:0] name;
 
-  // The transceivers' reference, 125 MHz.
+  // The transceivers' reference, 125 MHz, and the board's 200 MHz.
   reg refclk = 1'b0;
-  always #4 refclk = ~refclk;
+  reg begun = 1'b0;
+  always #4 refclk = begun & ~refclk;
+  reg sys_clk = 1'b0;
+  always #2.5 sys_clk = ~sys_clk;
 
   // The cables.
   reg cut = 1'b0;
@@ -57,6 +62,8 @@ module bit_errors_tb;
   sfp_bit_errors_top dut (
       .refclk_p(refclk),
       .refclk_n(~refclk),
+      .sys_clk_p(sys_clk),
+      .sys_clk_n(~sys_clk),
       .sfp1_rx_p(rx1_p),
       .sfp1_rx_n(rx1_n),
       .sfp1_tx_p(tx1_p),
@@ -98,6 +105,10 @@ module bit_errors_tb;
   integer edges_1 = 0;
   always @(posedge dut.lane0.clk_recovered) edges_0 = edges_0 + 1;
   always @(posedge dut.lane1.clk_recovered) edges_1 = edges_1 + 1;
+
+  // The clock generator's resets.
+  integer resets = 0;
+  always @(posedge dut.mmcm.RST) resets = resets + 1;
 
   // One scan: the word goes in and the last request's answer comes out, the
   // lowest bit first.
@@ -319,6 +330,11 @@ module bit_errors_tb;
     if (!$value$plusargs("CASE=%s", name)) name = "none";
     $display("case %0s", name);
     swapped = name == "swapped" || name == "inverted";
+    if (name == "near") begin
+      #340_000;
+      check(resets == 1, "the clock generator has to have been reset");
+    end
+    begun = 1'b1;
     // The registers answer once the clocks have come up.
     since = $time;
     fetch(4'd0);
@@ -348,6 +364,7 @@ module bit_errors_tb;
       default: check(1'b0, "no such case");
     endcase
     check(!dis1 && !dis2, "a transmitter is off");
+    check(name == "near" || resets == 0, "a reset without need");
     finish;
   end
 

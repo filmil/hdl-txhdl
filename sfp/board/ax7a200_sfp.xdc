@@ -6,6 +6,10 @@
 set_property PACKAGE_PIN F6 [get_ports {refclk_p}]
 set_property PACKAGE_PIN E6 [get_ports {refclk_n}]
 
+# The board's 200 MHz, as the other designs for this board have it.
+set_property -dict { PACKAGE_PIN R4 IOSTANDARD DIFF_SSTL15 } [get_ports { sys_clk_p }]
+set_property -dict { PACKAGE_PIN T4 IOSTANDARD DIFF_SSTL15 } [get_ports { sys_clk_n }]
+
 # Lane 0 is the cage SFP1.
 set_property PACKAGE_PIN B8 [get_ports {sfp1_rx_p}]
 set_property PACKAGE_PIN A8 [get_ports {sfp1_rx_n}]
@@ -23,7 +27,7 @@ set_property PACKAGE_PIN C5 [get_ports {sfp2_tx_n}]
 # manual: the bank has 3.3 V, as the LEDs in it have; and the signals go
 # straight from the FPGA to the cage, not inverted. A passive copper cable
 # uses neither of them. If TX_DIS were inverted on its way, an active cable
-# would send nothing, and the far end's readout would say "no signal".
+# would send nothing, and the far end's lane would not be good.
 set_property -dict { PACKAGE_PIN J15 IOSTANDARD LVCMOS33 } [get_ports { sfp1_tx_dis }]
 set_property -dict { PACKAGE_PIN H14 IOSTANDARD LVCMOS33 } [get_ports { sfp2_tx_dis }]
 set_property -dict { PACKAGE_PIN H15 IOSTANDARD LVCMOS33 PULLUP true } [get_ports { sfp1_loss }]
@@ -40,6 +44,12 @@ set_false_path -to [get_ports {led*}]
 # The reference is 125 MHz. The board's clock of 125 MHz and the line's of
 # 250 MHz come out of the MMCM, and Vivado works them out from this one.
 create_clock -name sfp_refclk -period 8.000 [get_ports {refclk_p}]
+
+# The board's 200 MHz only watches the MMCM's lock, which goes through two
+# registers, and resets it, which waits for no clock.
+create_clock -name sys_clk -period 5.000 [get_ports {sys_clk_p}]
+set_false_path -to [get_pins {locked_sync_reg[0]/D}]
+set_false_path -to [get_pins mmcm/RST]
 
 # Each receiver's recovered clock, a word of 20 bits at 5 Gb/s.
 create_clock -name clk_recovered_0 -period 4.000 [get_pins lane0/gtp/RXOUTCLK]
