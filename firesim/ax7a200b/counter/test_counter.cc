@@ -18,6 +18,13 @@
 //                    value was compared and some were wrong
 //   +wrong=<n>       the same, with exactly n of them wrong
 //
+// It ends with 0 if all is right, with 1 if not, and with 7 if a value does
+// not settle, and goes no further then. FireSim itself waits a tenth of a
+// second for that, warns of an unstable value, and goes on with what it has. In
+// a design that is cut in two that is all that can be seen of a word which the
+// cable has lost: the values after it may be a cycle old, or right (issue
+// 2245).
+//
 // A peek after `step(n)` is taken to show the state after n edges, as in
 // Chisel's own tests. That holds if Golden Gate takes the box's outputs as not
 // depending on its inputs in the same cycle. If it takes them as depending,
@@ -140,7 +147,18 @@ public:
           std::this_thread::sleep_for(std::chrono::microseconds(x));
       } else {
         ++wants;
-        const uint32_t count = peek("io_z"), zero = peek("io_v");
+        uint32_t count = 0, zero = 0;
+        if (!look("io_z", count) || !look("io_v", zero)) {
+          fprintf(stderr,
+                  "line %u, target cycle %llu: a value does not settle, after "
+                  "%u that were compared, %u of them wrong; a word may be lost "
+                  "between the halves of a design that is cut\n",
+                  at, static_cast<unsigned long long>(cycles()), wants - 1,
+                  wrong);
+          settled = false;
+          expect(false, nullptr);
+          return;
+        }
         const uint32_t z = late ? model.seen.z : x;
         const uint32_t v = late ? model.seen.v : y;
         other += z != x || v != y;
@@ -187,10 +205,29 @@ public:
     }
   }
 
+  int simulation_run() override {
+    const int status = TestHarness::simulation_run();
+    return settled ? status : 7;
+  }
+
 private:
+  /// Reads an output of the design, and says whether it has settled. FireSim
+  /// waits for a time, a tenth of a second, and a busy machine may do little
+  /// in that. So it is asked so many times that by its accesses alone, two or
+  /// more each time, a simulation has gone on for a thousand host cycles.
+  bool look(std::string_view id, uint32_t &value) {
+    for (int k = 0; k < 200; ++k) {
+      value = peek(id);
+      if (!peek_poke.unstable())
+        return true;
+    }
+    return false;
+  }
+
   std::string script;
   uint32_t speed = 0, how_many = 0;
   bool fresh = false, pauses = true, late = false, to_be_wrong = false;
+  bool settled = true;
 };
 
 TEST_MAIN(TestCounter)

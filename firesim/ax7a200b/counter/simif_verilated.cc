@@ -10,8 +10,19 @@
 //   +link=<fd>          the socket to the other half
 //   +delay=<cycles>     what a word takes, in host cycles, at least one
 //   +lose=<n>           the n-th word that this half sends is lost
-//   +most-cycles=<n>    a run of more host cycles than this ends: with 3 if
-//                       a word was lost as asked for, with 5 if none was
+//   +room=<n>           the cable holds at most n words from this half
+//   +busy=<n>           it is open and shut in turn, for up to n host cycles
+//                       each time, at random
+//   +cable-seed=<n>     where those random numbers begin, not 0
+//   +most-cycles=<n>    a run of more host cycles than this ends with 5
+//
+// A word that is offered and not taken has to stay as it is, or the run ends
+// with 6.
+//
+// The base has the script and ends first. The other half sees that and ends
+// too: with 9 if a word to it was lost, with 10 if one from it was, with 8 if
+// the cable was to be busy and has not refused a word each way while it took
+// one the other way, and else with 4.
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
@@ -38,15 +49,16 @@ public:
 #ifdef FIRESIM_CUT
         ,
         link(static_cast<int>(number(argc, argv, "+link=", NEEDED)),
-             static_cast<unsigned>(number(argc, argv, "+delay=", 1)),
-             number(argc, argv, "+lose=", 0)),
+             {number(argc, argv, "+delay=", 1), number(argc, argv, "+lose=", 0),
+              number(argc, argv, "+room=", 0), number(argc, argv, "+busy=", 0),
+              number(argc, argv, "+cable-seed=", 1)}),
         most_cycles(number(argc, argv, "+most-cycles=", UINT64_MAX))
 #endif
   {
     context.commandArgs(argc, argv);
 #ifdef FIRESIM_CUT
     top.qsfp_0_channel_up = 1;
-    top.qsfp_0_tx_ready = 1;
+    top.qsfp_0_tx_ready = link.ready();
     top.qsfp_0_rx_valid = 0;
 #endif
     top.reset = 1;
@@ -110,8 +122,15 @@ public:
   }
 
 #ifdef FIRESIM_CUT
+  /// What went over the cable. An exit comes by here too, since FireSim keeps
+  /// this object in a global.
   ~simif_verilated_t() override {
-    fprintf(stderr, "%" PRIu64 " host cycles\n", link.cycles());
+    fprintf(stderr,
+            "%" PRIu64 " host cycles, %" PRIu64 " words sent, %" PRIu64
+            " taken, %" PRIu64 " offers refused, %" PRIu64
+            " of them as the other half sent\n",
+            link.cycles(), link.words_sent(), link.words_taken(),
+            link.refused(), link.one_way());
   }
 #endif
 
@@ -144,29 +163,42 @@ private:
     top.eval();
     Link::Word sent;
     // Before the reset has taken hold, what the half offers means nothing.
-    const bool sends =
-        !top.reset && top.qsfp_0_tx_valid && top.qsfp_0_tx_ready;
+    const bool offers = !top.reset && top.qsfp_0_tx_valid;
+    const bool sends = offers && top.qsfp_0_tx_ready;
     for (size_t k = 0; k < sent.size(); ++k)
       sent[k] = top.qsfp_0_tx_bits[k];
+    if (waits && (!offers || sent != waiting)) {
+      fprintf(stderr, "a word that the cable had refused was %s\n",
+              offers ? "changed" : "taken back");
+      exit(6);
+    }
+    waits = offers && !sends;
+    waiting = sent;
     const bool takes = top.qsfp_0_rx_valid && top.qsfp_0_rx_ready;
     edge();
     if (takes)
       link.take();
-    if (!link.cycle(sends ? &sent : nullptr)) {
-      // The base has the script and ends first; the other half has no end of
-      // its own.
-      fprintf(stderr, "the other half has ended\n");
-      exit(4);
+    if (!link.cycle(sends ? &sent : nullptr, waits)) {
+      fprintf(stderr,
+              "the other half has ended, %" PRIu64 " words to this one are "
+              "missing and %" PRIu64 " from it%s\n",
+              link.missing_here(), link.missing(),
+              link.busy_as_asked() ? ""
+                                   : ", and the cable was not busy each way");
+      exit(link.missing_here() != 0 ? 9
+           : link.missing() != 0    ? 10
+           : link.busy_as_asked()   ? 4
+                                    : 8);
     }
+    top.qsfp_0_tx_ready = link.ready();
     const Link::Word *word = link.arrived();
     top.qsfp_0_rx_valid = word != nullptr;
     for (size_t k = 0; word != nullptr && k < word->size(); ++k)
       top.qsfp_0_rx_bits[k] = (*word)[k];
     top.eval();
     if (link.cycles() > most_cycles) {
-      fprintf(stderr, "no end after %" PRIu64 " host cycles, %s\n",
-              most_cycles, link.lost() ? "a word was lost" : "no word lost");
-      exit(link.lost() ? 3 : 5);
+      fprintf(stderr, "no end after %" PRIu64 " host cycles\n", most_cycles);
+      exit(5);
     }
   }
 #else
@@ -219,6 +251,9 @@ private:
 #ifdef FIRESIM_CUT
   Link link;
   const uint64_t most_cycles;
+  /// The word that was offered and refused in the last cycle, if one was.
+  bool waits = false;
+  Link::Word waiting = {};
 #endif
 };
 

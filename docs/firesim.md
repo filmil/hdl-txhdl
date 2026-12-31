@@ -71,6 +71,16 @@ The script and the bitstream have to hold the same build of that program.
 So `//firesim/ax7a200b:vreteno_board` packs both, with the host's program and their hashes, into one archive.
 `wrong_script.txt` in it has one wanted value changed: a run with it has to report exactly one wrong value and end with an error, which shows that the host compares.
 
+FireAxe, a part of FireSim, cuts a design in two, so that each half can have a board of its own (#2245).
+So far that runs in simulation alone: `bazel test //firesim/ax7a200b/counter:cut_tests` joins the halves of two designs by a model of a cable, and compares every value with the design in one piece.
+A few cases are wrong on purpose, with a word lost or the tokens a cycle late, and have to go wrong in the way that was worked out.
+FireAxe's words have no number, and it says nothing when one is lost: the halves go on, and a value may then be a cycle old.
+FireSim warns of an unstable value and goes on too, so the counter's host program ends the run there.
+FireAxe doesn't see into a black box either.
+A path through the box from an input to an output within one cycle has to be declared to it, by an annotation.
+By its sources, which is not tried yet, a path that nobody declared is taken for none, and the halves then give wrong values with no message.
+The boxes that are cut out there have none: their outputs depend on registers alone.
+
 Milestone 2's streams have their path over frames (#1984).
 FireSim's driver moves a CPU-managed stream with `cpu_managed_axi4_read` and `cpu_managed_axi4_write`, on `FPGATop`'s 128-bit AXI4 port.
 `StreamBridge` (`//lib/parts`, `remote::stream`) carries those one 16-byte beat per frame, under EtherType 0x88b6, so `EthShare` can split them from `HostBridge`'s frames by type.
