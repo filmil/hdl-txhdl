@@ -238,8 +238,8 @@ impl Unit for BeatMaster {
 
 // begin{streamstate}
 /// The wire under a [`BeatMaster`]: asks in as frames, answers out as
-/// frames. `DEV` is the device number, as for
-/// [`HostLink`](super::host::HostLink).
+/// frames. `DEV` is the device number, and an answer goes to who asked
+/// last, both as for [`HostLink`](super::host::HostLink).
 #[derive(Trace, Default)]
 pub struct StreamLink<const DEV: usize> {
     /// Which byte of the frame coming in is next; stops at 63.
@@ -247,6 +247,10 @@ pub struct StreamLink<const DEV: usize> {
     /// Whether a byte of the frame coming in has said it is not this
     /// device's ask.
     pub alien: Reg<Bit>,
+    /// The address that the frame coming in is from, as its bytes arrive.
+    pub in_from: Reg<U<48>>,
+    /// Who asked last, by the last whole ask: answers go there.
+    pub asker: Reg<U<48>>,
     /// The ask as its bytes arrive.
     pub in_tag: Reg<U<8>>,
     /// Whether it is a write.
@@ -263,6 +267,9 @@ pub struct StreamLink<const DEV: usize> {
     pub sending: Reg<Bit>,
     /// Which byte of it goes next.
     pub at: Reg<U<6>>,
+    /// The address that the answer being sent goes to. It is kept apart from
+    /// the asker's, which may change while the frame goes out.
+    pub out_to: Reg<U<48>>,
     /// The answer being sent.
     pub out_tag: Reg<U<8>>,
     /// Its beat.
@@ -272,19 +279,25 @@ pub struct StreamLink<const DEV: usize> {
 }
 // end{streamstate}
 
-/// The byte at `at` of the frame that carries an answer.
+/// The byte at `at` of the frame that carries an answer, to the address `to`.
 #[lower]
 fn stream_answer_byte(
     at: U<6>,
+    to: U<48>,
     dev: U<8>,
     tag: U<8>,
     data: U<128>,
     err: Bit,
 ) -> U<8> {
-    let ff = U::<8>::from(0xffu8);
     let zero = U::<8>::from(0u8);
     select!(at.raw() => {
-        0..=5 => ff,
+        // The first byte of an address is its highest.
+        0 => to.slice::<40, 8>(),
+        1 => to.slice::<32, 8>(),
+        2 => to.slice::<24, 8>(),
+        3 => to.slice::<16, 8>(),
+        4 => to.slice::<8, 8>(),
+        5 => to.slice::<0, 8>(),
         6 => U::<8>::from(0x02u8),
         7..=10 => zero,
         11 => dev,
@@ -355,6 +368,7 @@ impl<const DEV: usize> Unit for StreamLink<DEV> {
             let _ = back.recv_if(take);
             let byte = stream_answer_byte(
                 at,
+                self.out_to.get(),
                 dev,
                 self.out_tag.get(),
                 self.out_data.get(),
@@ -362,11 +376,15 @@ impl<const DEV: usize> Unit for StreamLink<DEV> {
             );
             let put = sending & tx.ready();
             let last = at == STREAM_FRAME_LEN - 1;
+            let in_from = (6..=11).contains(&got.raw());
             with!(self <= {
                 took & !inb.last & (got != 63) ? got: got + 1,
                 took & inb.last ? got: 0,
                 took & bad ? alien: Bit::One,
                 took & inb.last ? alien: Bit::Zero,
+                took & in_from ? in_from:
+                    self.in_from.get().slice::<0, 40>().concat::<_, 48>(value),
+                asking ? asker: self.in_from.get(),
                 took & (got == 16) ? in_tag: value,
                 took & (got == 17) ? { in_write: value.bit(0),
                                        in_noop: value.bit(1) },
@@ -376,7 +394,8 @@ impl<const DEV: usize> Unit for StreamLink<DEV> {
                     value.concat::<_, 128>(self.in_data.get().slice::<8, 120>()),
                 took & in_strb ? in_strb:
                     self.in_strb.get().slice::<0, 8>().concat::<_, 16>(value),
-                take ? { sending: Bit::One, at: 0, out_tag: ah.tag,
+                take ? { sending: Bit::One, at: 0,
+                         out_to: self.asker.get(), out_tag: ah.tag,
                          out_data: ah.data, out_err: ah.err },
                 put & !last ? at: at + 1,
                 put & last ? { sending: Bit::Zero, at: 0 },
@@ -567,6 +586,9 @@ mod tests {
                         if let Some(a) = answer_of(&cur) {
                             answers.push(a);
                         }
+                        // To who asked, and from the device's address.
+                        let ends = [2, 0, 0, 0, 0, 0x10, 2, 0, 0, 0, 0, 5];
+                        assert_eq!(cur[..12], ends);
                         cur.clear();
                     }
                 }
@@ -577,6 +599,118 @@ mod tests {
             }
         }
         (answers, seen)
+    }
+
+    /// What is done to a link with nothing behind it.
+    enum Step {
+        /// A frame comes in, whole.
+        In(Vec<u8>),
+        /// The ask with this tag is answered, once it is there.
+        Answer(u8),
+    }
+
+    /// The frames that a link sends by itself, over a wire that takes a byte in
+    /// every `slow`th cycle. No step waits for a frame going out.
+    fn link_alone(steps: Vec<Step>, slow: usize) -> Vec<Vec<u8>> {
+        let (in_tx, in_rx) = chan::<EthByte, DefaultClock>();
+        let (out_tx, out_rx) = chan::<EthByte, DefaultClock>();
+        let (ask_tx, ask_rx) = chan::<BeatAsk, DefaultClock>();
+        let (back_tx, back_rx) = chan::<BeatAnswer, DefaultClock>();
+        let mut wire = StreamLink::<5>::default();
+        let mut sim =
+            Running::new(wire.run((in_rx, back_rx), (ask_tx, out_tx)));
+        let (mut asked, mut sent, mut cur) = (vec![], vec![], vec![]);
+        let mut steps = steps.into_iter().peekable();
+        let mut at = 0;
+        for cycle in 0..4000 {
+            if let Some(a) = ask_rx.recv() {
+                asked.push(a.tag.raw() as u8);
+            }
+            let done = match steps.peek() {
+                Some(Step::In(f)) if in_tx.ready().to_bool() => {
+                    in_tx.send(EthByte {
+                        data: U::from(f[at]),
+                        last: Bit::from(at == f.len() - 1),
+                    });
+                    at = (at + 1) % f.len();
+                    at == 0
+                }
+                Some(Step::Answer(tag)) if asked.contains(tag) => {
+                    let room = back_tx.ready().to_bool();
+                    if room {
+                        back_tx.send(BeatAnswer {
+                            tag: U::from(*tag),
+                            data: U::from(0u32),
+                            err: Bit::Zero,
+                        });
+                    }
+                    room
+                }
+                _ => false,
+            };
+            if done {
+                steps.next();
+            }
+            let taken = (cycle % slow == 0).then(|| out_rx.recv()).flatten();
+            if let Some(b) = taken {
+                cur.push(b.data.raw() as u8);
+                if b.last.to_bool() {
+                    sent.push(std::mem::take(&mut cur));
+                }
+            }
+            sim.cycle();
+        }
+        assert!(steps.next().is_none(), "a step was not done");
+        sent
+    }
+
+    /// A host's address, of six bytes that all differ.
+    fn host(k: u8) -> [u8; 6] {
+        [k, 0x1b, 0x21, 0xa4, 0xc5, 0x40 + k]
+    }
+
+    /// A read that the host `k` asks the device `dev` for.
+    fn asks(k: u8, dev: u8, tag: u8) -> Step {
+        let mut f = ask_frame(dev, tag, false, 0x200, 0, 0);
+        f[6..12].copy_from_slice(&host(k));
+        Step::In(f)
+    }
+
+    /// The tag of each answer and where it goes.
+    fn tags_and_hosts(sent: &[Vec<u8>]) -> Vec<(u8, [u8; 6])> {
+        let to = |f: &[u8]| f[..6].try_into().expect("six bytes");
+        sent.iter().map(|f| (f[16], to(f))).collect()
+    }
+
+    /// Two hosts in turn, and a frame for the other board, from a third, that
+    /// comes between an ask and its answer.
+    #[test]
+    fn an_answer_goes_to_who_asked() {
+        let sent = link_alone(
+            vec![
+                asks(1, 5, 1),
+                asks(3, 6, 9),
+                Step::Answer(1),
+                asks(2, 5, 2),
+                asks(3, 6, 9),
+                Step::Answer(2),
+            ],
+            1,
+        );
+        assert_eq!(tags_and_hosts(&sent), [(1, host(1)), (2, host(2))]);
+    }
+
+    /// The second ask ends while the first answer's address goes out.
+    #[test]
+    fn an_address_is_never_made_of_two() {
+        let steps = vec![
+            asks(1, 5, 1),
+            Step::Answer(1),
+            asks(2, 5, 2),
+            Step::Answer(2),
+        ];
+        let sent = link_alone(steps, 32);
+        assert_eq!(tags_and_hosts(&sent), [(1, host(1)), (2, host(2))]);
     }
 
     /// A no-op ask.

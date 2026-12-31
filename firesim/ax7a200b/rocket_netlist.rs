@@ -14,6 +14,10 @@
 //! for a reset frame (issue 2007): kind 0x04 on the control EtherType.
 //! FireSim expects a fresh simulator for each run, and the board top
 //! uses the tap's `reset` to reset the simulator and this link.
+//!
+//! The argument is the design's device number on the wire, the driver's
+//! `+device=`: 5, or 6 for the second of two boards on one switch (issue
+//! 2376).
 use board_regs::BoardRegs;
 use txhdl::comp::{
     chan, join2, link, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit,
@@ -27,9 +31,6 @@ use txhdl_parts::ethshare::EthShare;
 use txhdl_parts::remote::host::{HostAnswer, HostLink, LiteMaster};
 use txhdl_parts::remote::stream::StreamBridge;
 use txhdl_parts::remote::Ask;
-
-/// The design's device number on the wire; the driver's `+device=`.
-const DEVICE: usize = 5;
 
 /// The control frames' EtherType, `EthShare`'s first user.
 const CONTROL: usize = 0x88b5;
@@ -177,7 +178,13 @@ impl<const DEV: usize> Unit for RocketLink<DEV> {
 }
 
 fn main() {
-    print!("{}", RocketLink::<DEVICE>::verilog("rocket_link"));
+    let device = std::env::args().nth(1);
+    let text = match device.as_deref() {
+        Some("5") => RocketLink::<5>::verilog("rocket_link"),
+        Some("6") => RocketLink::<6>::verilog("rocket_link"),
+        other => panic!("a device number, 5 or 6, and not {other:?}"),
+    };
+    print!("{text}");
 }
 
 #[cfg(test)]
@@ -187,6 +194,9 @@ mod tests {
     use txhdl::comp::{signal, Running};
     use txhdl_parts::bus::axi::Resp;
     use txhdl_parts::bus::axi_lite::{LiteB, LiteR};
+
+    /// The device number of the units in these tests.
+    const DEVICE: usize = 5;
 
     /// A control ask, as the driver sends one.
     fn control(tag: u8, write: bool, addr: u32, data: u32) -> Vec<u8> {
