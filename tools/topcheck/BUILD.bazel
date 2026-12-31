@@ -41,6 +41,8 @@ TOPS = [
     (
         ["//firesim/ax7a200b:firesim_eth_top.v"],
         [
+            "//firesim/ax7a200b:board_led_v",
+            "//firesim/ax7a200b:gcd_build_id",
             "//firesim/ax7a200b:hostlink_v",
             "//firesim/ax7a200b:gcd/FireSim-generated.sv",
             "//eth:mac_v",
@@ -49,6 +51,8 @@ TOPS = [
     (
         ["//firesim/ax7a200b:rocket_eth_top.v"],
         [
+            "//firesim/ax7a200b:board_led_v",
+            "//firesim/ax7a200b:rocket_build_id",
             "//firesim/ax7a200b:rocket_link_v",
             "//firesim/ax7a200b:rocket_resets.v",
             "@firesim_rocket_nitefury//:FireSim-generated.sv",

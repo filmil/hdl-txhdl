@@ -23,6 +23,7 @@ module firesim_eth_top (
   output led1,
   output led2,
   output led3,
+  output led4,
   output eth_txck,
   output eth_txctl,
   output [3:0] eth_txd,
@@ -59,6 +60,11 @@ module firesim_eth_top (
   BUFG fb_bufg (.I(fb), .O(fb_buf));
   BUFG clk125_bufg (.I(mmcm125), .O(clk125));
   BUFG clk50_bufg (.I(mmcm50), .O(clk50));
+
+  // The status line's clock: the board's own, through a buffer and before any
+  // clock block, so that it goes on when all of them have stopped.
+  wire clk200_led;
+  BUFG led_bufg (.I(clk200), .O(clk200_led));
 
   // A reset per clock, held until the MMCM locks.
   wire rx_clk;
@@ -214,7 +220,40 @@ module firesim_eth_top (
               : (seen_ask != 0 ? seen_ask - 1 : 0);
   always @(posedge clk125)
     seen_tx <= tx_en ? ~25'd0 : (seen_tx != 0 ? seen_tx - 1 : 0);
-  assign led1 = !locked;
-  assign led2 = seen_ask == 0;
-  assign led3 = seen_tx == 0;
+
+  // And LED 4 tells a phone the state, when the cable says nothing (issue
+  // 2258). Each signal leaves its own clock from a register, or is a clock
+  // block's own lock.
+  wire ctl_w_open, ctl_r_open, ctl_failed;
+  bus_watch ctl_watch (
+    .clk(clk50), .rst(h_rst),
+    .aw_valid(aw_valid), .aw_ready(aw_ready),
+    .b_valid(b_valid), .b_ready(b_ready), .b_resp(b_resp),
+    .ar_valid(ar_valid), .ar_ready(ar_ready),
+    .r_valid(r_valid), .r_ready(r_ready), .r_last(1'b1),
+    .r_resp(r_resp),
+    .w_open(ctl_w_open), .r_open(ctl_r_open), .failed(ctl_failed)
+  );
+  reg got_frame = 1'b0, running = 1'b0, sent = 1'b0;
+  always @(posedge clk50) begin
+    got_frame <= h_rx_valid && h_rx_ready;
+    running <= !h_rst;
+  end
+  always @(posedge clk125) sent <= tx_en;
+  // No memory here, and no stream port.
+  wire [14:0] status = {
+    1'b0, ctl_failed, 4'b0000, ctl_r_open, ctl_w_open,
+    sent, got_frame, running, 2'b00, rx_locked, locked
+  };
+  wire [23:0] build;
+  build_id build_id (.id(build));
+  // `board_status.rs` names the bits of `sig`, and has the table of the bytes.
+  // The other three LEDs are given as they are lit; the unit turns them over,
+  // and shows its pattern on all four for two seconds in every twenty.
+  board_led leds (
+    .clk(clk200_led), .rst(1'b0),
+    .id(build), .sig(status), .counts(rx_counts[47:16]),
+    .own({1'b0, seen_tx != 0, seen_ask != 0, locked}),
+    .pins({led4, led3, led2, led1})
+  );
 endmodule

@@ -134,6 +134,73 @@ if {[catch {
       if {[llength $others] > 0} { error "critical: [lindex $others 0]" }
     }
 
+    # The two constraints of board_led.xdc name cells, and a name that matches
+    # nothing is a warning in a long log and no more. So here each has to have
+    # matched, and to have done what it says: no path into the first flip-flops
+    # of the signals is timed, and the counts' bits arrive within 4 ns of each
+    # other. A constraint that another outranks is still written in the file, so
+    # it is asked twice: Vivado's report of the skew has to have a row for these
+    # flip-flops, with its slack met, and the paths themselves, slowest against
+    # fastest, have to be within the 4 ns. The second leaves out when the clock
+    # comes to each register, so the first is the larger and the true one.
+    part "LED 4's crossings" {
+      foreach {name pattern} {
+        signals leds/*sig_a_reg*
+        counts leds/*counts_a_reg*
+        launch mac_rx/counts_reg*
+      } {
+        set cells($name) [get_cells -quiet -hier -filter "NAME =~ $pattern"]
+        puts "$pattern: [llength $cells($name)] cells"
+        if {[llength $cells($name)] == 0} { error "no cell is $pattern" }
+      }
+      foreach path [get_timing_paths -quiet -to $cells(signals) \
+          -max_paths 100] {
+        set slack [get_property SLACK $path]
+        # A path that is not timed has no slack, or an endless one.
+        if {[string is double -strict $slack] && abs($slack) < 1e6} {
+          error "timed, with a slack of $slack: $path"
+        }
+      }
+      puts "no path into the signals is timed"
+      foreach kind {max min} {
+        set paths [get_timing_paths -quiet -to $cells(counts) \
+          -delay_type $kind -max_paths 1000]
+        set delays {}
+        foreach path $paths {
+          set from [get_property STARTPOINT_PIN $path]
+          if {![string match "mac_rx/counts_reg*" $from]} {
+            error "into the counts from $from"
+          }
+          set delay [get_property DATAPATH_DELAY $path]
+          if {![string is double -strict $delay]} {
+            error "no delay of the path from $from: '$delay'"
+          }
+          lappend delays $delay
+        }
+        set n [llength $delays]
+        if {$n != [llength $cells(counts)]} {
+          error "$n paths, $kind, into [llength $cells(counts)] cells"
+        }
+        set sorted [lsort -real $delays]
+        set $kind [expr {$kind eq "max" ? [lindex $sorted end] \
+          : [lindex $sorted 0]}]
+      }
+      set spread [expr {$max - $min}]
+      puts [format "the counts: %.3f to %.3f ns, a spread of %.3f ns" \
+        $min $max $spread]
+      if {$spread >= 4.0} { error "the counts spread over $spread ns" }
+      set report [report_bus_skew -return_string]
+      puts $report
+      # A row: the clocks, the two pins, the corner, the skew and the slack.
+      set pin {leds/\S*counts_a_reg\S*}
+      set row "$pin\\s+$pin\\s+\\w+\\s+(\\S+)\\s+(\\S+)"
+      if {![regexp $row $report -> skew slack]} {
+        error "no row for the counts in the report of the bus skew"
+      }
+      puts "the counts, by Vivado: $skew ns, slack $slack ns"
+      if {$slack < 0} { error "the counts' skew is $skew ns" }
+    }
+
     # FireSim's clock gate is a buffer, so the gated clock has the name of the
     # simulator's own, and a slack for each clock does not tell them apart.
     # These are the worst paths between the registers behind a gate and those
