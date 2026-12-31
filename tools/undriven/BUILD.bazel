@@ -18,6 +18,7 @@ NETLISTS = [
     "//hdmi:hdmi_units.v",
     "//ledcam:ledcam_board.v",
     "//pcie:pcie_bar.v",
+    "//sfp:sfp_bit_errors.v",
 ]
 
 sh_test(

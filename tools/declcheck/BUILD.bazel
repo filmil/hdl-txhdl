@@ -32,6 +32,7 @@ NETLISTS = [
     "//hdmi:demo_v",
     "//hdmi:scan_v",
     "//pcie:bar_v",
+    "//sfp:bit_errors_v",
 ]
 
 sh_test(

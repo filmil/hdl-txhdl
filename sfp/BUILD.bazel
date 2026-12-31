@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # The two SFP cages of the Alinx AX7A200B: a bit error test of their two
 # serial lanes.
-load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -43,11 +43,31 @@ rust_test(
     ],
 )
 
+# Their Verilog and that of the transceivers' resets, for the board's top.
+rust_binary(
+    name = "bit_errors_netlist",
+    srcs = ["src/bin/bit_errors_netlist.rs"],
+    edition = "2021",
+    deps = [
+        ":sfp",
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
+
+genrule(
+    name = "bit_errors_v",
+    outs = ["sfp_bit_errors.v"],
+    cmd = "$(location :bit_errors_netlist) > $@",
+    tools = [":bit_errors_netlist"],
+)
+
 # The sources by name, for the documents' listings.
 filegroup(
     name = "sources",
     srcs = glob([
         "src/*.rs",
+        "src/bin/*.rs",
         "tests/*.rs",
     ]),
 )
