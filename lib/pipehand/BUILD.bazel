@@ -63,3 +63,16 @@ rust_test(
         "//lib:txhdl",
     ],
 )
+
+# What `#[pipelined]` writes, beside the unit by hand:
+#   bazel test //lib/pipehand:pipelined_test
+rust_test(
+    name = "pipelined_test",
+    srcs = ["pipelined_test.rs"],
+    edition = "2021",
+    proc_macro_deps = ["//lib:txhdl_macros"],
+    deps = [
+        ":pipehand",
+        "//lib:txhdl",
+    ],
+)

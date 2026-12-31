@@ -19,6 +19,8 @@ rust_proc_macro(
         "macros/outside.rs",
         "macros/scope.rs",
         "macros/process.rs",
+        # `#[pipelined]` (issue 2252).
+        "macros/pipelined.rs",
         "macros/regmap.rs",
         # A process of several waits, lowered to a state machine (issue 501).
         "macros/seq.rs",
@@ -207,6 +209,8 @@ filegroup(
         "macros/outside.rs",
         "macros/scope.rs",
         "macros/process.rs",
+        # `#[pipelined]` (issue 2252).
+        "macros/pipelined.rs",
         "macros/regmap.rs",
         "macros/seq.rs",
         "src/comp.rs",

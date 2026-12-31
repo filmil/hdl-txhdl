@@ -8,6 +8,9 @@
 //!   its own, where FireAxe cuts the design in two (issue 2245);
 //! * `near`, `far`, `pair-circuit <GCD.fir>` and `pair-script <cycles>`: the
 //!   same things for two units with a loop between them, see `pair.rs`;
+//! * `sum`, `more`, `through-circuit <GCD.fir>` and `through-script <cycles>`:
+//!   the same for two with a path through one of them, see `through.rs`, and
+//!   `through_late-script` with the values that the two give when cut apart;
 //! * `script <most> <long steps>`: what a host does with the counter and what
 //!   it must see: a thousand steps of up to `most` cycles, and some of up to
 //!   a million. The count is that of the unit's own Rust run, `v` is worked
@@ -35,6 +38,7 @@
 mod circuit;
 mod counter;
 mod pair;
+mod through;
 use counter::Counter;
 use std::future::Future;
 use txhdl::comp::{
@@ -271,6 +275,16 @@ fn main() {
             let n = args.get(1).and_then(|n| n.parse().ok());
             print!("{}", pair::script(n.expect("a number of cycles")));
         }
+        Some("through-circuit") => {
+            print!("{}", circuit::through_circuit(&file(&args)))
+        }
+        Some("sum") => print!("{}", through::Sum::verilog("sum")),
+        Some("more") => print!("{}", through::More::verilog("more")),
+        Some(what @ ("through-script" | "through_late-script")) => {
+            let n = args.get(1).and_then(|n| n.parse().ok());
+            let n = n.expect("a number of cycles");
+            print!("{}", through::script(n, what != "through-script"));
+        }
         Some("annotations") => {
             print!("{}", circuit::annotations(&file(&args)))
         }
@@ -285,7 +299,9 @@ fn main() {
             eprintln!(
                 "usage: counter verilog | circuit <fir> | circuit-to-cut <fir> \
                  | annotations <json> | script <most> <long steps> \
-                 | near | far | pair-circuit <fir> | pair-script <cycles>"
+                 | near | far | pair-circuit <fir> | pair-script <cycles> \
+                 | sum | more | through-circuit <fir> \
+                 | through-script <cycles> | through_late-script <cycles>"
             );
             std::process::exit(2);
         }

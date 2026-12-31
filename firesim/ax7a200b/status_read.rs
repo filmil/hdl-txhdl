@@ -140,18 +140,38 @@ enum Part {
     Stray(usize),
 }
 
-/// The frames of a video, and what is between them. A frame in which another
-/// begins was cut short, and is not one.
+/// The frames of a video, and what is between them.
+///
+/// Where the first three bytes stand again before the next frame has begun, a
+/// frame was cut short, or it is whole and its state happens to hold them, by
+/// itself or with the bytes behind it. It is taken for whole if the same eight
+/// bytes stand right before or behind it, or if the video ends with it, and is
+/// no frame otherwise.
+///
+/// So a state of that kind that one frame alone told is passed over, unless it
+/// is the last, also where only a count moves from frame to frame. And what is
+/// left of a frame that was cut short may make eight bytes with the next one
+/// that pass for a state which never was. `//tools/ledcam` writes whole frames
+/// alone, those whose check fits, so that takes a damaged one whose check fits
+/// by chance.
 fn parts(bytes: &[u8]) -> Vec<Part> {
     let sign = sign(bytes);
-    let mut out = Vec::new();
+    let mut out: Vec<Part> = Vec::new();
     let mut rest = bytes;
     while !rest.is_empty() {
-        let begins = sign.is_some_and(|t| {
+        let whole = |f: &[u8; BYTES], after: &[u8]| {
+            let Some(t) = sign.filter(|t| f.starts_with(t)) else {
+                return false;
+            };
             let mut later = rest[1..].windows(3).take(BYTES - 1);
-            rest.starts_with(t) && !later.any(|u| u == t)
-        });
-        if let (true, Some((f, after))) = (begins, rest.split_first_chunk()) {
+            could_be(f)
+                && (!later.any(|u| u == t)
+                    || after.is_empty()
+                    || after.starts_with(f)
+                    || out.last() == Some(&Part::Frame(*f)))
+        };
+        let first = rest.split_first_chunk::<BYTES>();
+        if let Some((f, after)) = first.filter(|(f, after)| whole(f, after)) {
             out.push(Part::Frame(*f));
             rest = after;
             continue;
@@ -287,6 +307,51 @@ mod tests {
             assert!(t.contains(&format!("{n} bytes that belong")), "{t}");
             assert!(t.contains("frames 3 to 4\n"), "{t}");
         }
+    }
+
+    /// Frames that hold their own first three bytes, inside or over the seam to
+    /// the next one, are read, also when one between them was cut short, to any
+    /// length. Its bytes may make a whole frame with the first ones behind it,
+    /// so where it stood is not asked.
+    #[test]
+    fn a_state_like_a_beginning() {
+        // The counter with the build 0000, whose PHY's clock is not locked.
+        let inside = [0x21, 0, 0, 0x21, 0, 0, 0, 0];
+        let seam = [0x21, 0x01, 0x21, 0x3b, 0, 0x10, 0x21, 0x01];
+        for f in [inside, seam] {
+            assert_eq!(parts(&f), [Part::Frame(f)], "alone");
+            let whole = [f, f].concat();
+            let two = [Part::Frame(f), Part::Frame(f)];
+            assert_eq!(parts(&whole), two);
+            for n in 1..BYTES {
+                let video = [&whole[..], &f[..n], &whole[..]].concat();
+                let got = parts(&video);
+                let count = |p: Part| got.iter().filter(|q| **q == p).count();
+                let (frames, cut) = (count(Part::Frame(f)), Part::Stray(n));
+                assert_eq!((frames, count(cut)), (4, 1), "{n} of {got:x?}");
+                assert_eq!(got.len(), 5, "{n} of {got:x?}");
+            }
+        }
+    }
+
+    /// What that costs: a state of that kind that one frame alone told is
+    /// passed over, here as a count moves, unless the video ends with it.
+    #[test]
+    fn a_state_like_a_beginning_seen_once() {
+        let first = [0x21, 0, 0, 0x21, 0, 0, 0, 0];
+        let mut last = first;
+        last[6] = 1;
+        let want = [Part::Stray(BYTES), Part::Frame(last)];
+        assert_eq!(parts(&[first, last].concat()), want);
+    }
+
+    /// Eight bytes that begin like the frames and cannot be one are none.
+    #[test]
+    fn the_right_beginning_is_not_enough() {
+        let mut no = HANG;
+        no[7] = 0x10;
+        let want = [Part::Frame(HANG), Part::Stray(BYTES), Part::Frame(HANG)];
+        assert_eq!(parts(&[HANG, no, HANG].concat()), want);
     }
 
     /// The texts of the LED part's own board, and an empty file, are refused.
