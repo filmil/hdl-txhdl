@@ -1,0 +1,50 @@
+# SPDX-License-Identifier: Apache-2.0
+# What a unit may do with signed values, run in both languages beside Rust for
+# every pair of four bits (issue 2390).
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_nvc//nvc:rules.bzl", "vhdl_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("@rules_verilator//verilator:defs.bzl", "verilator_cc_library")
+load("@rules_verilog//verilog:defs.bzl", "verilog_library")
+
+rust_binary(
+    name = "gen",
+    srcs = ["gen.rs"],
+    edition = "2021",
+    proc_macro_deps = ["//lib:txhdl_macros"],
+    deps = ["//lib:txhdl"],
+)
+
+genrule(
+    name = "netlists",
+    outs = ["signs.v", "signs.vhd", "signs_tb.v", "signs_tb.vhd"],
+    cmd = "$(location :gen) $(OUTS)",
+    tools = [":gen"],
+)
+
+verilog_library(
+    name = "signs_vl",
+    srcs = ["signs.v", "signs_tb.v"],
+    top_module = "signs_tb",
+)
+
+verilator_cc_library(
+    name = "signs_verilated",
+    copts = ["-Wno-sign-compare"],
+    module = ":signs_vl",
+    timing = True,
+    vopts = ["--main"],
+)
+
+cc_test(
+    name = "signs_vsim_test",
+    srcs = ["//tools/vlcheck:main.cc"],
+    deps = [":signs_verilated"],
+)
+
+vhdl_test(
+    name = "signs_sim_test",
+    srcs = ["signs.vhd", "signs_tb.vhd"],
+    entities = ["signs_tb"],
+    deps = [],
+)
