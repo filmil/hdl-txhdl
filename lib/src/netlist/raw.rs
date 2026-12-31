@@ -26,6 +26,12 @@
 //! what to write: arithmetic on an integer, which Rust does in 128 bits or
 //! the integer's own, and a number too wide for the value beside it. An
 //! integer compared with such a number is the one answer it can have.
+//!
+//! A choice of plain numbers, `mux(c, 2, 3)`, has no width of its own either,
+//! and Verilog would give it 32 bits. Each of its numbers gets the width of
+//! the value beside it, as `U::from` gives it in Rust. What is computed from
+//! such a choice is refused: Rust does it in the type of the numbers, a `u8`
+//! or an `i32`, which the lowering does not see (issue 2310).
 use super::{numbits, vexpr, Expr, Lowered, Stmt, Target};
 
 /// What Rust holds a value as.
@@ -155,7 +161,7 @@ impl Settler<'_> {
         let to = match t {
             Target::Name(n) => self.l.width(n),
             Target::Word(m, a) => {
-                self.settle_alone(a);
+                self.settle_place(a);
                 self.l.width(m)
             }
         };
@@ -219,6 +225,15 @@ impl Settler<'_> {
     /// an index, which both languages size by themselves, all of a named
     /// wire's value, and all of what is driven into its own width.
     fn settle(&self, e: &mut Expr, alone: bool) -> Held {
+        let held = self.settle_parts(e, alone);
+        let plain = Self::leaves(e).is_some();
+        if !plain && Self::numbers(e) && self.l.ewidth(e) == 0 {
+            self.refuse_unsized(e);
+        }
+        held
+    }
+
+    fn settle_parts(&self, e: &mut Expr, alone: bool) -> Held {
         match e {
             Expr::Name(n) if self.raw.contains(n) => Held::Raw,
             Expr::Name(_) | Expr::Bits(..) => Held::Own,
@@ -244,6 +259,12 @@ impl Settler<'_> {
             // A cast is the value itself or a slice of it.
             Expr::Cast(a, n) => {
                 let held = self.settle(a, alone);
+                // Of a choice of numbers, a choice of what the cast leaves.
+                if Self::leaves(a).is_some() {
+                    Self::cut_leaves(a, *n);
+                    *e = std::mem::replace(&mut **a, Expr::Num(0));
+                    return Held::Raw;
+                }
                 if !self.shifted(a) {
                     return Held::Raw;
                 }
@@ -255,7 +276,7 @@ impl Settler<'_> {
                 held
             }
             Expr::Bin("<<" | ">>" | ">>>", a, b) => {
-                self.settle_alone(b);
+                self.settle_place(b);
                 let held = self.settle(a, false);
                 let left = matches!(e, Expr::Bin("<<", ..));
                 if held == Held::Raw && left {
@@ -268,7 +289,7 @@ impl Settler<'_> {
             }
             Expr::Index(a, i) => {
                 self.settle(a, false);
-                self.settle_alone(i);
+                self.settle_place(i);
                 Held::Own
             }
             Expr::Bin(op, a, b) => {
@@ -307,9 +328,35 @@ impl Settler<'_> {
                 if by_bit && (self.computed(a) || self.computed(b)) {
                     self.refuse_shifted(if self.computed(a) { a } else { b });
                 }
+                if held == Held::Raw && matches!(op, "+" | "-" | "*") {
+                    self.refuse_arithmetic(e);
+                }
+                let Expr::Bin(_, a, b) = e else {
+                    unreachable!("an operator stays one here")
+                };
+                // Under `&` the bits that a number loses meet zeros.
+                let and = op == "&";
+                let compares =
+                    matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=");
+                match (self.l.ewidth(a), self.l.ewidth(b)) {
+                    (0, w @ 1..) => self.give(a, w, and || hb == Held::Own),
+                    (w @ 1.., 0) => self.give(b, w, and || ha == Held::Own),
+                    // Which bit is the sign, nothing says. An integer has no
+                    // `lt_signed`, so none is beside a choice there.
+                    (0, 0) if op == "<s" => self.refuse_unsized(e),
+                    // Two numbers compared, of which each is exact.
+                    (0, 0) if compares => {
+                        let need = Self::leaves(a).max(Self::leaves(b));
+                        self.give_own(a, need);
+                        self.give_own(b, need);
+                    }
+                    _ => {}
+                }
+                let Expr::Bin(_, a, b) = e else {
+                    unreachable!("an operator stays one here")
+                };
                 if held == Held::Raw {
                     match op {
-                        "+" | "-" | "*" => self.refuse_arithmetic(e),
                         "&" => {
                             // `1 << i` takes the width of the integer
                             // beside it, by its number.
@@ -339,6 +386,8 @@ impl Settler<'_> {
             Expr::Cat(a, b) => {
                 self.settle(a, false);
                 self.settle(b, false);
+                self.refuse_choice(a);
+                self.refuse_choice(b);
                 Held::Own
             }
             Expr::Not(a) => {
@@ -355,6 +404,7 @@ impl Settler<'_> {
             }
             Expr::Slice(a, ..) | Expr::Sext(a, _) | Expr::Zext(a, _) => {
                 self.settle(a, false);
+                self.refuse_choice(a);
                 Held::Own
             }
             Expr::Cond(c, a, b) => {
@@ -362,7 +412,13 @@ impl Settler<'_> {
                 let w = self.l.ewidth(a).max(self.l.ewidth(b));
                 let of = |x: &Expr| alone && self.l.ewidth(x) == w;
                 let (la, lb) = (of(a), of(b));
-                let held = self.settle(a, la).with(self.settle(b, lb));
+                let (ha, hb) = (self.settle(a, la), self.settle(b, lb));
+                let held = ha.with(hb);
+                match (self.l.ewidth(a), self.l.ewidth(b)) {
+                    (0, w @ 1..) => self.give(a, w, hb == Held::Own),
+                    (w @ 1.., 0) => self.give(b, w, ha == Held::Own),
+                    _ => {}
+                }
                 // Beside a typed value, as in an operator.
                 if held == Held::Own && (self.computed(a) || self.computed(b)) {
                     self.refuse_shifted(if self.computed(a) { a } else { b });
@@ -427,6 +483,14 @@ impl Settler<'_> {
         }
     }
 
+    /// Settles what counts places, how far a shift goes, a bit or a word of
+    /// a memory. A choice of numbers there has the bits that these need.
+    fn settle_place(&self, e: &mut Expr) {
+        self.settle_alone(e);
+        let need = Self::leaves(e);
+        self.give_own(e, need);
+    }
+
     /// The numbers that `e` computes with as `w` bits; a shift's amount
     /// is no part of its value.
     fn size(e: &mut Expr, w: usize) {
@@ -441,6 +505,107 @@ impl Settler<'_> {
             }
             _ => {}
         }
+    }
+
+    /// Whether `e` is computed from numbers alone. What a choice asks, and how
+    /// far a shift goes, is no part of it.
+    fn numbers(e: &Expr) -> bool {
+        match e {
+            Expr::Num(_) => true,
+            Expr::Not(a)
+            | Expr::Cast(a, _)
+            | Expr::Bin("<<" | ">>" | ">>>", a, _) => Self::numbers(a),
+            Expr::Bin(_, a, b) | Expr::Cond(_, a, b) => {
+                Self::numbers(a) && Self::numbers(b)
+            }
+            _ => false,
+        }
+    }
+
+    /// The largest number of `e`, a number or a choice of numbers and of such
+    /// choices, and none if it is anything else.
+    fn leaves(e: &Expr) -> Option<u128> {
+        match e {
+            Expr::Num(k) => Some(*k),
+            Expr::Cond(_, a, b) => Some(Self::leaves(a)?.max(Self::leaves(b)?)),
+            _ => None,
+        }
+    }
+
+    /// The low `w` bits of each number of a choice.
+    fn cut_leaves(e: &mut Expr, w: usize) {
+        match e {
+            Expr::Cond(_, a, b) => {
+                Self::cut_leaves(a, w);
+                Self::cut_leaves(b, w);
+            }
+            e => Self::cut(e, w),
+        }
+    }
+
+    /// Gives each number of `e`, a choice of numbers, the `w` bits of the
+    /// value beside it. `cuts` says that Rust takes the low bits of a number
+    /// there, as `U::from` does; an integer beside it has all of them. A
+    /// number by itself is sized where it is written, and `number` looks at
+    /// it.
+    fn give(&self, e: &mut Expr, w: usize, cuts: bool) {
+        let Some(most) = Self::leaves(e) else {
+            return;
+        };
+        if !self.known || matches!(e, Expr::Num(_)) {
+            return;
+        }
+        let need = bits_of(most);
+        assert!(
+            cuts || need <= w,
+            "`{}` in `{}`: a number of this choice needs {need} bits, and the \
+             integer beside it is one of {w} in the netlist, where the rest \
+             would be lost. Extend the value before its `.raw()`, \
+             `x.zext::<{need}>().raw()` (issue 2310)",
+            vexpr(e, self.l),
+            self.l.name
+        );
+        Self::size(e, w);
+    }
+
+    /// Gives each number of `e`, a choice of numbers with no value beside it,
+    /// the bits that the number `most` needs: VHDL has no choice of integers.
+    /// Two at least, since one bit is no vector there.
+    fn give_own(&self, e: &mut Expr, most: Option<u128>) {
+        if let Some(most) = most {
+            self.give(e, bits_of(most).max(2), true);
+        }
+    }
+
+    /// Refuses `e` if it is a choice of numbers, in a place that asks for its
+    /// width and has none to give.
+    fn refuse_choice(&self, e: &Expr) {
+        if matches!(e, Expr::Cond(..)) && Self::leaves(e).is_some() {
+            self.refuse_unsized(e);
+        }
+    }
+
+    /// Refuses `e`, for which the type of its numbers counts.
+    fn refuse_unsized(&self, e: &Expr) {
+        if !self.known {
+            return;
+        }
+        let one = matches!(e, Expr::Not(a) if matches!(**a, Expr::Num(_)));
+        let give = if one {
+            "Give the number that of the value it meets, for 8 bits \
+             `x & !U::<8>::from(1u8)`, in a generic unit \
+             `x & !U::<N>::from(1u8)`, and take `.raw()` last, \
+             `(x & !U::<8>::from(1u8)).raw()`"
+        } else {
+            "Give them one, in a choice all of them and that of the value \
+             they meet, for 8 bits `mux(c, U::<8>::from(2u8), U::from(3u8))`"
+        };
+        panic!(
+            "`{}` in `{}`: what comes out depends on the width of the \
+             numbers, and the netlist has none for them. {give} (issue 2310)",
+            vexpr(e, self.l),
+            self.l.name
+        );
     }
 
     /// The number of an `&` with an integer, cut to the integer's width:

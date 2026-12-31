@@ -1186,7 +1186,7 @@ impl MaskConfig for One {
 }
 
 /// The negation of a number, in a value and inside a comparison that
-/// selects: bitwise at the value's width, never sized to one bit.
+/// selects: bitwise at the width that the number is given, never one bit.
 #[derive(Default, Trace)]
 pub struct MaskNot<C: MaskConfig> {
     _c: PhantomData<C>,
@@ -1201,9 +1201,9 @@ impl<C: MaskConfig> Unit for MaskNot<C> {
     ) {
         loop {
             DefaultClock::rising().await;
-            m.set(x.get() & !U::from(C::ONE));
+            m.set(x.get() & !U::<8>::from(C::ONE));
             s.set(mux(
-                (x.get() & !U::from(C::ONE)) == a.get(),
+                (x.get() & !U::<8>::from(C::ONE)) == a.get(),
                 a.get(),
                 b.get(),
             ));
@@ -1211,19 +1211,21 @@ impl<C: MaskConfig> Unit for MaskNot<C> {
     }
 }
 
-/// A number's negation is left alone, in a value and in a comparison
-/// that selects: bitwise at the value's width, `x & 0xFE`, and never a
-/// one-bit literal. Verilog sizes `~1` there by its context, eight bits
-/// against `x` and `a`, which is the run's value.
+/// A number's negation, in a value and in a comparison that selects, is
+/// bitwise at the width that the number is given, `x & 0xFE`, and never a
+/// one-bit literal. Without a width it is refused (issue 2310).
 #[test]
 fn the_negation_of_a_number_is_not_one_bit() {
     let (h, v) = both(MaskNot::<One>::lowered);
-    assert!(h.contains("m <= (x and (not to_unsigned(1, 8)));"), "{h}");
+    let one = "(not unsigned'(\"00000001\"))";
+    assert!(h.contains(&format!("m <= (x and {one});")), "{h}");
     assert!(
-        h.contains("s <= a when ((x and (not to_unsigned(1, 8))) = a) else b;"),
+        h.contains(&format!("s <= a when ((x and {one}) = a) else b;")),
         "{h}"
     );
-    assert!(v.contains("assign m = (x & (~1));"), "{v}");
-    assert!(v.contains("assign s = (((x & (~1)) == a) ? a : b);"), "{v}");
+    let one = "(~8'b00000001)";
+    assert!(v.contains(&format!("assign m = (x & {one});")), "{v}");
+    let s = format!("assign s = (((x & {one}) == a) ? a : b);");
+    assert!(v.contains(&s), "{v}");
     assert!(!v.contains("1'b"), "{v}");
 }
