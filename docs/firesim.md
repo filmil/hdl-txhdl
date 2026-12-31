@@ -78,8 +78,11 @@ FireAxe's words have no number, and it says nothing when one is lost: the halves
 FireSim warns of an unstable value and goes on too, so the counter's host program ends the run there.
 FireAxe doesn't see into a black box either.
 A path through the box from an input to an output within one cycle has to be declared to it, by an annotation.
-By its sources, which is not tried yet, a path that nobody declared is taken for none, and the halves then give wrong values with no message.
-The boxes that are cut out there have none: their outputs depend on registers alone.
+A path that nobody declared is taken for none, and the halves then give wrong values with no message.
+`cut_through_near_test` shows it: a word goes to the box and comes back in the same cycle, the run goes on to its end, and nearly every value is wrong.
+What comes back is made of the word of the cycle before: `cut_through_late_near_test` compares the same run with a model that does that, and there every value is right.
+In one piece the same two units are right.
+The other boxes that are cut out there have no such path: their outputs depend on registers alone.
 
 Milestone 2's streams have their path over frames (#1984).
 FireSim's driver moves a CPU-managed stream with `cpu_managed_axi4_read` and `cpu_managed_axi4_write`, on `FPGATop`'s 128-bit AXI4 port.
