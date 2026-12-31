@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # The two SFP cages of the Alinx AX7A200B: a bit error test of their two
 # serial lanes.
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -23,8 +23,31 @@ rust_library(
     ],
 )
 
+# Each unit alone, and all of them around a model of two transceivers.
+rust_test(
+    name = "units_test",
+    srcs = [
+        "tests/all.rs",
+        "tests/cable.rs",
+        "tests/checking.rs",
+        "tests/counting.rs",
+        "tests/link.rs",
+        "tests/readout.rs",
+        "tests/sending.rs",
+    ],
+    crate_root = "tests/all.rs",
+    edition = "2021",
+    deps = [
+        ":sfp",
+        "//lib:txhdl",
+    ],
+)
+
 # The sources by name, for the documents' listings.
 filegroup(
     name = "sources",
-    srcs = glob(["src/*.rs"]),
+    srcs = glob([
+        "src/*.rs",
+        "tests/*.rs",
+    ]),
 )
