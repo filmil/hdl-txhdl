@@ -12,7 +12,8 @@
 #   sfp_restart               start both receivers anew
 #   sfp_spoil                 send one wrong word from each cage
 #   sfp_spoilt                fail unless one came to each cage; clear
-#   sfp_measure SECONDS       count for so long; fail with any error
+#   sfp_measure SECONDS       count for so long; fail with any error; say
+#                             so if it was the loopback and not the cable
 #
 # A cage is 1 or 2 for SFP1 or SFP2 of this board, or `both`. A cage's
 # counts are of what comes into it.
@@ -126,13 +127,14 @@ proc sfp_status {} {
 }
 
 proc sfp_set {cage args} {
+    set lanes [sfp_cages $cage]
     set settings [expr {[sfp_read 1] & 0xffffffff}]
     foreach {name value} $args {
         set most 1
         switch -- $name {
             pattern {
                 # The four that the receiver can check.
-                set code [lsearch {- 7 15 23 31} $value]
+                set code [lsearch -exact {- 7 15 23 31} $value]
                 if {$code < 1} {
                     error "sfp: a pattern is 7, 15, 23 or 31, not $value"
                 }
@@ -154,7 +156,7 @@ proc sfp_set {cage args} {
             || $value > $most} {
             error "sfp: $name is 0 to $most, not $value"
         }
-        foreach lane [sfp_cages $cage] {
+        foreach lane $lanes {
             set shift [expr {$at + 16 * $lane}]
             set settings [expr {$settings & ~($most << $shift)
                                 | $value << $shift}]
@@ -219,7 +221,11 @@ proc sfp_spoilt {} {
 
 proc sfp_measure {seconds} {
     global sfp_lanes sfp_rate
+    if {$seconds < 1} {
+        error "sfp: a measurement takes a second or more, not $seconds"
+    }
     sfp_wait 1
+    set settings [sfp_read 1]
     foreach lane $sfp_lanes {
         array set l [sfp_lane $lane]
         set starts($lane) $l(starts)
@@ -248,7 +254,10 @@ proc sfp_measure {seconds} {
             lappend bad "that is not what the time makes at 5 Gb/s"
         }
         set bits [expr {1280.0 * $l(blocks)}]
-        set line "sfp: SFP[expr {$lane + 1}]: [format %.3e $bits] bits,\
+        # Without the cable the result is of the transceiver and not of it.
+        set by [expr {$settings >> (16 * $lane + 5) & 1
+                      ? " in the loopback, not the cable" : ""}]
+        set line "sfp: SFP[expr {$lane + 1}]${by}: [format %.3e $bits] bits,\
                   $l(wrongs) words with an error"
         if {$l(wrongs) > 0} {
             lappend bad "there were errors"

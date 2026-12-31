@@ -362,6 +362,8 @@ fn a_setting_goes_to_the_cage_it_names() {
         ("pattern", "both pattern 9", "7, 15, 23 or 31, not 9"),
         ("swing", "1 swing 16", "swing is 0 to 15, not 16"),
         ("cage", "3 near 1", "a cage is 1, 2 or both, not 3"),
+        ("alone", "3", "a cage is 1, 2 or both, not 3"),
+        ("glob", "1 pattern ??", "7, 15, 23 or 31, not ??"),
         ("setting", "1 speed 1", "there is no setting speed"),
     ] {
         let done = openocd(name, FINE, &format!("sfp_open; sfp_set {wrong}"));
@@ -400,6 +402,20 @@ fn a_cage_without_a_signal_fails_nothing() {
         "sfp: SFP2: good, the cage says: no signal\n",
     ]);
     assert_eq!(done.log.matches(" a bit: ok\n").count(), 2, "{}", done.log);
+}
+
+/// What the loopback shows is not said of the cable.
+#[test]
+fn a_measurement_in_the_loopback_says_so() {
+    let commands = "sfp_open; sfp_set 1 near 1; sfp_measure 1";
+    openocd("near", FINE, commands)
+        .good(&["sfp: SFP1 in the loopback, not the cable: ", "sfp: SFP2: "]);
+}
+
+#[test]
+fn a_measurement_of_no_time_is_refused() {
+    let done = openocd("none", FINE, "sfp_open; sfp_measure 0");
+    done.bad(&["a measurement takes a second or more, not 0"]);
 }
 
 /// Nothing that is wrong with one lane may pass for a good measurement.
