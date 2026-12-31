@@ -21,13 +21,22 @@ constexpr uint8_t KIND_HOST_ANSWER = 0x82;
 constexpr size_t FRAME_LEN = 27;
 constexpr size_t MIN_FRAME = 60;
 
-// An ask, padded to sixty bytes, to every port: the cable to the board
-// has nothing else on it.
+// The address that the board of this number answers from (HostLink in
+// lib/parts/src/remote/host.rs). A frame to it goes to that board alone: a
+// switch learns where it is from the first answer, and the other machines on
+// it get no more of the run (issue 2376).
+inline void to_board(uint8_t f[6], uint8_t device) {
+  memset(f, 0, 6);
+  f[0] = 0x02;
+  f[5] = device;
+}
+
+// An ask, padded to sixty bytes, to the board.
 inline void encode_ask(uint8_t f[MIN_FRAME], const uint8_t mac[6],
                        uint8_t device, uint8_t tag, bool write,
                        uint32_t addr, uint32_t data) {
   memset(f, 0, MIN_FRAME);
-  memset(f, 0xff, 6);
+  to_board(f, device);
   memcpy(f + 6, mac, 6);
   f[12] = ETHERTYPE >> 8;
   f[13] = ETHERTYPE & 0xff;
@@ -51,7 +60,7 @@ constexpr uint8_t KIND_RESET = 0x04;
 inline void encode_reset(uint8_t f[MIN_FRAME], const uint8_t mac[6],
                          uint8_t device) {
   memset(f, 0, MIN_FRAME);
-  memset(f, 0xff, 6);
+  to_board(f, device);
   memcpy(f + 6, mac, 6);
   f[12] = ETHERTYPE >> 8;
   f[13] = ETHERTYPE & 0xff;
@@ -65,9 +74,10 @@ inline void encode_reset(uint8_t f[MIN_FRAME], const uint8_t mac[6],
 constexpr uint8_t KIND_NONE = 0xff;
 constexpr size_t LONG_FRAME = 1514;
 
-inline void encode_long(uint8_t f[LONG_FRAME], const uint8_t mac[6]) {
+inline void encode_long(uint8_t f[LONG_FRAME], const uint8_t mac[6],
+                        uint8_t device) {
   memset(f, 0, LONG_FRAME);
-  memset(f, 0xff, 6);
+  to_board(f, device);
   memcpy(f + 6, mac, 6);
   f[12] = ETHERTYPE >> 8;
   f[13] = ETHERTYPE & 0xff;
@@ -110,7 +120,7 @@ constexpr size_t BEAT_BYTES = 16;
 constexpr uint8_t BEAT_WRITE = 1;
 constexpr uint8_t BEAT_NOOP = 2;
 
-// A beat's ask, padded to sixty bytes, to every port. `flags` is
+// A beat's ask, padded to sixty bytes, to the board. `flags` is
 // BEAT_WRITE, BEAT_NOOP or neither (a read). The beat is in memory
 // order; the address and the strobe go most significant byte first.
 inline void encode_beat(uint8_t f[MIN_FRAME], const uint8_t mac[6],
@@ -118,7 +128,7 @@ inline void encode_beat(uint8_t f[MIN_FRAME], const uint8_t mac[6],
                         uint64_t addr, const uint8_t beat[BEAT_BYTES],
                         uint16_t strb) {
   memset(f, 0, MIN_FRAME);
-  memset(f, 0xff, 6);
+  to_board(f, device);
   memcpy(f + 6, mac, 6);
   f[12] = ETHERTYPE_STREAM >> 8;
   f[13] = ETHERTYPE_STREAM & 0xff;
