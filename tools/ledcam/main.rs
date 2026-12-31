@@ -32,8 +32,9 @@
 //! `txhdl_parts::ledcam::round::texts_of`: each text goes to
 //! `OUT/text<n>.bin`, by its number, a place not read as zeros, and
 //! `OUT/text<n>.places` says which were read; two texts where it changed
-//! in the video. A place read with two different groups, as two texts of
-//! one number give, is a clash: it is not read, the reader says so, and
+//! in the video. A place read with two different groups, a place past the
+//! text's end or a second end before it, as two texts of one number give,
+//! is a clash: it is not read, the reader says so, and
 //! it fails once it has written the texts. `--exposure` is how long a picture takes in, in
 //! seconds; half the usual time between pictures if not given.
 //!
@@ -1487,8 +1488,9 @@ fn write_round(
     let clashes: usize = rr.texts.iter().map(|t| t.clashes).sum();
     if clashes > 0 {
         return Err(format!(
-            "{clashes} places read with two different groups: two texts of \
-             one number in the video, or a text of more than 16 groups"
+            "{clashes} places read with two different groups, past the end or \
+             with a second end: two texts of one number in the video, or a \
+             text of more than 16 groups"
         ));
     }
     Ok(())
@@ -1544,8 +1546,8 @@ fn write_text(text: &Text, out: &Path) -> Result<(), String> {
     );
     if text.clashes > 0 {
         println!(
-            "text {}: {} places read with two different groups, not read: \
-             it may be two texts of one number",
+            "text {}: {} places read with two different groups, past the end \
+             or with a second end: it may be two texts of one number",
             text.number, text.clashes
         );
     }

@@ -200,8 +200,9 @@ pub struct Text {
     /// the last place read, and more may follow it.
     pub end_known: bool,
     /// The places read with two different groups, which are `None` in
-    /// `groups`: two texts of one number in the video, or a text of more
-    /// than 16 groups. A text with a clash may be neither text.
+    /// `groups`, the places read past the end, and the places of a second
+    /// end before it: two texts of one number in the video, or a text of
+    /// more than 16 groups. A text with a clash may be neither text.
     pub clashes: usize,
 }
 
@@ -246,7 +247,11 @@ pub fn text_of(on: &[[bool; 4]]) -> Option<Text> {
 /// groups. A place read with two different groups is left out and
 /// counted as a clash: a text of more than 16 groups, whose counts
 /// repeat, is told so where the video holds both groups of a place, and
-/// so are two texts of one number. Without the last group, the groups
+/// so are two texts of one number. So is each place read past the end,
+/// and each place of a group that ends at a mark where the last does
+/// not: two texts of one number that begin alike, one longer, are told
+/// so in either order, and a text of more than 16 groups from one
+/// round. Without the last group, the groups
 /// read are given in their places, and the end is not known. `None` only
 /// where no group of it was read.
 fn text_of_number(m: &[usize], reads: &[Read], number: u8) -> Option<Text> {
@@ -268,11 +273,21 @@ fn text_of_number(m: &[usize], reads: &[Read], number: u8) -> Option<Text> {
     };
     let mut groups = vec![None; len];
     let mut clash = vec![false; len];
-    for &(_, c, p) in &counts {
+    // Places past the end: another, longer text of this number.
+    let mut past: Vec<usize> = Vec::new();
+    for &(s, c, p) in &counts {
         match groups.get_mut(c) {
             Some(Some(q)) if *q != p => clash[c] = true,
             Some(slot) => *slot = Some(p),
+            None if !past.contains(&c) => past.push(c),
             None => {}
+        }
+        // Another end before the end: another, shorter text of this
+        // number, whose groups may all be the longer one's.
+        if last.is_some_and(|l| l != c) && m.contains(&(s + N)) {
+            if let Some(x) = clash.get_mut(c) {
+                *x = true;
+            }
         }
     }
     for (g, &x) in groups.iter_mut().zip(&clash) {
@@ -284,7 +299,7 @@ fn text_of_number(m: &[usize], reads: &[Read], number: u8) -> Option<Text> {
         number,
         groups,
         end_known: last.is_some(),
-        clashes: clash.iter().filter(|&&x| x).count(),
+        clashes: clash.iter().filter(|&&x| x).count() + past.len(),
     })
 }
 
@@ -533,8 +548,9 @@ mod tests {
     }
 
     /// A text of 17 groups: group 16 has group 0's count, so its last
-    /// group gives a length of one, and place 0 is read with two
-    /// different groups. It is told as a clash, and nothing is read.
+    /// group gives a length of one, place 0 is read with two different
+    /// groups, and places 1 to 15 lie past that end. It is told as 16
+    /// clashes, and nothing is read; from about a round too.
     #[test]
     fn a_text_of_17_groups_is_told_as_a_clash() {
         let t = text(17 * PAYLOAD);
@@ -546,7 +562,44 @@ mod tests {
         let got = text_of(&lit_or_dark(&stream)).expect("a text");
         assert!(got.end_known);
         assert_eq!(got.groups, vec![None], "{got:?}");
-        assert_eq!(got.clashes, 1, "{got:?}");
+        assert_eq!(got.clashes, 16, "{got:?}");
+        // About a round: from past group 0 to one group past the next
+        // prefix, so that group 16 ends at that mark and group 0 follows.
+        let cut = &stream[PREFIX + 6..r.len() + PREFIX + N];
+        let one = text_of(&lit_or_dark(cut)).expect("a text");
+        assert!(one.end_known);
+        assert_eq!(one.groups, vec![None], "{one:?}");
+        assert_eq!(one.clashes, 16, "{one:?}");
+    }
+
+    /// Two texts of number 0 behind one another, the second the first
+    /// with one group more: every place they share is read alike, so
+    /// only an end tells them apart. The shorter first, the longer's last
+    /// place lies past the end; the longer first, the shorter's last
+    /// group ends at a mark where the end is not. Either way a clash, and
+    /// never the one text whole.
+    #[test]
+    fn a_longer_text_of_one_number_is_told_as_a_clash() {
+        let a = text(40);
+        let mut b = a.clone();
+        b.extend((0..PAYLOAD).map(|i| (i * 29 + 3) as u8));
+        let ga = groups(&a);
+        for (first, second) in [(&a, &b), (&b, &a)] {
+            let mut stream = Vec::new();
+            for t in [first, first, second, second] {
+                stream.extend(round(t, LIT));
+            }
+            let got = text_of(&lit_or_dark(&stream[50..])).expect("one text");
+            assert!(got.end_known);
+            assert_eq!(got.clashes, 1, "{got:?}");
+            if first.len() < second.len() {
+                let want: Vec<_> = ga.iter().map(|g| Some(g.payload)).collect();
+                assert_eq!(got.groups, want, "{got:?}");
+            } else {
+                assert_eq!(got.groups.len(), ga.len() + 1, "{got:?}");
+                assert_eq!(got.groups[ga.len() - 1], None, "{got:?}");
+            }
+        }
     }
 
     /// A text of no bytes: the round is its prefix alone, the marks are
