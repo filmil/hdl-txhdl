@@ -46,6 +46,12 @@ if {[catch {
     }
   }
 
+  # Whether a text is a number. Text and NaN are not below any bound, nor above
+  # it, so they would pass a check, and `string is double` takes NaN and Inf.
+  proc finite {text} {
+    return [regexp {^[-+]?[0-9]+(\.[0-9]*)?(e[-+]?[0-9]+)?$} $text]
+  }
+
   part "area by module" {
     puts [report_utilization -hierarchical -hierarchical_depth 6 -return_string]
   }
@@ -172,7 +178,7 @@ if {[catch {
             error "into the counts from $from"
           }
           set delay [get_property DATAPATH_DELAY $path]
-          if {![string is double -strict $delay]} {
+          if {![finite $delay]} {
             error "no delay of the path from $from: '$delay'"
           }
           lappend delays $delay
@@ -198,6 +204,9 @@ if {[catch {
         error "no row for the counts in the report of the bus skew"
       }
       puts "the counts, by Vivado: $skew ns, slack $slack ns"
+      if {![finite $slack]} {
+        error "the slack of the counts' skew is no number: '$slack'"
+      }
       if {$slack < 0} { error "the counts' skew is $skew ns" }
     }
 

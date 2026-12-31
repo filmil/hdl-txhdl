@@ -440,6 +440,7 @@ mod tests {
     use super::*;
     use txhdl::comp::{signal, Running};
     use txhdl_parts::ledcam::read::{Deframer, Event};
+    use txhdl_parts::ledcam::{CAL_EACH, CAL_LEN, CAL_OFF, CAL_ON};
 
     /// A tick in these tests, in cycles.
     const TICK: usize = 8;
@@ -778,6 +779,7 @@ mod tests {
     #[test]
     fn the_led_tells_a_board_with_no_clock_but_its_own() {
         const SYM: usize = 4;
+        const BOTH: usize = CAL_ON + CAL_OFF;
         let (id_o, id) = signal::<U<24>, DefaultClock>();
         let (sig_o, sig) = signal::<U<15>, DefaultClock>();
         let (counts_o, counts) = signal::<U<32>, DefaultClock>();
@@ -785,18 +787,44 @@ mod tests {
         let (pins_o, pins) = signal::<U<4>, DefaultClock>();
         let mut led = BoardLed::<TICK, SYM>::default();
         let (tick, cal) = (led.cam.line.tick, led.cam.cal.state);
+        let pos = led.cam.cal.pos;
         let mut sim = Running::new(led.run((id, sig, counts, own), pins_o));
         id_o.set(U::from(ID));
         counts_o.set(U::from(gray(2) << 16));
-        own_o.set(U::from(5u8));
         let mut deck = Deframer::new();
         let mut got = Vec::new();
+        let (mut patterns, mut darks) = (0, 0);
+        let mut shown = [false; CAL_LEN];
         for c in 0..SYM * 1500 {
+            // Another value at every cycle, so that a delay would be seen.
+            let mine = ((c * 5) >> 1) as u8 & 7;
+            own_o.set(U::from(mine));
+            let (now, at) = (cal.get().raw(), pos.get().raw() as usize);
             // The clocks go at once, with a write open.
             let gone = up(&[OPEN, RUN, HAS_MEM]);
             sig_o.set(U::from(if c < 400 { well() } else { gone }));
             sim.cycle();
             let lit = !(pins.get().raw() as u8) & 15;
+            // For the pattern all four are the calibration's: dark, all on,
+            // all off, and each alone.
+            match now {
+                0 | 1 => assert_eq!(lit & 7, mine, "LEDs 1 to 3, cycle {c}"),
+                3 => {
+                    assert_eq!(lit, 0, "before the pattern, cycle {c}");
+                    darks += 1;
+                }
+                2 => {
+                    let want = match at {
+                        0..CAL_ON => 15,
+                        CAL_ON..BOTH => 0,
+                        _ => 1 << ((at - BOTH) / CAL_EACH),
+                    };
+                    assert_eq!(lit, want, "the pattern at {at}, cycle {c}");
+                    shown[at] = true;
+                }
+                n => panic!("the calibration's state is {n}, cycle {c}"),
+            }
+            patterns += (now < 2 && cal.get().raw() >= 2) as u32;
             if cal.get().raw() >= 2 {
                 continue;
             }
@@ -807,6 +835,9 @@ mod tests {
             }
         }
         assert!(got.len() >= 8, "{} frames", got.len());
+        assert!(patterns >= 2, "{patterns} patterns");
+        assert!(darks > 0, "it is never dark before a pattern");
+        assert!(shown.iter().all(|s| *s), "not all of it: {shown:?}");
         let first: [u8; 8] = got[0][..].try_into().expect("eight bytes");
         assert_eq!(state(first), (0, 0, (0, 0), (0, 0), 0), "at the load");
         let last: [u8; 8] =
