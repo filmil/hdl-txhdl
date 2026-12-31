@@ -1264,6 +1264,7 @@ mod groups;
 mod condition;
 mod ours;
 mod outside;
+mod pipelined;
 mod process;
 mod scope;
 // `#[named_type_params]`: type parameters given by name (#1899).
@@ -2593,6 +2594,17 @@ fn parse_arg(ts: &[TokenTree]) -> Result<Arg, String> {
             Ok(Arg::Lit(lit, width))
         }
     }
+}
+
+/// `#[pipelined(mul = 3)]` on an `async fn` that takes one input per call: the
+/// function, and beside it the unit that takes a call at every clock, `Mac`
+/// for `mac`, with `MacIn` for its arguments where it has more than one. An
+/// operation starts when it is called, `let p = mul(a, b);`, and `p.await`
+/// waits for its value. See `pipelined.rs` (issue 2252). A working name, until
+/// it takes the place of `#[pipeline]`.
+#[proc_macro_attribute]
+pub fn pipelined(attr: TokenStream, item: TokenStream) -> TokenStream {
+    pipelined::expand(attr, item)
 }
 
 /// `#[pipeline(mul = 1, add = 1)]` on an `async fn`: the function stays

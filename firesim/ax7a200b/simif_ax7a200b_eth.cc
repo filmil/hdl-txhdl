@@ -250,7 +250,7 @@ simif_ax7a200b_eth_t::simif_ax7a200b_eth_t(
   to.sll_family = AF_PACKET;
   to.sll_ifindex = ifindex;
   to.sll_halen = 6;
-  memset(to.sll_addr, 0xff, 6);
+  to_board(to.sll_addr, device);
   asks = std::make_unique<AskWindow>(
       mac, device, window, timeout_ms, retries,
       [this, to](const uint8_t *f) {
@@ -397,7 +397,7 @@ void simif_ax7a200b_eth_t::send_reset() {
   to.sll_family = AF_PACKET;
   to.sll_ifindex = ifindex;
   to.sll_halen = 6;
-  memset(to.sll_addr, 0xff, 6);
+  to_board(to.sll_addr, device);
   for (int i = 0; i < 3; i++) {
     if (sendto(fd, f, MIN_FRAME, 0,
                reinterpret_cast<struct sockaddr *>(&to), sizeof(to)) < 0) {
@@ -419,12 +419,12 @@ void simif_ax7a200b_eth_t::drop_some(int n) {
     exit(1);
   }
   uint8_t f[LONG_FRAME];
-  encode_long(f, mac);
+  encode_long(f, mac, device);
   struct sockaddr_ll to = {};
   to.sll_family = AF_PACKET;
   to.sll_ifindex = ifindex;
   to.sll_halen = 6;
-  memset(to.sll_addr, 0xff, 6);
+  to_board(to.sll_addr, device);
   for (int i = 0; i < n; i++) {
     if (sendto(fd, f, LONG_FRAME, 0,
                reinterpret_cast<struct sockaddr *>(&to), sizeof(to)) < 0) {
@@ -469,7 +469,7 @@ void simif_ax7a200b_eth_t::exchange(int sock, const uint8_t *f,
   to.sll_family = AF_PACKET;
   to.sll_ifindex = ifindex;
   to.sll_halen = 6;
-  memset(to.sll_addr, 0xff, 6);
+  to_board(to.sll_addr, device);
 
   for (int attempt = 0; attempt < retries; attempt++) {
     if (attempt) {

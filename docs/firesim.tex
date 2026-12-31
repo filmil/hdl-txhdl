@@ -282,8 +282,12 @@ bridges' drivers of Chipyard's FireChip, and the design's generated
 header from the prebuilt archive. Only the platform file is TxHDL's.
 It implements \code{simif\_t}'s register read and write and FireSim's
 \code{CPUManagedStreamIO} on two raw sockets, one per EtherType. It
-sends each request to every port of the interface cabled to the board,
-waits up to 20~ms for an answer, and sends again up to 50 times. Up to
+sends each request to the board's own address, waits up to 20~ms for an
+answer, and sends again up to 50 times. The board answers to the address
+that the request came from. So on a switch the frames of a run reach the
+host and the board alone, once the switch has learned the board's port
+from the first answer; the reset and the first request before it still go
+to every port. Up to
 32 register writes go before it waits, as Section~\ref{sec:f-frames}
 says; a read and a stream beat each wait for their answer.
 

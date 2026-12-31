@@ -18,12 +18,17 @@ static void expect(bool ok, const char *what) {
   }
 }
 
+// Whether a frame is to the board of this number, from the host.
+static bool addressed(const uint8_t *f, uint8_t device) {
+  const uint8_t want[12] = {0x02, 0, 0, 0, 0, device, 0x02, 0, 0, 0, 0, 0x10};
+  return memcmp(f, want, sizeof(want)) == 0;
+}
+
 int main() {
   const uint8_t mac[6] = {0x02, 0, 0, 0, 0, 0x10};
   uint8_t f[MIN_FRAME];
   encode_ask(f, mac, 5, 7, true, 0x12345678, 0xc0ffee);
-  expect(f[0] == 0xff && f[5] == 0xff, "to every port");
-  expect(f[6] == 0x02 && f[11] == 0x10, "from the host's address");
+  expect(addressed(f, 5), "to the board, from the host's address");
   expect(f[12] == 0x88 && f[13] == 0xb5, "type 0x88b5");
   expect(f[14] == 0x02, "kind: an ask");
   expect(f[15] == 5 && f[16] == 7, "device and tag");
@@ -40,7 +45,10 @@ int main() {
 
   // A reset frame, at the offsets rocket_netlist.rs's tests send.
   encode_reset(f, mac, 5);
-  expect(f[0] == 0xff && f[6] == 0x02 && f[11] == 0x10, "reset: addresses");
+  expect(addressed(f, 5), "reset: addresses");
+  encode_reset(f, mac, 6);
+  expect(addressed(f, 6) && f[15] == 6, "reset: another board");
+  encode_reset(f, mac, 5);
   expect(f[12] == 0x88 && f[13] == 0xb5, "reset: type 0x88b5");
   expect(f[14] == 0x04 && f[15] == 5, "reset: kind 0x04 and device");
   expect(f[16] == 0 && f[59] == 0, "reset: nothing after the device");
@@ -48,8 +56,8 @@ int main() {
   // A long frame, of a kind that is none of the board's.
   uint8_t l[LONG_FRAME];
   memset(l, 0x55, sizeof(l));
-  encode_long(l, mac);
-  expect(l[0] == 0xff && l[6] == 0x02 && l[11] == 0x10, "long: addresses");
+  encode_long(l, mac, 5);
+  expect(addressed(l, 5), "long: addresses");
   expect(l[12] == 0x88 && l[13] == 0xb5, "long: type 0x88b5");
   expect(l[14] != KIND_HOST_ASK && l[14] != KIND_STREAM_ASK &&
              l[14] != KIND_RESET,
@@ -85,6 +93,7 @@ int main() {
     beat[i] = static_cast<uint8_t>(i);
   }
   encode_beat(f, mac, 5, 9, BEAT_WRITE, 0x0102030405060708ULL, beat, 0x8001);
+  expect(addressed(f, 5), "a beat: to the board, from the host's address");
   expect(f[12] == 0x88 && f[13] == 0xb6, "type 0x88b6");
   expect(f[14] == 0x03 && f[15] == 5 && f[16] == 9, "kind, device, tag");
   expect(f[17] == 1, "a write");
@@ -94,8 +103,9 @@ int main() {
   expect(f[42] == 0x80 && f[43] == 0x01,
          "strobe, most significant byte first");
   expect(f[44] == 0 && f[59] == 0, "padded with zeros to sixty");
-  encode_beat(f, mac, 5, 10, BEAT_NOOP, 0, beat, 0);
+  encode_beat(f, mac, 6, 10, BEAT_NOOP, 0, beat, 0);
   expect(f[17] == 2, "a no-op");
+  expect(addressed(f, 6) && f[15] == 6, "a beat: to another board");
 
   // A beat's answer, as StreamLink's stream_answer_byte writes one.
   uint8_t bin[MIN_FRAME] = {};

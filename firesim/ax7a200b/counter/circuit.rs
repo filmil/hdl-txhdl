@@ -93,9 +93,12 @@ pub fn circuit_to_cut(gcd: &str) -> String {
     made
 }
 
-/// The ports of the wires between the two units of `pair.rs`, as the near one
-/// has them, in the order: name, type, whether the near one drives it.
-const WIRES: [(&str, &str, bool); 6] = [
+/// A wire between two units, one of which FireAxe cuts out: its name, its type,
+/// and whether the near one drives it, the one that stays.
+type Wire = (&'static str, &'static str, bool);
+
+/// The wires between the two units of `pair.rs`.
+const WIRES: [Wire; 6] = [
     ("ask_valid", "UInt<1>", true),
     ("ask", "UInt<16>", true),
     ("ask_ready", "UInt<1>", false),
@@ -104,10 +107,31 @@ const WIRES: [(&str, &str, bool); 6] = [
     ("answer_ready", "UInt<1>", true),
 ];
 
-/// The circuit with the two units of `pair.rs` in the design's place (issue
-/// 2245), each a black box; the far one in the module that FireAxe cuts out.
-/// Uncut, the same circuit is the whole pair.
+/// The wires between the two units of `through.rs`: the word, and what the far
+/// one makes of it in the same cycle.
+const THROUGH: [Wire; 2] =
+    [("word", "UInt<16>", true), ("more", "UInt<16>", false)];
+
+/// The circuit with the two units of `pair.rs` in the design's place.
 pub fn pair_circuit(gcd: &str) -> String {
+    two_boxes(gcd, "near_box", "far_box", &WIRES)
+}
+
+/// The same with the two of `through.rs`.
+pub fn through_circuit(gcd: &str) -> String {
+    two_boxes(gcd, "sum_box", "more_box", &THROUGH)
+}
+
+/// The circuit with two units in the design's place (issue 2245), each a black
+/// box, of the modules `near_name` and `far_name` in Verilog, with `wires`
+/// between them; the far one in the module that FireAxe cuts out. Uncut, the
+/// same circuit is the whole of the two.
+fn two_boxes(
+    gcd: &str,
+    near_name: &str,
+    far_name: &str,
+    all: &[Wire],
+) -> String {
     let whole = circuit(gcd);
     let from = once(&whole, "  extmodule GCDDUT :\n");
     let to = once(&whole, "  extmodule PeekPokeBridge :\n");
@@ -117,24 +141,23 @@ pub fn pair_circuit(gcd: &str) -> String {
             let way = if *drives == near { "output" } else { "input" };
             format!("    {way} {name} : {of}\n")
         };
-        WIRES.iter().map(port).collect()
+        all.iter().map(port).collect()
     };
     // `to` is driven by `from` for the wires that the near side drives, or
     // for the others.
     let join = |near: bool, to: &str, from: &str| -> String {
-        WIRES
-            .iter()
+        all.iter()
             .filter(|w| w.2 == near)
             .map(|(name, _, _)| format!("    {to}{name} <= {from}{name}\n"))
             .collect()
     };
     let near = format!(
         "  extmodule NearBox :\n{clocked}    {PORTS}\n{}    \
-         defname = near_box\n\n",
+         defname = {near_name}\n\n",
         wires(true)
     );
     let far = format!(
-        "  extmodule FarBox :\n{clocked}{}    defname = far_box\n\n",
+        "  extmodule FarBox :\n{clocked}{}    defname = {far_name}\n\n",
         wires(false)
     );
     let tile = format!(
@@ -237,8 +260,12 @@ mod tests {
     /// and the module that is cut out, and between that module and its box.
     #[test]
     fn the_wires_of_the_pair_are_all_joined() {
-        let made = pair_circuit(FIR);
-        for (name, _, near) in WIRES {
+        joined(&pair_circuit(FIR), &WIRES);
+        joined(&through_circuit(FIR), &THROUGH);
+    }
+
+    fn joined(made: &str, wires: &[Wire]) {
+        for &(name, _, near) in wires {
             let (across, inside) = if near {
                 let across = format!("    far.{name} <= near.{name}\n");
                 (across, format!("    box.{name} <= {name}\n"))

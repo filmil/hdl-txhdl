@@ -47,25 +47,6 @@ rust_test(
     edition = "2021",
 )
 
-# The host's control port on a board with half of a cut design, which a
-# simulator that stands still cannot block (issue 2389).
-rust_library(
-    name = "cut_port",
-    srcs = ["cut_port.rs"],
-    edition = "2021",
-    proc_macro_deps = ["//lib:txhdl_macros"],
-    deps = [
-        "//lib:txhdl",
-        "//lib/parts:txhdl_parts",
-    ],
-)
-
-rust_test(
-    name = "cut_port_test",
-    crate = ":cut_port",
-    edition = "2021",
-)
-
 # What LED 4 tells a phone about the build when the Ethernet says nothing
 # (issue 2258): the watch on each bus, the state, and the line.
 rust_library(
@@ -82,6 +63,25 @@ rust_library(
 rust_test(
     name = "board_status_test",
     crate = ":board_status",
+    edition = "2021",
+)
+
+# The host's control port on a board with half of a cut design, which a
+# simulator that stands still cannot block (issue 2389).
+rust_library(
+    name = "cut_port",
+    srcs = ["cut_port.rs"],
+    edition = "2021",
+    proc_macro_deps = ["//lib:txhdl_macros"],
+    deps = [
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
+
+rust_test(
+    name = "cut_port_test",
+    crate = ":cut_port",
     edition = "2021",
 )
 
@@ -205,12 +205,16 @@ rust_binary(
     ],
 )
 
-genrule(
-    name = "hostlink_v",
-    outs = ["hostlink.v"],
-    cmd = "$(location :netlist) > $@",
+# hostlink_6 is for the second of two boards on one switch (issue 2376).
+[genrule(
+    name = name + "_v",
+    outs = [name + ".v"],
+    cmd = "$(location :netlist) " + device + " > $@",
     tools = [":netlist"],
-)
+) for name, device in [
+    ("hostlink", "5"),
+    ("hostlink_6", "6"),
+]]
 
 # The Verilog of `rocket_link`: EthShare, HostBridge and StreamBridge
 # joined, the Rocket design's host link (issue 1988).
@@ -226,12 +230,16 @@ rust_binary(
     ],
 )
 
-genrule(
-    name = "rocket_link_v",
-    outs = ["rocket_link.v"],
-    cmd = "$(location :rocket_netlist) > $@",
+# rocket_link_6 is for the second of two boards on one switch (issue 2376).
+[genrule(
+    name = name + "_v",
+    outs = [name + ".v"],
+    cmd = "$(location :rocket_netlist) " + device + " > $@",
     tools = [":rocket_netlist"],
-)
+) for name, device in [
+    ("rocket_link", "5"),
+    ("rocket_link_6", "6"),
+]]
 
 # The Rocket design's memory (issue 1988). FPGATop's mem_0 port is AXI4
 # with 64-bit data, 16-bit IDs and a 30-bit address. The MIG is

@@ -38,6 +38,7 @@ rust_binary(
         "counter.rs",
         "main.rs",
         "pair.rs",
+        "through.rs",
     ],
     crate_root = "main.rs",
     edition = "2021",
@@ -212,7 +213,8 @@ verilator_cc_library(
 # Designs cut in two by FireAxe (issue 2245), in simulation alone. One half has
 # the module that is cut out, the other the bridges that the host speaks to,
 # and a cable joins them. The counter has all of its state in one half. The
-# pair is two units, one in each half, that answer each other over the cut.
+# pair is two units, one in each half, that answer each other over the cut, and
+# through two with a path through one of them within a cycle.
 [genrule(
     name = name + "_circuit",
     srcs = ["//firesim:testdata/GCD.fir"],
@@ -222,6 +224,7 @@ verilator_cc_library(
 ) for name, what in [
     ("cut", "circuit-to-cut"),
     ("pair", "pair-circuit"),
+    ("through", "through-circuit"),
 ]]
 
 [genrule(
@@ -232,15 +235,21 @@ verilator_cc_library(
 ) for unit in [
     "near",
     "far",
+    "sum",
+    "more",
 ]]
 
 # Every cycle of 6,000 is looked at.
-genrule(
-    name = "pair_script",
-    outs = ["pair_script.txt"],
-    cmd = "$(location :counter) pair-script 6000 > $@",
+[genrule(
+    name = design + "_script",
+    outs = [design + "_script.txt"],
+    cmd = "$(location :counter) " + design + "-script 6000 > $@",
     tools = [":counter"],
-)
+) for design in [
+    "pair",
+    "through",
+    "through_late",
+]]
 
 # FireSim's compiler, once for each half, and for the pair in one piece. A
 # configuration is a list of names from its own jar, and the leftmost has the
@@ -275,6 +284,9 @@ genrule(
     ("pair", "pair", "DefaultNitefuryConfig"),
     ("pair_base", "pair", "ExactMode_NitefuryConfig_RocketTileQSFPBase"),
     ("pair_half", "pair", "ExactMode_NitefuryConfig_RocketTileQSFPPartition0"),
+    ("through", "through", "DefaultNitefuryConfig"),
+    ("through_base", "through", "ExactMode_NitefuryConfig_RocketTileQSFPBase"),
+    ("through_half", "through", "ExactMode_NitefuryConfig_RocketTileQSFPPartition0"),
 ]]
 
 [cc_library(
@@ -287,6 +299,9 @@ genrule(
     "pair",
     "pair_base",
     "pair_half",
+    "through",
+    "through_base",
+    "through_half",
 ]]
 
 # Each with the boxes that are in it; a base with stand-ins for those that are
@@ -319,6 +334,21 @@ genrule(
         "far_box.v",
         ":far_v",
     ]),
+    ("through", [
+        "more_box.v",
+        "sum_box.v",
+        ":more_v",
+        ":sum_v",
+    ]),
+    ("through_base", [
+        "cut_out.v",
+        "sum_box.v",
+        ":sum_v",
+    ]),
+    ("through_half", [
+        "more_box.v",
+        ":more_v",
+    ]),
 ]]
 
 [verilator_cc_library(
@@ -333,6 +363,9 @@ genrule(
     "pair",
     "pair_base",
     "pair_half",
+    "through",
+    "through_base",
+    "through_half",
 ]]
 
 [cc_binary(
@@ -363,12 +396,14 @@ genrule(
     ("half", "test_half.cc"),
     ("pair_base", "test_counter.cc"),
     ("pair_half", "test_half.cc"),
+    ("through_base", "test_counter.cc"),
+    ("through_half", "test_half.cc"),
 ]]
 
-# The pair in one piece. Its script is a model's and not a run's, so the
-# netlists have to hold to it here before the cut is asked to.
-cc_test(
-    name = "pair_sim_test",
+# The pairs in one piece. Their scripts are a model's and not a run's, so the
+# netlists have to hold to them here before the cut is asked to.
+[cc_test(
+    name = design + "_sim_test",
     size = "medium",
     srcs = [
         "simif_verilated.cc",
@@ -378,7 +413,7 @@ cc_test(
         "@firesim_target//:sim/src/main/cc/midasexamples/TestHarness.cc",
     ],
     args = [
-        "+script=$(rootpath pair_script.txt)",
+        "+script=$(rootpath " + design + "_script.txt)",
         "+nopause",
     ],
     copts = [
@@ -386,26 +421,77 @@ cc_test(
         "-DFIRESIM",
         "-Wno-unused-variable",
     ],
-    data = ["pair_script.txt"],
+    data = [design + "_script.txt"],
     deps = [
-        ":pair_const",
-        ":pair_verilated",
+        ":" + design + "_const",
+        ":" + design + "_verilated",
         "@firesim_target//:examples_driver_hdrs",
         "@firesim_target//:midas_bridges",
     ],
-)
+) for design in [
+    "pair",
+    "through",
+]]
 
 # The script of the whole, on the two halves: right at a short cable and at a
-# long one, and wrong when it is made so. The status that is wanted of the
-# base: 0 right, 3 no end within the host cycles, which are the last number,
-# after a word was lost. A target cycle takes the cable's delay and some ten
-# host cycles more, and at each host cycle the two processes speak, so these
-# are slow.
+# long one, and wrong when it is made so. The two statuses are those that the
+# base and the other half have to end with; halves.cc says where they are told.
+# A target cycle takes the cable's delay and some ten host cycles more, and at
+# each host cycle the two processes speak, so these are slow.
 #
 # The long cable and the faults take over five minutes together and are manual.
 # All of the cut designs' tests, with those:
 #
 #   bazel test //firesim/ax7a200b/counter:cut_tests
+_CUT_CASES = [
+    ("counter_near", "", [0, 4], [], ["+delay=4"], []),
+    ("counter_far", "", [0, 4], [], ["+delay=100"], []),
+    # One starting token in each half: every signal is a cycle late. The host
+    # knows what that gives, and any other value is wrong here too.
+    ("counter_late", "", [0, 4], ["+late"], ["+delay=4", "+batch-size=1"], []),
+    # A cable that holds one word each way. Each way is shut half of the time,
+    # for up to 50 host cycles, whether the other is or not. The test fails if
+    # no word was refused each way while one went the other way.
+    ("counter_busy", "", [0, 4], [], ["+delay=4", "+room=1", "+busy=50"], []),
+    ("pair_near", "pair_", [0, 4], [], ["+delay=4"], []),
+    ("pair_far", "pair_", [0, 4], [], ["+delay=100"], []),
+    ("pair_busy", "pair_", [0, 4], [], ["+delay=4", "+room=1", "+busy=50"], []),
+    # The starting tokens put the exchange itself out of order.
+    ("pair_late", "pair_", [0, 4], ["+wrong"], ["+delay=4", "+batch-size=1"], []),
+    # A path through the far box within a cycle, which nobody has declared: the
+    # halves run to the end with no message, and the values are wrong. They are
+    # just those that the late script wants, in which what comes back is made of
+    # the word of the cycle before, whatever the cable's length.
+    ("through_near", "through_", [0, 4], ["+wrong"], ["+delay=4"], []),
+    ("through_late_near", "through_", [0, 4], [], ["+delay=4"], []),
+    ("through_late_far", "through_", [0, 4], [], ["+delay=100"], []),
+]
+
+# The scripts that are not called for their design.
+_SCRIPTS = {
+    "through_late_near": "through_late_",
+    "through_late_far": "through_late_",
+}
+
+# One word is lost, near the beginning, on the way, near the end, and the last
+# one that each half sends, from the base and to it. The next value that the
+# host looks at does not settle, and that ends the run.
+#
+# How many words a half sends in a whole run follows from the script and the
+# cable's delay. If either changes, the last numbers here have to change with
+# it: a word that is never sent is not lost, and the test fails with 0 and 4.
+_LOST_FROM_BASE = [10, 1000, 22000, 22146]
+
+_LOST_TO_BASE = [10, 1000, 22000, 22147]
+
+_LOST_CASES = [
+    ("counter_lost_%d" % n, "", [7, 9], ["+lose=%d" % n], ["+delay=4"], [])
+    for n in _LOST_FROM_BASE
+] + [
+    ("counter_lost_back_%d" % n, "", [7, 10], [], ["+delay=4"], ["+lose=%d" % n])
+    for n in _LOST_TO_BASE
+]
+
 [cc_test(
     name = "cut_" + name + "_test",
     size = "medium",
@@ -413,52 +499,29 @@ cc_test(
     args = [
         "$(rootpath :" + design + "base_driver)",
         "$(rootpath :" + design + "half_driver)",
-        want,
-        "+script=$(rootpath " + script + ")",
+    ] + [str(status) for status in want] + [
+        "+script=$(rootpath " + _SCRIPTS.get(name, design or "short_") + "script.txt)",
         "+fresh",
         "+nopause",
-        "+most-cycles=" + most,
-    ] + base + ["--"] + both,
+        "+most-cycles=20000000",
+    ] + base + ["--"] + both + ["--"] + half,
     copts = ["-std=c++20"],
     data = [
-        script,
+        _SCRIPTS.get(name, design or "short_") + "script.txt",
         ":" + design + "base_driver",
         ":" + design + "half_driver",
     ],
     tags = [] if name.endswith("_near") else ["manual"],
-) for name, design, want, script, most, base, both in [
-    ("counter_near", "", "0", "short_script.txt", "20000000", [], ["+delay=4"]),
-    ("counter_far", "", "0", "short_script.txt", "20000000", [], ["+delay=100"]),
-    # One starting token in each half: every signal is a cycle late. The host
-    # knows what that gives, and any other value is wrong here too.
-    ("counter_late", "", "0", "short_script.txt", "20000000", ["+late"], [
-        "+delay=4",
-        "+batch-size=1",
-    ]),
-    # A word that the base sends is lost, and the halves wait for ever.
-    ("counter_lost", "", "3", "short_script.txt", "2000000", ["+lose=1000"], [
-        "+delay=4",
-    ]),
-    ("pair_near", "pair_", "0", "pair_script.txt", "20000000", [], ["+delay=4"]),
-    ("pair_far", "pair_", "0", "pair_script.txt", "20000000", [], ["+delay=100"]),
-    # The starting tokens put the exchange itself out of order.
-    ("pair_late", "pair_", "0", "pair_script.txt", "20000000", ["+wrong"], [
-        "+delay=4",
-        "+batch-size=1",
-    ]),
-]]
+) for name, design, want, base, both, half in _CUT_CASES + _LOST_CASES]
 
 test_suite(
     name = "cut_tests",
     tags = ["manual"],
     tests = [
-        "cut_counter_far_test",
-        "cut_counter_late_test",
-        "cut_counter_lost_test",
-        "cut_counter_near_test",
-        "cut_pair_far_test",
-        "cut_pair_late_test",
-        "cut_pair_near_test",
+        "cut_" + case[0] + "_test"
+        for case in _CUT_CASES + _LOST_CASES
+    ] + [
         "pair_sim_test",
+        "through_sim_test",
     ],
 )
