@@ -15,7 +15,7 @@ use txhdl::comp::trace::{stop, Wave};
 use txhdl::comp::{signal, DefaultClock, Running, Unit};
 use txhdl::types::U;
 use txhdl_parts::ledcam::combos::{
-    duty, order, symbol, LedCombos, PERIOD, POL,
+    duty, order, symbol, unit, words, LedCombos, PERIOD, POL,
 };
 
 /// Cycles a symbol: one PWM period.
@@ -25,7 +25,7 @@ fn main() {
     let (own_o, own) = signal::<U<4>, DefaultClock>();
     let (take_o, take) = signal::<U<4>, DefaultClock>();
     let (pins_o, pins) = signal::<U<4>, DefaultClock>();
-    let mut unit = LedCombos::<SYM>::default();
+    let mut unit = unit::<SYM>();
     own_o.set(U::from(0u8));
     take_o.set(U::from(15u8));
     if let Some(mut w) = Wave::from_env() {
@@ -63,6 +63,6 @@ fn main() {
     println!("{symbols} symbols of {SYM} cycles, as the table says");
     stop();
     let mut net = LedCombos::<SYM>::lowered("ledcombos");
-    net.init("codes", &LedCombos::<SYM>::words());
+    net.init("codes", &words());
     txhdl::netlist::write_netlists_from_env(&[&net]);
 }

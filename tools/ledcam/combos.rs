@@ -153,11 +153,13 @@ fn cal_part(k: usize, a: f64, b: f64) -> f64 {
 /// picture inside. With noise, as in a real video, the best fit is
 /// single and this choice does not arise. Nor does it where the true
 /// stretch lies off the search's grid and pictures cross an edge only at
-/// one end: no fit is then exact, and the single best one, won by the
-/// grid more than by the pictures, may be narrower than the truth (by
-/// 0.15 of a symbol at its start in one made-up case, which read no
-/// symbol wrong). Not fitted on the combinations, which are what is
-/// measured.
+/// one end: as a rule no fit is then exact, and the single best one, won
+/// by the grid more than by the pictures, may be narrower than the truth
+/// (by 0.15 of a symbol at its start in one made-up case, which read no
+/// symbol wrong). Where every crossing picture crosses at one fraction,
+/// as some rates give, 24 a second among them, a narrower window on the
+/// grid can fit exactly. Not fitted on the combinations, which are what
+/// is measured.
 fn fit_window(
     film: &Film,
     at0: f64,

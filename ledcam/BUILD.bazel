@@ -1,14 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
-# The four LEDs of the AX7A200B as serial lines a phone can film (issue
+# The four LEDs of the AX7A200B as serial lines a phone can record (issue
 # 2247): `LedBoard`, the part and a text on each line, on the board.
 #
 #   bazel build //ledcam:ledcam_pnr       the bitstream, ledcam_pnr.bit
-#   bazel test //tools/ledcam:ledcam_test the design filmed and read
+#   bazel test //tools/ledcam:ledcam_test the design recorded and read
 #
-# FILMING.md says how the film becomes pictures and what the reader
+# VIDEO.md says how the video becomes pictures and what the reader
 # makes of them.
 load("@rules_rust//rust:defs.bzl", "rust_binary")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//docs:waveform.bzl", "waveform")
 load("//tools/vivado:defs.bzl", "vivado_place_and_route2", "vivado_synthesis2")
 
@@ -244,13 +245,65 @@ vivado_place_and_route2(
     xdcs = [":ledcam_xdc"],
 )
 
+# A text in the new code of issue 2282, `LedText`: the round of a fixed
+# text, its prefix and its groups, as a table for the same unit as the
+# combinations, in a block RAM. The same top and pins.
+#   bazel build //ledcam:text_pnr       the bitstream, text_pnr.bit
+rust_binary(
+    name = "text_netlist",
+    srcs = ["text_netlist.rs"],
+    edition = "2021",
+    deps = ["//lib/parts:txhdl_parts"],
+)
+
+genrule(
+    name = "text_board_v",
+    outs = ["ledcam_text_board.v"],
+    cmd = "$(location :text_netlist) > $@",
+    tools = [":text_netlist"],
+)
+
+vivado_synthesis2(
+    name = "text_synth",
+    srcs = [
+        ":text_board_v",
+        "board/ledcam_top.v",
+    ],
+    part = "xc7a200tfbg484-2",
+    tags = ["manual"],
+    top = "ledcam_top",
+    xdcs = [":ledcam_xdc"],
+)
+
+vivado_place_and_route2(
+    name = "text_pnr",
+    post_route_design = POST_ROUTE,
+    synthesis = ":text_synth",
+    tags = ["manual"],
+    xdcs = [":ledcam_xdc"],
+)
+
 # A phone's video into pictures and times, and the reader on them:
 #   bazel run //ledcam:video -- VIDEO WORKDIR
 sh_binary(
     name = "video",
     srcs = ["video.sh"],
-    args = ["$(rootpath //tools/ledcam:ledcam)"],
-    data = ["//tools/ledcam:ledcam"],
+    args = [
+        "$(rootpath //tools/ledcam:ledcam)",
+        "$(rootpath :read.sh)",
+    ],
+    data = [
+        ":read.sh",
+        "//tools/ledcam:ledcam",
+    ],
 )
 
-exports_files(["FILMING.md"])
+# What the reader read, printed as read.sh says, with stand-in readers.
+sh_test(
+    name = "read_test",
+    srcs = ["read_test.sh"],
+    args = ["$(rootpath :read.sh)"],
+    data = [":read.sh"],
+)
+
+exports_files(["VIDEO.md"])
