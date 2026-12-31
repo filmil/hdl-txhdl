@@ -138,7 +138,7 @@ The simulated clock and the state of the link are not in it yet, and their bits 
 The line cannot see that a run has ended: if the simulator leaves an access open at the end of one, the line tells it as an access with no answer, so such an error after a finished run may be only that.
 LEDs 1 to 3 show what they did before: the board's clock locked, a byte taken in or the memory calibrated, and an answer sent.
 For about two seconds in every twenty all four go dark, light together, go dark again and then light one after the other, since the reader finds the LEDs by that.
-To read it, record a video of the four LEDs for a minute as `ledcam/FILMING.md` says, and then:
+To read it, record a video of the four LEDs for a minute as `ledcam/VIDEO.md` says, and then:
 
 ```sh
 bazel run //ledcam:video -- VIDEO WORKDIR

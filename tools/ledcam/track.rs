@@ -41,9 +41,14 @@
 //! for a camera that stands still, the four widest-changing places in
 //! the unfollowed pictures, and says so.
 use super::{
-    binarize, calibrations, decode, order_by_rise, order_from, runs, Picture,
+    binarize, calibrations, decode, order_by_rise, order_from, runs, Layout,
+    Picture,
 };
 use super::{Ranges, Report, Series, Spot, WINDOW};
+
+/// The slots a calibration may put the LEDs in order by: the old code's,
+/// or the round's prefix's, so that four LEDs showing either are found.
+const LAYOUTS: [Layout; 2] = [Layout::Calibration, Layout::Prefix];
 
 /// A film: its pictures, one at a time, as often as they are wanted, so
 /// that a long film need not fit in memory.
@@ -755,7 +760,10 @@ fn choose(
                                 .collect();
                             cals.iter()
                                 .filter(|&&(t, _)| {
-                                    order_from(&bare, &s4, t, symbol).is_some()
+                                    LAYOUTS.iter().any(|&l| {
+                                        order_from(&bare, &s4, t, symbol, l)
+                                            .is_some()
+                                    })
                                 })
                                 .count()
                         } else {
@@ -767,7 +775,10 @@ fn choose(
                             };
                             cals.iter()
                                 .filter(|&&(t, _)| {
-                                    order_by_rise(&series, t, symbol).is_some()
+                                    LAYOUTS.iter().any(|&l| {
+                                        order_by_rise(&series, t, symbol, l)
+                                            .is_some()
+                                    })
                                 })
                                 .count()
                         };

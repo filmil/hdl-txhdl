@@ -567,6 +567,12 @@ pub mod one;
 /// Four steady brightness levels on the AX7A200B's LEDs, after the
 /// calibration, for measuring only (issue 2282).
 pub mod levels;
+/// A table of symbols on the four LEDs, shown over and over: the
+/// hardware of the combinations and of the text (issue 2282).
+pub mod table;
+/// A text in the code of [`ecc`] and [`round`], as a table for
+/// [`table::LedTable`] (issue 2282).
+pub mod text;
 
 /// The reader's half that needs no pictures: symbols in, frames out.
 ///
