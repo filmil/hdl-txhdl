@@ -1,0 +1,71 @@
+# SPDX-License-Identifier: Apache-2.0
+# The bit error test's whole top under Vivado's simulator, with the
+# vendor's own model of the transceivers, each cage's transmitter on the
+# other one's receiver:
+#   bazel test //sfp/sim:bit_errors_cable_test
+#   bazel test //sfp/sim:bit_errors_test
+# The second runs the four cases. Manual, as every Vivado target is.
+load("@rules_vivado//build/vivado:rules.bzl", "vivado_library", "vivado_test")
+
+package(default_visibility = ["//visibility:public"])
+
+vivado_library(
+    name = "glbl",
+    srcs = [],
+    tags = ["manual"],
+    use_glbl = True,
+)
+
+vivado_library(
+    name = "bit_errors_tb",
+    srcs = [
+        "bit_errors_tb.v",
+        "//lib/board:bscan_user4",
+        "//sfp:bit_errors_v",
+        "//sfp:board/bit_errors_lane.v",
+        "//sfp:board/sfp_bit_errors_top.v",
+    ],
+    tags = ["manual"],
+    deps = [":glbl"],
+)
+
+# One simulation for each, as the model of a transceiver is slow. What they
+# do is said in the testbench.
+CASES = [
+    "cable",
+    "near",
+    "swapped",
+    "inverted",
+]
+
+[
+    vivado_test(
+        name = "bit_errors_" + case + "_test",
+        args = [
+            "-testplusarg",
+            "CASE=" + case,
+        ],
+        custom_tcl_script = "verdict.tcl",
+        extra_modules = ["glbl.glbl"],
+        library = ":bit_errors_tb",
+        tags = ["manual"],
+        timeout = "eternal",
+        top = "bit_errors_tb",
+        xelab_args = [
+            "--debug",
+            "typical",
+            "-L",
+            "unisims_ver",
+            "-L",
+            "secureip",
+        ],
+        xelab_relaxed = True,
+    )
+    for case in CASES
+]
+
+test_suite(
+    name = "bit_errors_test",
+    tags = ["manual"],
+    tests = [":bit_errors_" + case + "_test" for case in CASES],
+)
