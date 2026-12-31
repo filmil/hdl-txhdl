@@ -396,16 +396,51 @@ cc_test(
 )
 
 # The script of the whole, on the two halves: right at a short cable and at a
-# long one, and wrong when it is made so. The status that is wanted of the
-# base: 0 right, 3 no end within the host cycles, which are the last number,
-# after a word was lost. A target cycle takes the cable's delay and some ten
-# host cycles more, and at each host cycle the two processes speak, so these
-# are slow.
+# long one, and wrong when it is made so. The two statuses are those that the
+# base and the other half have to end with; halves.cc says where they are told.
+# A target cycle takes the cable's delay and some ten host cycles more, and at
+# each host cycle the two processes speak, so these are slow.
 #
 # The long cable and the faults take over five minutes together and are manual.
 # All of the cut designs' tests, with those:
 #
 #   bazel test //firesim/ax7a200b/counter:cut_tests
+_CUT_CASES = [
+    ("counter_near", "", [0, 4], [], ["+delay=4"], []),
+    ("counter_far", "", [0, 4], [], ["+delay=100"], []),
+    # One starting token in each half: every signal is a cycle late. The host
+    # knows what that gives, and any other value is wrong here too.
+    ("counter_late", "", [0, 4], ["+late"], ["+delay=4", "+batch-size=1"], []),
+    # A cable that holds one word each way. Each way is shut half of the time,
+    # for up to 50 host cycles, whether the other is or not. The test fails if
+    # no word was refused each way while one went the other way.
+    ("counter_busy", "", [0, 4], [], ["+delay=4", "+room=1", "+busy=50"], []),
+    ("pair_near", "pair_", [0, 4], [], ["+delay=4"], []),
+    ("pair_far", "pair_", [0, 4], [], ["+delay=100"], []),
+    ("pair_busy", "pair_", [0, 4], [], ["+delay=4", "+room=1", "+busy=50"], []),
+    # The starting tokens put the exchange itself out of order.
+    ("pair_late", "pair_", [0, 4], ["+wrong"], ["+delay=4", "+batch-size=1"], []),
+]
+
+# One word is lost, near the beginning, on the way, near the end, and the last
+# one that each half sends, from the base and to it. The next value that the
+# host looks at does not settle, and that ends the run.
+#
+# How many words a half sends in a whole run follows from the script and the
+# cable's delay. If either changes, the last numbers here have to change with
+# it: a word that is never sent is not lost, and the test fails with 0 and 4.
+_LOST_FROM_BASE = [10, 1000, 22000, 22146]
+
+_LOST_TO_BASE = [10, 1000, 22000, 22147]
+
+_LOST_CASES = [
+    ("counter_lost_%d" % n, "", [7, 9], ["+lose=%d" % n], ["+delay=4"], [])
+    for n in _LOST_FROM_BASE
+] + [
+    ("counter_lost_back_%d" % n, "", [7, 10], [], ["+delay=4"], ["+lose=%d" % n])
+    for n in _LOST_TO_BASE
+]
+
 [cc_test(
     name = "cut_" + name + "_test",
     size = "medium",
@@ -413,52 +448,26 @@ cc_test(
     args = [
         "$(rootpath :" + design + "base_driver)",
         "$(rootpath :" + design + "half_driver)",
-        want,
-        "+script=$(rootpath " + script + ")",
+    ] + [str(status) for status in want] + [
+        "+script=$(rootpath " + (design or "short_") + "script.txt)",
         "+fresh",
         "+nopause",
-        "+most-cycles=" + most,
-    ] + base + ["--"] + both,
+        "+most-cycles=20000000",
+    ] + base + ["--"] + both + ["--"] + half,
     copts = ["-std=c++20"],
     data = [
-        script,
+        (design or "short_") + "script.txt",
         ":" + design + "base_driver",
         ":" + design + "half_driver",
     ],
     tags = [] if name.endswith("_near") else ["manual"],
-) for name, design, want, script, most, base, both in [
-    ("counter_near", "", "0", "short_script.txt", "20000000", [], ["+delay=4"]),
-    ("counter_far", "", "0", "short_script.txt", "20000000", [], ["+delay=100"]),
-    # One starting token in each half: every signal is a cycle late. The host
-    # knows what that gives, and any other value is wrong here too.
-    ("counter_late", "", "0", "short_script.txt", "20000000", ["+late"], [
-        "+delay=4",
-        "+batch-size=1",
-    ]),
-    # A word that the base sends is lost, and the halves wait for ever.
-    ("counter_lost", "", "3", "short_script.txt", "2000000", ["+lose=1000"], [
-        "+delay=4",
-    ]),
-    ("pair_near", "pair_", "0", "pair_script.txt", "20000000", [], ["+delay=4"]),
-    ("pair_far", "pair_", "0", "pair_script.txt", "20000000", [], ["+delay=100"]),
-    # The starting tokens put the exchange itself out of order.
-    ("pair_late", "pair_", "0", "pair_script.txt", "20000000", ["+wrong"], [
-        "+delay=4",
-        "+batch-size=1",
-    ]),
-]]
+) for name, design, want, base, both, half in _CUT_CASES + _LOST_CASES]
 
 test_suite(
     name = "cut_tests",
     tags = ["manual"],
     tests = [
-        "cut_counter_far_test",
-        "cut_counter_late_test",
-        "cut_counter_lost_test",
-        "cut_counter_near_test",
-        "cut_pair_far_test",
-        "cut_pair_late_test",
-        "cut_pair_near_test",
-        "pair_sim_test",
-    ],
+        "cut_" + case[0] + "_test"
+        for case in _CUT_CASES + _LOST_CASES
+    ] + ["pair_sim_test"],
 )
