@@ -2151,6 +2151,8 @@ impl Lowered {
         // An index past the end of an array of registers or memories
         // names one that is not there (#1853).
         self.refuse_past_ends();
+        // Nor may any other name be there that nothing declares.
+        self.refuse_undeclared();
         // A wire has its value in every turn, so a drive of one under a
         // condition would lose the condition.
         for p in &self.procs {
@@ -3514,27 +3516,8 @@ impl Lowered {
             known.insert(wire, w);
             return w;
         }
-        for (f, k, w, _) in &self.fields {
-            if *f == n && k.is_some() {
-                return *w;
-            }
-        }
-        for (p, k, w, _) in &self.ports {
-            match k {
-                Kind::Tx | Kind::Rx => {
-                    if n == format!("{p}_data") {
-                        return *w;
-                    }
-                    if n == format!("{p}_valid") || n == format!("{p}_ready") {
-                        return 1;
-                    }
-                }
-                _ => {
-                    if p == n {
-                        return *w;
-                    }
-                }
-            }
+        if let Some(w) = self.given_width(n) {
+            return w;
         }
         if let Some(w) = HOISTED
             .with(|h| h.borrow().iter().find(|(t, _)| t == n).map(|(_, w)| *w))
@@ -6205,6 +6188,97 @@ impl Lowered {
                      the simulation checks it (#1853)",
                     self.name,
                     len - 1
+                );
+            }
+        }
+    }
+
+    /// Whether the module declares `n`: a wire, the reset, or what has its
+    /// width given, a port, a register, a memory or a net between children.
+    /// By the name as `run` has it or as the netlist escapes it. A field that
+    /// is a plain value or a child is no name of the netlist.
+    pub(crate) fn declares(&self, n: &str) -> bool {
+        n == crate::comp::RESET_NAME
+            || self.wires.iter().any(|(w, _)| w == n)
+            || self.given_width(n).is_some()
+    }
+    /// The width of `n` where the unit gives it: of a register or a memory's
+    /// word, of a port, of a net between children, each with the three nets
+    /// of a channel, and of a port group's field.
+    fn given_width(&self, n: &str) -> Option<usize> {
+        let by_name = self.width_by_name(n);
+        by_name.or_else(|| {
+            let escaped = crate::reserved::escaped(n);
+            (escaped != n).then(|| self.width_by_name(&escaped))?
+        })
+    }
+    fn width_by_name(&self, n: &str) -> Option<usize> {
+        let field =
+            self.fields.iter().find(|(f, k, ..)| k.is_some() && *f == n);
+        if let Some((_, _, w, _)) = field {
+            return Some(*w);
+        }
+        for (p, k, w, _) in self.ports.iter().chain(&self.nets) {
+            match k {
+                Kind::Tx | Kind::Rx => match n.strip_prefix(p.as_str()) {
+                    Some("_data") => return Some(*w),
+                    Some("_valid" | "_ready") => return Some(1),
+                    _ => {}
+                },
+                _ if p == n => return Some(*w),
+                _ => {}
+            }
+        }
+        let mut parts = self.groups.iter().flat_map(|g| &g.fields);
+        parts.find(|(f, _)| f == n).map(|(_, w)| *w)
+    }
+    /// Refuse a name that the module does not declare: read or driven by a
+    /// process, read by a wire, or joined to a child's port. The netlist would
+    /// have it as it stands, and only some tools say so: in Verilog a name in
+    /// a port's connection, or at the left of an `assign`, declares itself
+    /// (issue 2360).
+    fn refuse_undeclared(&self) {
+        let mut names = Vec::new();
+        for p in &self.procs {
+            body_names(&p.body, &mut names);
+        }
+        for (_, e) in &self.wires {
+            expr_names(e, &mut names);
+        }
+        if let Some(n) = names.iter().find(|n| !self.declares(n)) {
+            // A child's field has no kind either, and is no value.
+            let child = self.instances.iter().any(|i| i.name == *n);
+            let plain =
+                self.fields.iter().any(|(f, k, ..)| f == n && k.is_none());
+            assert!(
+                !plain || child,
+                "`{n}` of `{}` is a plain value and no hardware, so the \
+                 netlist has nothing for `self.{n}`: make it a `Reg`, a port \
+                 of `run`, or a const parameter of the unit (issue 2360)",
+                self.name
+            );
+            panic!(
+                "the netlist of `{}` would have the name `{n}`, and no port, \
+                 register, wire or net of the unit is called that. The \
+                 lowering reads names as they are written, and not each way \
+                 that Rust can give one: bind the value by a `let` of its \
+                 own, `let x = ..;` (issue 2360)",
+                self.name
+            );
+        }
+        // What a child is joined to is a port or a net by its own name, or a
+        // wire.
+        let known = |a: &String| {
+            let mut whole = self.ports.iter().chain(&self.nets);
+            whole.any(|(p, ..)| p == a) || self.declares(a)
+        };
+        for i in &self.instances {
+            if let Some((port, a)) = i.conns.iter().find(|(_, a)| !known(a)) {
+                panic!(
+                    "the port `{port}` of the child `{}` of `{}` is joined to \
+                     `{a}`, and the unit has no port, net or wire of that \
+                     name (issue 2360)",
+                    i.name, self.name
                 );
             }
         }

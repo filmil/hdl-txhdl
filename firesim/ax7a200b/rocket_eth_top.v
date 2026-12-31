@@ -35,6 +35,7 @@ module rocket_eth_top (
   output led1,
   output led2,
   output led3,
+  output led4,
   output eth_txck,
   output eth_txctl,
   output [3:0] eth_txd,
@@ -86,6 +87,11 @@ module rocket_eth_top (
   BUFG fb_bufg (.I(fb), .O(fb_buf));
   BUFG clk125_bufg (.I(mmcm125), .O(clk125));
   BUFG clk50_bufg (.I(mmcm50), .O(clk50));
+
+  // The status line's clock: the board's own, through a buffer and before any
+  // clock block, so that it goes on when all of them have stopped.
+  wire clk200_led;
+  BUFG led_bufg (.I(clk200), .O(clk200_led));
 
   // The MIG's reset and the simulator's (rocket_resets.v): the MIG's at
   // power-on and after each reset frame, the simulator's until the MIG
@@ -441,6 +447,7 @@ module rocket_eth_top (
   );
 
   // The memory.
+  wire mem_locked;
   rocket_mig mig (
     .ddr3_dq(ddr3_dq_p),
     .ddr3_dqs_n(ddr3_dqs_n),
@@ -460,7 +467,7 @@ module rocket_eth_top (
     .sys_clk_i(clk200),
     .ui_clk(ui_clk),
     .ui_clk_sync_rst(ui_rst),
-    .mmcm_locked(),
+    .mmcm_locked(mem_locked),
     .aresetn(ui_aresetn),
     .app_sr_req(1'b0),
     .app_ref_req(1'b0),
@@ -532,7 +539,61 @@ module rocket_eth_top (
   reg [24:0] seen_tx = 0;
   always @(posedge clk125)
     seen_tx <= tx_en ? ~25'd0 : (seen_tx != 0 ? seen_tx - 1 : 0);
-  assign led1 = !locked;
-  assign led2 = !calib;
-  assign led3 = seen_tx == 0;
+
+  // And LED 4 tells a phone the state, when the cable says nothing (issue
+  // 2258). Each signal leaves its own clock from a register, or is a clock
+  // block's own lock.
+  wire ctl_w_open, ctl_r_open, ctl_failed;
+  wire str_w_open, str_r_open, str_failed;
+  wire mem_w_open, mem_r_open, mem_failed;
+  bus_watch ctl_watch (
+    .clk(clk50), .rst(sim_rst),
+    .aw_valid(c_aw_valid), .aw_ready(c_aw_ready),
+    .b_valid(c_b_valid), .b_ready(c_b_ready), .b_resp(c_b_resp),
+    .ar_valid(c_ar_valid), .ar_ready(c_ar_ready),
+    .r_valid(c_r_valid), .r_ready(c_r_ready), .r_last(1'b1),
+    .r_resp(c_r_resp),
+    .w_open(ctl_w_open), .r_open(ctl_r_open), .failed(ctl_failed)
+  );
+  bus_watch str_watch (
+    .clk(clk50), .rst(sim_rst),
+    .aw_valid(s_aw_valid), .aw_ready(s_aw_ready),
+    .b_valid(s_b_valid), .b_ready(s_b_ready), .b_resp(s_b_resp),
+    .ar_valid(s_ar_valid), .ar_ready(s_ar_ready),
+    .r_valid(s_r_valid), .r_ready(s_r_ready), .r_last(s_r_last),
+    .r_resp(s_r_resp),
+    .w_open(str_w_open), .r_open(str_r_open), .failed(str_failed)
+  );
+  bus_watch mem_watch (
+    .clk(clk50), .rst(sim_rst),
+    .aw_valid(m_awvalid), .aw_ready(m_awready),
+    .b_valid(m_bvalid), .b_ready(m_bready), .b_resp(m_bresp),
+    .ar_valid(m_arvalid), .ar_ready(m_arready),
+    .r_valid(m_rvalid), .r_ready(m_rready), .r_last(m_rlast),
+    .r_resp(m_rresp),
+    .w_open(mem_w_open), .r_open(mem_r_open), .failed(mem_failed)
+  );
+  reg got_frame = 1'b0, running = 1'b0, failed = 1'b0, sent = 1'b0;
+  always @(posedge clk50) begin
+    got_frame <= h_rx_valid && h_rx_ready;
+    running <= !sim_rst;
+    failed <= ctl_failed || str_failed || mem_failed;
+  end
+  always @(posedge clk125) sent <= tx_en;
+  wire [14:0] status = {
+    1'b1, failed, mem_r_open, mem_w_open, str_r_open, str_w_open,
+    ctl_r_open, ctl_w_open, sent, got_frame, running, calib, mem_locked,
+    rx_locked, locked
+  };
+  wire [23:0] build;
+  build_id build_id (.id(build));
+  // `board_status.rs` names the bits of `sig`, and has the table of the bytes.
+  // The other three LEDs are given as they are lit; the unit turns them over,
+  // and shows its pattern on all four for two seconds in every twenty.
+  board_led leds (
+    .clk(clk200_led), .rst(1'b0),
+    .id(build), .sig(status), .counts(rx_counts[47:16]),
+    .own({1'b0, seen_tx != 0, calib, locked}),
+    .pins({led4, led3, led2, led1})
+  );
 endmodule

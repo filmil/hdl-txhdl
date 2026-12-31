@@ -60,6 +60,7 @@ rust_library(
         "src/ledcam/combos.rs",
         "src/ledcam/ecc.rs",
         "src/ledcam/levels.rs",
+        "src/ledcam/one.rs",
         "src/ledcam/pictures.rs",
         "src/ledcam/round.rs",
         "src/ledcam/table.rs",
