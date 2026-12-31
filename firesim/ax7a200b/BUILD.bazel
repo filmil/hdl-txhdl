@@ -104,6 +104,28 @@ rust_test(
     edition = "2021",
 )
 
+# All that a board has beside its half of a cut design, joined: the board's
+# registers, the control port, the gate and the link (issue 2387).
+rust_library(
+    name = "cut_side",
+    srcs = ["cut_side.rs"],
+    edition = "2021",
+    proc_macro_deps = ["//lib:txhdl_macros"],
+    deps = [
+        ":board_regs",
+        ":cut_gate",
+        ":cut_port",
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
+
+rust_test(
+    name = "cut_side_test",
+    crate = ":cut_side",
+    edition = "2021",
+)
+
 # The Verilog of `board_led` and `bus_watch`, at the board's numbers.
 rust_binary(
     name = "status_netlist",

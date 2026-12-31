@@ -15,12 +15,13 @@ use txhdl_parts::bus::axi_lite::{
     LiteAr, LiteAw, LiteB, LitePort, LiteR, LiteW,
 };
 
-/// Where an access goes, by the highest bits of its address: the simulator
-/// and the board's own registers behind it.
+/// Where an access goes, by the highest bits of its address: the simulator,
+/// with all addresses but those below. `BoardRegs`, in front of this unit,
+/// answers those from `0x8000_0000` up and does not hand them on.
 pub const SIMULATOR: u32 = 0;
-/// The gate, from `0xc000_0000` to `0xdfff_ffff`.
+/// The gate, from `0x4000_0000` to `0x5fff_ffff`.
 pub const GATE: u32 = 1;
-/// This unit's own word, at any address from `0xe000_0000`.
+/// This unit's own word, from `0x6000_0000` to `0x7fff_ffff`.
 pub const OWN: u32 = 2;
 
 // begin{state}
@@ -180,8 +181,8 @@ impl<const WAIT: usize, const COUNT: usize> Unit for CutPort<WAIT, COUNT> {
             let _ = bus.ar.recv_if(take_r);
             let new = mux(take_w, awh.addr, arh.addr);
             let place = select!(new.slice::<29, 3>().raw() => {
-                6 => U::<2>::from(GATE),
-                7 => U::<2>::from(OWN),
+                2 => U::<2>::from(GATE),
+                3 => U::<2>::from(OWN),
                 _ => U::<2>::from(SIMULATOR),
             });
 
@@ -582,13 +583,13 @@ mod tests {
         }
         /// The unit's own word: whether the side is dead, and how often.
         fn own(&mut self) -> (u32, u32) {
-            let (word, ok, _) = self.access(false, 0xe000_0000);
+            let (word, ok, _) = self.access(false, 0x6000_0000);
             assert!(ok);
             (word & 0xffff, word >> 16)
         }
         fn gate_answers(&mut self) {
-            let (data, ok, n) = self.access(false, 0xc000_0008);
-            assert!(ok && data == at_gate(0xc000_0008) && n < 8);
+            let (data, ok, n) = self.access(false, 0x4000_0008);
+            assert!(ok && data == at_gate(0x4000_0008) && n < 8);
         }
         fn reset(&mut self) {
             self.world.reset.set(true);
@@ -602,19 +603,19 @@ mod tests {
     fn each_access_goes_to_its_place_and_its_answer_back() {
         let mut b = Bench::new(Some(3));
         b.right(0x40);
-        // The board's own registers are behind the simulator's side.
+        // Nothing else decodes an address up there.
         b.right(0x8000_0004);
         assert!(b.access(true, 0x44).1);
         b.gate_answers();
-        assert!(b.access(true, 0xc000_0004).1);
+        assert!(b.access(true, 0x4000_0004).1);
         assert_eq!(b.own(), (0, 0));
-        assert!(!b.access(true, 0xe000_0000).1, "read only");
+        assert!(!b.access(true, 0x6000_0000).1, "read only");
         let sim = [(false, 0x40), (false, 0x8000_0004), (true, 0x44)];
         assert_eq!(*b.world.sim.borrow(), sim);
-        let gate = [(false, 0xc000_0008), (true, 0xc000_0004)];
+        let gate = [(false, 0x4000_0008), (true, 0x4000_0004)];
         assert_eq!(*b.world.gate.borrow(), gate);
         assert_eq!(*b.world.sim_words.borrow(), [word_for(0x44)]);
-        assert_eq!(*b.world.gate_words.borrow(), [word_for(0xc000_0004)]);
+        assert_eq!(*b.world.gate_words.borrow(), [word_for(0x4000_0004)]);
     }
 
     /// The gate is reached after it, and nothing more goes to the simulator
@@ -686,7 +687,7 @@ mod tests {
         ] {
             let mut b = Bench::new(Some(2));
             b.world.deaf.set(true);
-            for addr in [0xe000_0000, 0xe000_0000, 0x40] {
+            for addr in [0x6000_0000, 0x6000_0000, 0x40] {
                 b.world.ask.set(Some((write, addr)));
                 b.cycles(3 * LONG);
             }
@@ -741,7 +742,7 @@ mod tests {
             });
             b.world.deaf.set(true);
             // Two answers that wait fill the host's channel.
-            for addr in [0xe000_0000, 0xe000_0000, 0x40] {
+            for addr in [0x6000_0000, 0x6000_0000, 0x40] {
                 b.world.ask.set(Some((true, addr)));
                 b.cycles(6);
             }
@@ -800,8 +801,8 @@ mod tests {
             assert!(stuck.is_some_and(|k| k > 0), "{stuck:?}");
             assert_eq!(b.own(), (1, 1));
             b.gate_answers();
-            assert!(b.access(true, 0xc000_0004).1);
-            assert_eq!(*b.world.gate_words.borrow(), [word_for(0xc000_0004)]);
+            assert!(b.access(true, 0x4000_0004).1);
+            assert_eq!(*b.world.gate_words.borrow(), [word_for(0x4000_0004)]);
             b.reset();
             b.does(Some(0));
             b.world.sim_words.borrow_mut().clear();
