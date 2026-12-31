@@ -2,6 +2,13 @@
 # The two SFP cages of the Alinx AX7A200B: a bit error test of their two
 # serial lanes.
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("//tools/vivado:defs.bzl", "vivado_place_and_route2", "vivado_synthesis2")
+load(":board/crossings.bzl", "CROSSINGS")
+
+exports_files([
+    "board/bit_errors_lane.v",
+    "board/sfp_bit_errors_top.v",
+])
 
 package(default_visibility = ["//visibility:public"])
 
@@ -62,10 +69,46 @@ genrule(
     tools = [":bit_errors_netlist"],
 )
 
+filegroup(
+    name = "bit_errors_xdc",
+    srcs = ["board/ax7a200_sfp.xdc"],
+)
+
+# The bit error test through Vivado's synthesis and then place and route
+# with the board's pins to a bitstream, one for both boards:
+#   bazel build //sfp:bit_errors_synth
+#   bazel build //sfp:bit_errors_pnr
+# Manual, as every Vivado target is.
+vivado_synthesis2(
+    name = "bit_errors_synth",
+    srcs = [
+        "board/bit_errors_lane.v",
+        "board/sfp_bit_errors_top.v",
+        ":bit_errors_v",
+        "//lib/board:bscan_user4",
+    ],
+    part = "xc7a200tfbg484-2",
+    tags = ["manual"],
+    top = "sfp_bit_errors_top",
+    xdcs = [":bit_errors_xdc"],
+)
+
+# After the routing, each bound on a way between two clocks has to meet the
+# registers that it is for.
+vivado_place_and_route2(
+    name = "bit_errors_pnr",
+    post_route_design = CROSSINGS,
+    synthesis = ":bit_errors_synth",
+    tags = ["manual"],
+    xdcs = [":bit_errors_xdc"],
+)
+
 # The sources by name, for the documents' listings.
 filegroup(
     name = "sources",
     srcs = glob([
+        "board/*.v",
+        "board/*.xdc",
         "src/*.rs",
         "src/bin/*.rs",
         "tests/*.rs",
