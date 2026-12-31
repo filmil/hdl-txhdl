@@ -2,10 +2,13 @@
 # The two SFP cages of the Alinx AX7A200B: a bit error test of their two
 # serial lanes.
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("//tools/vivado:defs.bzl", "vivado_place_and_route2", "vivado_synthesis2")
 load(":board/crossings.bzl", "CROSSINGS")
 
 exports_files([
+    "board/ax7a200_sfp.cfg",
+    "board/bit_errors.tcl",
     "board/bit_errors_lane.v",
     "board/sfp_bit_errors_top.v",
 ])
@@ -30,7 +33,8 @@ rust_library(
     ],
 )
 
-# Each unit alone, and all of them around a model of two transceivers.
+# Each unit alone, all of them around a model of two transceivers, and the
+# host's commands in the pinned OpenOCD against the readout.
 rust_test(
     name = "units_test",
     srcs = [
@@ -39,15 +43,41 @@ rust_test(
         "tests/checking.rs",
         "tests/counting.rs",
         "tests/link.rs",
+        "tests/openocd.rs",
         "tests/readout.rs",
         "tests/sending.rs",
     ],
     crate_root = "tests/all.rs",
+    data = [
+        "board/bit_errors.tcl",
+        "//third_party/openocd",
+    ],
     edition = "2021",
+    env = {
+        "COMMANDS": "$(rootpath board/bit_errors.tcl)",
+        "OPENOCD": "$(rootpath //third_party/openocd)",
+    },
     deps = [
         ":sfp",
         "//lib:txhdl",
+        "//tools/openocd:remote_bitbang",
     ],
+)
+
+# The cable's configuration with the commands, up to opening the cable.
+sh_test(
+    name = "cfg_test",
+    srcs = ["tests/cfg_test.sh"],
+    data = [
+        "board/ax7a200_sfp.cfg",
+        "board/bit_errors.tcl",
+        "//third_party/openocd",
+    ],
+    env = {
+        "CFG": "$(rootpath board/ax7a200_sfp.cfg)",
+        "COMMANDS": "$(rootpath board/bit_errors.tcl)",
+        "OPENOCD": "$(rootpath //third_party/openocd)",
+    },
 )
 
 # Their Verilog and that of the transceivers' resets, for the board's top.
@@ -107,10 +137,13 @@ vivado_place_and_route2(
 filegroup(
     name = "sources",
     srcs = glob([
+        "board/*.cfg",
+        "board/*.tcl",
         "board/*.v",
         "board/*.xdc",
         "src/*.rs",
         "src/bin/*.rs",
         "tests/*.rs",
+        "tests/*.sh",
     ]),
 )

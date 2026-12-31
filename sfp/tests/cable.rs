@@ -87,7 +87,10 @@ pub fn write(address: u64, value: u32) -> u64 {
 
 /// Steps `run`, with `each` after every tick, over one rising edge of the
 /// cable's clock, and stops half a period after it.
-fn edge<F: Future<Output = ()>>(run: &mut Running<F>, each: &mut impl FnMut()) {
+pub fn edge<F: Future<Output = ()>>(
+    run: &mut Running<F>,
+    each: &mut impl FnMut(),
+) {
     let half = Cable::PERIOD / 2;
     while now() % Cable::PERIOD != Cable::PHASE {
         run.step();

@@ -1,0 +1,261 @@
+# SPDX-License-Identifier: Apache-2.0
+# The bit error test from the host's side: commands for OpenOCD that read
+# and write the registers of sfp/src/readout.rs. ax7a200_sfp.cfg says how to
+# start it. Every line that matters begins with `sfp:`, and OpenOCD exits
+# with 1 on the first command that fails.
+#
+#   sfp_open                  connect, and see that the design is there
+#   sfp_status                both lanes, whatever they do
+#   sfp_wait SECONDS          until both lanes are good, or fail
+#   sfp_set CAGE NAME VALUE.. a lane's settings; both receivers start anew
+#   sfp_clear                 begin the counts of both lanes again
+#   sfp_restart               start both receivers anew
+#   sfp_spoil                 send one wrong word from each cage
+#   sfp_spoilt                fail unless one came to each cage; clear
+#   sfp_measure SECONDS       count for so long; fail with any error
+#
+# A cage is 1 or 2 for SFP1 or SFP2 of this board, or `both`. A cage's
+# counts are of what comes into it.
+#
+# A count of zero shows something only if the same counter has shown an
+# error before. So a measurement has three steps, and with a cable to the
+# other board the second is the other board's:
+#
+#   this board:   sfp_open; sfp_wait 30; sfp_clear
+#   the other:    sfp_open; sfp_spoil
+#   this board:   sfp_open; sfp_spoilt; sfp_measure 600
+
+# Lane 0 is SFP1, lane 1 is SFP2.
+set sfp_lanes {0 1}
+# Blocks of 64 words of 20 bits in a millisecond, at 5 Gb/s.
+set sfp_rate 3906.25
+
+proc sfp_scan {request} {
+    irscan xc7.tap 0x23
+    return [expr {"0x[drscan xc7.tap 64 [format 0x%x $request]]" + 0}]
+}
+
+# The second scan brings what the first one asked for.
+proc sfp_read {address} {
+    sfp_scan [expr {$address << 32}]
+    return [sfp_scan 0]
+}
+
+proc sfp_write {address value} {
+    sfp_scan [expr {1 << 36 | $address << 32 | $value}]
+}
+
+proc sfp_cages {cage} {
+    switch -- $cage {
+        1 { return {0} }
+        2 { return {1} }
+        both { return {0 1} }
+    }
+    error "sfp: a cage is 1, 2 or both, not $cage"
+}
+
+# A lane's registers: the state first, then the blocks, then the wrong
+# words, so that these two cover at least what the state speaks of.
+proc sfp_lane {lane} {
+    set state [sfp_read [expr {6 + 4 * $lane}]]
+    set at 0
+    foreach name {sends runs good seen begun still late loss} {
+        set l($name) [expr {$state >> $at & 1}]
+        incr at
+    }
+    set l(starts) [expr {$state >> 8 & 0xff}]
+    set l(blocks) [sfp_read [expr {4 + 4 * $lane}]]
+    set l(wrongs) [sfp_read [expr {5 + 4 * $lane}]]
+    return [array get l]
+}
+
+# What keeps a lane from being measured, or nothing.
+proc sfp_wrong_with {lane} {
+    array set l $lane
+    set all {}
+    if {$l(loss)} { lappend all "no signal" }
+    if {!$l(sends)} { lappend all "the transmitter does not run" }
+    if {!$l(runs)} { lappend all "the receiver does not run" }
+    if {$l(still)} { lappend all "the line stands still or is not checked" }
+    if {!$l(good)} { lappend all "not good" }
+    return [join $all ", "]
+}
+
+proc sfp_open {} {
+    init
+    set identity [sfp_read 0]
+    if {$identity != 0x5346503100000001} {
+        error "sfp: address 0 reads [format %016x $identity]: BAD,\
+               is the bit error test loaded?"
+    }
+    if {!([sfp_read 1] >> 32 & 1)} {
+        error "sfp: the transceivers' PLL is not up: BAD"
+    }
+    echo "sfp: the bit error test is there, its PLL is up"
+}
+
+proc sfp_status {} {
+    global sfp_lanes
+    set settings [sfp_read 1]
+    foreach lane $sfp_lanes {
+        array set l [set all [sfp_lane $lane]]
+        set name "sfp: SFP[expr {$lane + 1}]"
+        set what [sfp_wrong_with $all]
+        if {$what eq ""} { set what "good" }
+        if {$l(seen)} { append what ", an error was seen" }
+        if {$l(late)} { append what ", its reset was late" }
+        echo "$name: $what"
+        echo "$name: $l(blocks) blocks, $l(wrongs) words with an error,\
+              $l(starts) new starts"
+        set s [expr {$settings >> (16 * $lane)}]
+        echo "$name: pattern [lindex {off 7 15 23 31} [expr {$s & 7}]],\
+              invert_tx [expr {$s >> 3 & 1}],\
+              invert_rx [expr {$s >> 4 & 1}],\
+              near [expr {$s >> 5 & 1}], swing [expr {$s >> 6 & 15}],\
+              hold [expr {$s >> 10 & 1}]"
+    }
+}
+
+proc sfp_set {cage args} {
+    set settings [expr {[sfp_read 1] & 0xffffffff}]
+    foreach {name value} $args {
+        set most 1
+        switch -- $name {
+            pattern {
+                # The four that the receiver can check.
+                set code [lsearch {- 7 15 23 31} $value]
+                if {$code < 1} {
+                    error "sfp: a pattern is 7, 15, 23 or 31, not $value"
+                }
+                set value $code
+                set at 0
+                set most 7
+            }
+            invert_tx { set at 3 }
+            invert_rx { set at 4 }
+            near { set at 5 }
+            swing {
+                set at 6
+                set most 15
+            }
+            hold { set at 10 }
+            default { error "sfp: there is no setting $name" }
+        }
+        if {![string is integer -strict $value] || $value < 0
+            || $value > $most} {
+            error "sfp: $name is 0 to $most, not $value"
+        }
+        foreach lane [sfp_cages $cage] {
+            set shift [expr {$at + 16 * $lane}]
+            set settings [expr {$settings & ~($most << $shift)
+                                | $value << $shift}]
+        }
+    }
+    sfp_write 2 $settings
+    set back [expr {[sfp_read 1] & 0xffffffff}]
+    if {$back != $settings} {
+        error "sfp: wrote [format %08x $settings],\
+               read [format %08x $back]: BAD"
+    }
+    echo "sfp: the settings are [format %08x $settings]"
+}
+
+proc sfp_clear {} { sfp_write 3 [expr {3 << 8}] }
+proc sfp_restart {} { sfp_write 3 [expr {3 << 4}] }
+
+proc sfp_spoil {} {
+    sfp_write 3 3
+    echo "sfp: sent a wrong word from each cage"
+}
+
+proc sfp_wait {seconds} {
+    global sfp_lanes
+    set end [expr {[clock milliseconds] + 1000 * $seconds}]
+    while {1} {
+        set late [expr {[clock milliseconds] >= $end}]
+        set bad {}
+        foreach lane $sfp_lanes {
+            set what [sfp_wrong_with [sfp_lane $lane]]
+            if {$what ne ""} {
+                lappend bad "SFP[expr {$lane + 1}]: $what"
+            }
+        }
+        if {[llength $bad] == 0} {
+            echo "sfp: both lanes are good"
+            return
+        }
+        if {$late} {
+            error "sfp: after $seconds s, [join $bad {; }]: BAD"
+        }
+        sleep 100
+    }
+}
+
+# One wrong word at the other end makes a few here, since the checker
+# expects the next bits by the ones before. A line with errors of its own
+# has many more by the time one looks.
+proc sfp_spoilt {} {
+    global sfp_lanes
+    foreach lane $sfp_lanes {
+        array set l [sfp_lane $lane]
+        set name "SFP[expr {$lane + 1}]"
+        if {!$l(seen) || $l(wrongs) < 1 || $l(wrongs) > 64} {
+            error "sfp: $name counts $l(wrongs) words with an error after\
+                   a wrong one was sent to it: BAD"
+        }
+        echo "sfp: $name saw the wrong word, as $l(wrongs): ok"
+    }
+    sfp_clear
+}
+
+proc sfp_measure {seconds} {
+    global sfp_lanes sfp_rate
+    sfp_wait 1
+    foreach lane $sfp_lanes {
+        array set l [sfp_lane $lane]
+        set starts($lane) $l(starts)
+    }
+    # The blocks have to fit the time. It is taken on both sides of the
+    # clear and of the reading, so that a slow host fails nothing.
+    set before [clock milliseconds]
+    sfp_clear
+    set after [clock milliseconds]
+    set end [expr {$after + 1000 * $seconds}]
+    while {[set left [expr {$end - [clock milliseconds]}]] > 0} {
+        sleep [expr {$left < 1000 ? $left : 1000}]
+    }
+    set failed 0
+    foreach lane $sfp_lanes {
+        set least [expr {([clock milliseconds] - $after - 1) * $sfp_rate}]
+        array set l [set all [sfp_lane $lane]]
+        set most [expr {([clock milliseconds] - $before + 1) * $sfp_rate}]
+        set what [sfp_wrong_with $all]
+        set bad [expr {$what eq "" ? {} : [list $what]}]
+        if {$l(starts) != $starts($lane)} {
+            lappend bad "the receiver started anew"
+        }
+        # A thousandth is far more than the oscillators differ by.
+        if {$l(blocks) < 0.999 * $least - 2 || $l(blocks) > 1.001 * $most + 2} {
+            lappend bad "that is not what the time makes at 5 Gb/s"
+        }
+        set bits [expr {1280.0 * $l(blocks)}]
+        set line "sfp: SFP[expr {$lane + 1}]: [format %.3e $bits] bits,\
+                  $l(wrongs) words with an error"
+        if {$l(wrongs) > 0} {
+            lappend bad "there were errors"
+        } elseif {$l(seen)} {
+            lappend bad "an error or a break was seen"
+        } elseif {[llength $bad] == 0} {
+            # With no error in n bits the rate is under 3 / n, 95 times
+            # out of 100.
+            append line ", so under [format %.1e [expr {3 / $bits}]] a bit"
+        }
+        if {[llength $bad] == 0} {
+            echo "$line: ok"
+        } else {
+            echo "$line: [join $bad {, }]: BAD"
+            set failed 1
+        }
+    }
+    if {$failed} { error "sfp: the measurement failed" }
+}

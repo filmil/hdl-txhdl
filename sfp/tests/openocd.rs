@@ -1,0 +1,475 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The host's commands, board/bit_errors.tcl, in the pinned OpenOCD against
+//! `Readout` behind a model of the FPGA's TAP. A test here plays the lanes.
+//!
+//! Each rise of OpenOCD's TCK is one clock of the cable in the simulation,
+//! and the board's clock runs only along with it, so the readout has no more
+//! time than at the fastest cable. The blocks alone go by the real time,
+//! since the host compares them with its own clock. A clear counts from the
+//! moment its scan ended: the host may sleep after it, with no TCK, and the
+//! board's clock would run on.
+use crate::cable::{edge, Host};
+use crate::readout::{readout, Pins};
+use remote_bitbang::{serve, Openocd};
+use std::future::Future;
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use txhdl::comp::Running;
+use txhdl::types::{Bit, U};
+
+const IDCODE: u32 = 0x1363_6093;
+const IR_LEN: u32 = 6;
+const IR_IDCODE: u32 = 0x09;
+const IR_USER4: u32 = 0x23;
+
+/// The state of a lane that is good, and of one with no signal.
+const GOOD: u16 = 0b0001_0111;
+const SILENT: u16 = 0b1010_0001;
+const SEEN: u16 = 1 << 3;
+
+#[derive(Clone, Copy, PartialEq)]
+enum State {
+    Reset,
+    Idle,
+    SelectDr,
+    CaptureDr,
+    ShiftDr,
+    Exit1Dr,
+    PauseDr,
+    Exit2Dr,
+    UpdateDr,
+    SelectIr,
+    CaptureIr,
+    ShiftIr,
+    Exit1Ir,
+    PauseIr,
+    Exit2Ir,
+    UpdateIr,
+}
+
+impl State {
+    fn next(self, tms: bool) -> State {
+        use State::*;
+        let (low, high) = match self {
+            Reset => (Idle, Reset),
+            Idle | UpdateDr | UpdateIr => (Idle, SelectDr),
+            SelectDr => (CaptureDr, SelectIr),
+            CaptureDr | ShiftDr => (ShiftDr, Exit1Dr),
+            Exit1Dr => (PauseDr, UpdateDr),
+            PauseDr => (PauseDr, Exit2Dr),
+            Exit2Dr => (ShiftDr, UpdateDr),
+            SelectIr => (CaptureIr, Reset),
+            CaptureIr | ShiftIr => (ShiftIr, Exit1Ir),
+            Exit1Ir => (PauseIr, UpdateIr),
+            PauseIr => (PauseIr, Exit2Ir),
+            Exit2Ir => (ShiftIr, UpdateIr),
+        };
+        if tms {
+            high
+        } else {
+            low
+        }
+    }
+}
+
+/// What the lanes do.
+#[derive(Clone, Copy)]
+struct Lanes {
+    /// Another design is loaded, with nothing behind `USER4`.
+    other_design: bool,
+    up: bool,
+    states: [u16; 2],
+    /// The words that a wrong one from the other end spoils.
+    spoilt: [u32; 2],
+    /// The words that go wrong without one, after a clear.
+    wrong: [u32; 2],
+    /// Which receivers start anew after a clear.
+    restarts: [bool; 2],
+    /// The blocks in a millisecond.
+    rate: [f64; 2],
+    /// A clear counts only when the host moves the cable again.
+    late: bool,
+}
+
+const FINE: Lanes = Lanes {
+    other_design: false,
+    up: true,
+    states: [GOOD; 2],
+    spoilt: [2, 3],
+    wrong: [0; 2],
+    restarts: [false; 2],
+    rate: [3906.25; 2],
+    late: false,
+};
+
+struct Fpga<F: Future<Output = ()>> {
+    host: Host,
+    pins: Pins,
+    run: Running<F>,
+    lanes: Lanes,
+    /// When the last request came.
+    asked: Instant,
+    /// When the counts began, and the wrong words since.
+    began: [Instant; 2],
+    wrongs: [u32; 2],
+    seen: [bool; 2],
+    starts: [u16; 2],
+    /// Pulses since the start, as `Pins::pulses` has them.
+    pulses: [u32; 6],
+    state: State,
+    ir: u32,
+    shift: u32,
+    len: u32,
+    tms: bool,
+    tdi: bool,
+    /// The rise after the last fall has been done already, for a read.
+    risen: bool,
+    out: bool,
+}
+
+impl<F: Future<Output = ()>> Fpga<F> {
+    /// One rise of TCK. It leaves in `out` what TDO was just before.
+    fn rise(&mut self) {
+        use State::*;
+        let user = self.ir == IR_USER4 && !self.lanes.other_design;
+        self.host.sel.set(user);
+        self.host.capture.set(self.state == CaptureDr);
+        self.host.shift.set(self.state == ShiftDr);
+        self.host.update.set(self.state == UpdateDr);
+        self.host.tdi.set(self.tdi);
+        self.play();
+        if user && self.state == UpdateDr {
+            self.asked = Instant::now();
+        }
+        let pins = &self.pins;
+        edge(&mut self.run, &mut || pins.count());
+        self.out = match self.state {
+            ShiftDr if user => self.host.tdo.get() == Bit::One,
+            ShiftDr | ShiftIr => self.shift & 1 != 0,
+            _ => false,
+        };
+        match self.state {
+            ShiftDr | ShiftIr => {
+                self.shift =
+                    self.shift >> 1 | u32::from(self.tdi) << (self.len - 1);
+            }
+            CaptureIr => (self.shift, self.len) = (1, IR_LEN),
+            CaptureDr if self.ir == IR_IDCODE => {
+                (self.shift, self.len) = (IDCODE, 32);
+            }
+            CaptureDr => (self.shift, self.len) = (0, 1),
+            UpdateIr => self.ir = self.shift,
+            _ => {}
+        }
+        self.state = self.state.next(self.tms);
+        if self.state == Reset {
+            self.ir = IR_IDCODE;
+        }
+    }
+
+    /// The lanes, one clock of the cable further.
+    fn play(&mut self) {
+        let taken = self.pins.taken();
+        for (all, one) in self.pulses.iter_mut().zip(taken) {
+            *all += one;
+        }
+        self.pins.up.set(self.lanes.up);
+        for lane in 0..2 {
+            if taken[lane] > 0 {
+                self.wrongs[lane] += self.lanes.spoilt[lane];
+                self.seen[lane] |= self.lanes.spoilt[lane] > 0;
+            }
+            if taken[4 + lane] > 0 {
+                self.began[lane] = if self.lanes.late {
+                    Instant::now()
+                } else {
+                    self.asked
+                };
+                self.wrongs[lane] = self.lanes.wrong[lane];
+                self.seen[lane] = self.lanes.wrong[lane] > 0;
+                self.starts[lane] += u16::from(self.lanes.restarts[lane]);
+            }
+            let ms = self.began[lane].elapsed().as_secs_f64() * 1e3;
+            let blocks = (ms * self.lanes.rate[lane]) as u64;
+            self.pins.blocks[lane].set(U::from(blocks));
+            self.pins.wrongs[lane].set(U::from(self.wrongs[lane]));
+            let seen = if self.seen[lane] { SEEN } else { 0 };
+            let state = self.lanes.states[lane] | seen;
+            self.pins.states[lane].set(U::from(state | self.starts[lane] << 8));
+        }
+    }
+}
+
+impl<F: Future<Output = ()>> remote_bitbang::Pins for Fpga<F> {
+    fn pins(&mut self, tck: bool, tms: bool, tdi: bool) {
+        if tck {
+            if !self.risen {
+                self.rise();
+            }
+            self.risen = true;
+        } else {
+            (self.tms, self.tdi, self.risen) = (tms, tdi, false);
+        }
+    }
+
+    /// OpenOCD reads before the rise, with TMS and TDI set for it already.
+    /// The simulation shows a clock's outputs when it has been run, so the
+    /// rise is done here.
+    fn tdo(&mut self) -> bool {
+        if !self.risen {
+            self.rise();
+            self.risen = true;
+        }
+        self.out
+    }
+
+    fn reset(&mut self, trst: bool, _srst: bool) {
+        if trst {
+            (self.state, self.ir) = (State::Reset, IR_IDCODE);
+        }
+    }
+}
+
+/// What a run of the commands left behind.
+struct Done {
+    ok: bool,
+    log: String,
+    settings: [u128; 2],
+    pulses: [u32; 6],
+}
+
+impl Done {
+    /// It went well, and said each of these.
+    fn good(&self, says: &[&str]) {
+        assert!(self.ok, "{}", self.log);
+        self.says(says);
+    }
+
+    /// It failed, and said each of these.
+    fn bad(&self, says: &[&str]) {
+        assert!(!self.ok, "{}", self.log);
+        self.says(says);
+    }
+
+    fn says(&self, says: &[&str]) {
+        for line in says {
+            assert!(self.log.contains(line), "no `{line}` in\n{}", self.log);
+        }
+    }
+}
+
+/// The commands in OpenOCD, with `lanes` behind the readout.
+fn openocd(name: &str, lanes: Lanes, commands: &str) -> Done {
+    let var = |name| std::env::var(name).expect("the BUILD file sets it");
+    let dir = PathBuf::from(var("TEST_TMPDIR")).join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let script = format!(
+        "gdb_port disabled\n\
+         tcl_port disabled\n\
+         telnet_port disabled\n\
+         adapter driver remote_bitbang\n\
+         remote_bitbang host 127.0.0.1\n\
+         remote_bitbang port {port}\n\
+         transport select jtag\n\
+         jtag newtap xc7 tap -irlen {IR_LEN} -expected-id {IDCODE:#010x}\n\
+         source {{{}}}\n\
+         {commands}\n\
+         shutdown\n",
+        var("COMMANDS")
+    );
+    let (host, pins, run) = readout();
+    let mut fpga = Fpga {
+        host,
+        pins,
+        run,
+        lanes,
+        asked: Instant::now(),
+        began: [Instant::now(); 2],
+        wrongs: [0; 2],
+        seen: [false; 2],
+        starts: [1; 2],
+        pulses: [0; 6],
+        state: State::Reset,
+        ir: IR_IDCODE,
+        shift: 0,
+        len: 1,
+        tms: true,
+        tdi: false,
+        risen: true,
+        out: false,
+    };
+    let limit = Duration::from_secs(60);
+    let started = Openocd::start(var("OPENOCD").as_ref(), &script, &dir);
+    let started = started.unwrap();
+    serve(listener, &mut fpga, limit).unwrap();
+    let done = started.finish(limit).unwrap();
+    // What the last scan asked for is done some clocks after it.
+    for _ in 0..4 {
+        fpga.rise();
+    }
+    Done {
+        ok: done.status.expect("it ends by itself").success(),
+        log: done.log,
+        settings: [fpga.pins.settings(0), fpga.pins.settings(1)],
+        pulses: fpga.pulses,
+    }
+}
+
+#[test]
+fn the_status_names_the_cages() {
+    let lanes = Lanes {
+        states: [GOOD, SILENT],
+        ..FINE
+    };
+    let done = openocd("status", lanes, "sfp_open; sfp_status");
+    done.good(&[
+        "sfp: the bit error test is there, its PLL is up\n",
+        "sfp: SFP1: good\n",
+        "sfp: SFP2: no signal, the receiver does not run, ",
+        "sfp: SFP2: pattern 31, invert_tx 0, invert_rx 0, near 0, swing 8, \
+         hold 0\n",
+    ]);
+    assert_eq!(done.pulses, [0; 6], "it only looks");
+}
+
+#[test]
+fn another_design_and_a_dead_pll_are_refused() {
+    let lanes = Lanes {
+        other_design: true,
+        ..FINE
+    };
+    openocd("other", lanes, "sfp_open").bad(&["is the bit error test loaded?"]);
+    let lanes = Lanes { up: false, ..FINE };
+    openocd("pll", lanes, "sfp_open").bad(&["PLL is not up: BAD"]);
+}
+
+#[test]
+fn a_setting_goes_to_the_cage_it_names() {
+    let commands = "sfp_open; sfp_set both pattern 7 near 1\n\
+                    sfp_set 2 swing 12 invert_rx 1; sfp_set 1 hold 1";
+    let done = openocd("set", FINE, commands);
+    done.good(&["sfp: the settings are 03310621\n"]);
+    assert_eq!(done.settings, [0x0621, 0x0331]);
+    // Both receivers start anew with each write of the settings.
+    assert_eq!(done.pulses, [0, 0, 3, 3, 0, 0]);
+    for (name, wrong, says) in [
+        ("pattern", "both pattern 9", "7, 15, 23 or 31, not 9"),
+        ("swing", "1 swing 16", "swing is 0 to 15, not 16"),
+        ("cage", "3 near 1", "a cage is 1, 2 or both, not 3"),
+        ("setting", "1 speed 1", "there is no setting speed"),
+    ] {
+        let done = openocd(name, FINE, &format!("sfp_open; sfp_set {wrong}"));
+        done.bad(&[says]);
+        assert_eq!(done.settings, [0x0204; 2], "{wrong}");
+    }
+}
+
+#[test]
+fn a_measurement_without_errors() {
+    let commands = "sfp_open; sfp_wait 5; sfp_clear; sfp_spoil; sfp_spoilt\n\
+                    sfp_measure 1; sfp_restart";
+    let done = openocd("measure", FINE, commands);
+    done.good(&[
+        "sfp: both lanes are good\n",
+        "sfp: SFP1 saw the wrong word, as 2: ok\n",
+        "sfp: SFP2 saw the wrong word, as 3: ok\n",
+        " bits, 0 words with an error, so under ",
+    ]);
+    assert_eq!(done.log.matches(" a bit: ok\n").count(), 2, "{}", done.log);
+    assert_eq!(done.pulses, [1, 1, 1, 1, 3, 3]);
+}
+
+/// Nothing that is wrong with one lane may pass for a good measurement.
+#[test]
+fn a_measurement_fails_for_each_reason() {
+    let states = [GOOD, SILENT];
+    let still = [GOOD | 1 << 5, GOOD];
+    for (name, lanes, says, others) in [
+        ("silent", Lanes { states, ..FINE }, "SFP2: no signal", 0),
+        (
+            "still",
+            Lanes {
+                states: still,
+                ..FINE
+            },
+            "SFP1: the line stands still or is not checked: BAD",
+            0,
+            0,
+        ),
+        (
+            "wrong",
+            Lanes {
+                wrong: [0, 1],
+                ..FINE
+            },
+            "1 words with an error: there were errors: BAD",
+            1,
+        ),
+        (
+            "restarted",
+            Lanes {
+                restarts: [true, false],
+                ..FINE
+            },
+            "the receiver started anew: BAD",
+            1,
+        ),
+        (
+            "slow",
+            Lanes {
+                rate: [3906.25, 3500.0],
+                ..FINE
+            },
+            "not what the time makes at 5 Gb/s: BAD",
+            1,
+        ),
+        (
+            "fast",
+            Lanes {
+                rate: [4300.0, 3906.25],
+                ..FINE
+            },
+            "not what the time makes at 5 Gb/s: BAD",
+            1,
+        ),
+        (
+            "stopped",
+            Lanes {
+                rate: [0.0, 3906.25],
+                ..FINE
+            },
+            "not what the time makes at 5 Gb/s: BAD",
+            1,
+        ),
+        // A clear that comes to both lanes when the time is over.
+        (
+            "late",
+            Lanes { late: true, ..FINE },
+            "not what the time makes at 5 Gb/s: BAD",
+            0,
+        ),
+    ] {
+        let done = openocd(name, lanes, "sfp_open; sfp_measure 1");
+        done.bad(&[says]);
+        // Where one lane is at fault, the other one is good.
+        let good = done.log.matches(" a bit: ok\n").count();
+        assert_eq!(good, others, "{name}: {}", done.log);
+    }
+}
+
+/// A checker that sees no error when one was made can't vouch for none.
+#[test]
+fn a_wrong_word_that_nobody_saw() {
+    for (name, spoilt, says) in [
+        ("neither", [0, 0], "SFP1 counts 0 words"),
+        ("second", [2, 0], "SFP2 counts 0 words"),
+        ("many", [65, 2], "SFP1 counts 65 words"),
+    ] {
+        let lanes = Lanes { spoilt, ..FINE };
+        let commands = "sfp_open; sfp_clear; sfp_spoil; sfp_spoilt";
+        openocd(name, lanes, commands).bad(&[says]);
+    }
+}

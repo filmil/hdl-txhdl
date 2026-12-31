@@ -9,24 +9,25 @@ use txhdl::comp::{now, signal, Clock, In, Out, Running, Unit};
 use txhdl::types::{Bit, U};
 
 /// The pins on the board's side.
-struct Pins {
-    up: Out<Bit, Board>,
-    blocks: [Out<U<48>, Board>; 2],
-    wrongs: [Out<U<48>, Board>; 2],
-    states: [Out<U<16>, Board>; 2],
-    pattern: [In<U<3>, Board>; 2],
-    invert_tx: [In<Bit, Board>; 2],
-    invert_rx: [In<Bit, Board>; 2],
-    near: [In<Bit, Board>; 2],
-    swing: [In<U<4>, Board>; 2],
-    hold: [In<Bit, Board>; 2],
+pub struct Pins {
+    pub up: Out<Bit, Board>,
+    pub blocks: [Out<U<48>, Board>; 2],
+    pub wrongs: [Out<U<48>, Board>; 2],
+    pub states: [Out<U<16>, Board>; 2],
+    pub pattern: [In<U<3>, Board>; 2],
+    pub invert_tx: [In<Bit, Board>; 2],
+    pub invert_rx: [In<Bit, Board>; 2],
+    pub near: [In<Bit, Board>; 2],
+    pub swing: [In<U<4>, Board>; 2],
+    pub hold: [In<Bit, Board>; 2],
     /// `spoil`, `start` and `clear`, each for both lanes.
-    pulses: [In<Bit, Board>; 6],
+    pub pulses: [In<Bit, Board>; 6],
     /// Clocks for which each of them was high.
-    high: [Cell<u32>; 6],
+    pub high: [Cell<u32>; 6],
 }
 
-fn readout() -> (Host, Pins, Running<impl Future<Output = ()>>) {
+/// The unit between the cable and the board's pins.
+pub fn readout() -> (Host, Pins, Running<impl Future<Output = ()>>) {
     let (host, port) = host();
     let (up, up_in) = signal();
     let (blocks, blocks_in) = wires();
@@ -89,7 +90,7 @@ fn readout() -> (Host, Pins, Running<impl Future<Output = ()>>) {
 
 impl Pins {
     /// Counts the clocks of each pulse; called after each tick.
-    fn count(&self) {
+    pub fn count(&self) {
         if now() % Board::PERIOD == Board::PERIOD / 2 {
             for (pulse, high) in self.pulses.iter().zip(&self.high) {
                 high.set(high.get() + u32::from(pulse.get() == Bit::One));
@@ -98,12 +99,12 @@ impl Pins {
     }
 
     /// The counts since the last time.
-    fn taken(&self) -> [u32; 6] {
+    pub fn taken(&self) -> [u32; 6] {
         std::array::from_fn(|i| self.high[i].take())
     }
 
     /// One lane's settings, put together as the register has them.
-    fn settings(&self, lane: usize) -> u128 {
+    pub fn settings(&self, lane: usize) -> u128 {
         let bit =
             |b: &In<Bit, Board>, at: u32| u128::from(b.get() == Bit::One) << at;
         self.pattern[lane].get().raw()
