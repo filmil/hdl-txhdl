@@ -112,7 +112,11 @@ To repeat it, holding the BOARD TOKEN:
    The board runs of #1988 predate that and needed Spike's shared libraries beside a driver linked with an absolute `-rpath`, since a binary given `cap_net_raw` ignores `LD_LIBRARY_PATH`.
 3. Run `./rocket_eth_driver +permissive +iface=fpga-a200t-eth0 +permissive-off hello.riscv`.
    The driver's own plusargs go inside the `+permissive` block; outside it, fesvr takes the first one for the program.
-   `+device` defaults to 5, the device number `rocket_netlist.rs` builds in.
+   `+device` defaults to 5, the device number of `rocket_link_v`, which the top is built from.
+   Two boards on one switch need two numbers, or each performs the asks for the other (#2376).
+   `rocket_link_6_v` and, for the other tops, `hostlink_6_v` are the same links with the number 6.
+   The driver sends to `02:00:00:00:00:` and the number, the address that the board answers from, and the board answers to the address that the ask came from.
+   A switch learns the board's port from its first answer; until then the reset, which has no answer, and the first ask still go to every machine on it, and the frames after that to the board alone.
 
 FireSim expects a freshly programmed FPGA for each run, so the driver resets the simulator before each one (#2007).
 A run that ends leaves its step unfinished: the driver writes `STEP` once, and after it exits the TSI bridge stops the target until a host serves it.
