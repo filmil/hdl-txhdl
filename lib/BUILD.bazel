@@ -308,6 +308,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# A constant in a lowered function is the one of the function's own place, in
+# a unit with a parameter of that name too (issue 2361).
+rust_test(
+    name = "const_names_test",
+    srcs = ["tests/const_names.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # Two processes, each a state machine with a counted loop (#1893).
 rust_test(
     name = "counters_test",
