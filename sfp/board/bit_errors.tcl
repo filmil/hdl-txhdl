@@ -24,6 +24,13 @@
 #   this board:   sfp_open; sfp_wait 30; sfp_clear
 #   the other:    sfp_open; sfp_spoil
 #   this board:   sfp_open; sfp_spoilt; sfp_measure 600
+#
+# The blocks and the wrong words are read one after the other, so they are
+# not from one moment, and a new start between the two leaves blocks out of
+# one of them. The wrong words come last: none of them is none in all the
+# blocks before. A rate of errors from a lane that is not good is not exact.
+# sfp_measure takes no such rate, and it fails when the receiver has started
+# anew.
 
 # Lane 0 is SFP1, lane 1 is SFP2.
 set sfp_lanes {0 1}
