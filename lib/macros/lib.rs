@@ -1265,6 +1265,7 @@ mod condition;
 mod ours;
 mod outside;
 mod process;
+mod scope;
 // `#[named_type_params]`: type parameters given by name (#1899).
 mod named;
 
@@ -2898,6 +2899,8 @@ struct Helper {
     /// The names of its const parameters, in order, which a call binds
     /// by position through its turbofish.
     consts: Vec<String>,
+    /// The names of its type parameters, which hide the file's as well.
+    types: Vec<String>,
     lets: Vec<(String, String)>,
     value: String,
     /// Why this helper cannot be inlined, if it cannot: a tuple `let`
@@ -2995,6 +2998,7 @@ fn local_closure(ts: &[TokenTree]) -> Option<Result<(Helper, Params), String>> {
             name: name.to_string(),
             params,
             consts: Vec::new(),
+            types: Vec::new(),
             lets,
             value,
             refused,
@@ -3684,15 +3688,97 @@ mod field_tests {
 /// item at a time and a function's body is not in the unit's. A
 /// function is `fn name(a: A, ..) -> R { let x = e; ..; value }`, with
 /// or without `pub` and generics; its parameters are taken by name.
-fn find_helpers(file: Option<std::path::PathBuf>) -> Vec<Helper> {
-    let Some(text) = file.and_then(|p| std::fs::read_to_string(p).ok()) else {
-        return Vec::new();
-    };
-    let Ok(stream) = text.parse::<TokenStream>() else {
-        return Vec::new();
-    };
+///
+/// They are its helpers only if `unit` stands at the top itself, and none is
+/// that is there twice or under a `#[cfg(..)]`, so that the name can mean
+/// nothing else. For the rest Rust finds what the name means, by the hidden
+/// type beside a lowered function (issue 2344).
+fn find_helpers(unit: &TokenStream) -> Vec<Helper> {
+    let file = file_tokens();
     HELPER_TYPES.with(|t| t.borrow_mut().clear());
-    scan_helpers(stream.into_iter().collect())
+    let mut found = scan_helpers(file.clone());
+    let scope = scope::of(&file, unit, "impl");
+    found.retain(|h| scope.as_ref().is_some_and(|s| s.takes(&h.name)));
+    scope::enter(scope);
+    found
+}
+
+/// The tokens of the file that the attribute stands in, none if it cannot
+/// be read.
+fn file_tokens() -> Vec<TokenTree> {
+    Span::call_site()
+        .local_file()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|text| text.parse::<TokenStream>().ok())
+        .map(|ts| ts.into_iter().collect())
+        .unwrap_or_default()
+}
+
+/// Takes out of `helpers` each function that reads a name which `params`,
+/// the parameters of the unit in `<..>`, has as well: a constant of the file
+/// called `W`, in a unit with a `const W`. A function put into the unit as
+/// text would read the unit's there. One that is not here is taken by its own
+/// lowering, `f::lowered(..)`, which stands beside it and reads the file's
+/// (issue 2361).
+fn keep_apart(helpers: &mut Vec<Helper>, params: &[TokenTree]) {
+    let (params, _) = angle_args(params, 0);
+    let of_unit: Vec<String> = params
+        .iter()
+        .filter_map(|p| parameter(p))
+        .map(|(n, _)| n)
+        .collect();
+    // One of the function's own of that name hides both. The types of its
+    // parameters are put in as well, for a field of one, `Pair<W>`.
+    let types = HELPER_TYPES.with(|t| t.borrow().clone());
+    let reads = |h: &Helper| {
+        let given = types.iter().filter(|(f, _)| *f == h.name);
+        let given = given.flat_map(|(_, ps)| ps).map(|(_, ty)| ty);
+        let mut texts =
+            h.lets.iter().map(|(_, e)| e).chain([&h.value]).chain(given);
+        let theirs =
+            |n: &&String| !h.consts.contains(n) && !h.types.contains(n);
+        texts.any(|text| {
+            of_unit.iter().filter(theirs).any(|n| names_alone(text, n))
+        })
+    };
+    helpers.retain(|h| !reads(h));
+}
+
+/// The name of a parameter in `<..>`, and whether it is a const one; nothing
+/// for a lifetime. An attribute may stand before it.
+fn parameter(p: &[TokenTree]) -> Option<(String, bool)> {
+    let mut p = p;
+    while punct_at(p, 0, '#') {
+        p = p.get(2..)?;
+    }
+    match p {
+        [c, TokenTree::Ident(n), ..] if is_ident(c, "const") => {
+            Some((n.to_string(), true))
+        }
+        [TokenTree::Ident(n), ..] => Some((n.to_string(), false)),
+        _ => None,
+    }
+}
+
+/// Whether `text` has the word `n` as a name by itself: no field or method
+/// behind a `.`, and no part of a path behind a `::`.
+fn names_alone(text: &str, n: &str) -> bool {
+    fn within(ts: TokenStream, n: &str) -> bool {
+        let ts: Vec<TokenTree> = ts.into_iter().collect();
+        (0..ts.len()).any(|k| match &ts[k] {
+            TokenTree::Group(g) => within(g.stream(), n),
+            t => {
+                let behind = |c| k > 0 && punct_at(&ts, k - 1, c);
+                // A range's `..W` is no field.
+                let field =
+                    behind('.') && !(k > 1 && punct_at(&ts, k - 2, '.'));
+                // One colon is a field's, `Pair { re: W }`.
+                let path = behind(':') && k > 1 && punct_at(&ts, k - 2, ':');
+                is_ident(t, n) && !field && !path
+            }
+        })
+    }
+    text.parse::<TokenStream>().is_ok_and(|ts| within(ts, n))
 }
 
 /// The functions under `#[lower]` among `ts`, a file's tokens or one
@@ -3737,11 +3823,13 @@ fn scan_helpers(ts: Vec<TokenTree>) -> Vec<Helper> {
             i += 1;
             continue;
         };
+        let at = j;
         j += 2;
         // The generic parameters, if it has any: the const ones are
         // kept, in order, since a call binds them by position (issue
         // 127).
         let mut consts: Vec<String> = Vec::new();
+        let mut types: Vec<String> = Vec::new();
         if matches!(ts.get(j), Some(TokenTree::Punct(p)) if p.as_char() == '<')
         {
             let start = j;
@@ -3763,12 +3851,10 @@ fn scan_helpers(ts: Vec<TokenTree>) -> Vec<Helper> {
             }
             let inner = &ts[start + 1..j.saturating_sub(1)];
             for g in split_type_commas_slice(inner) {
-                if let [TokenTree::Ident(k), TokenTree::Ident(n), ..] =
-                    g.as_slice()
-                {
-                    if k.to_string() == "const" {
-                        consts.push(n.to_string());
-                    }
+                match parameter(&g) {
+                    Some((n, true)) => consts.push(n),
+                    Some((n, false)) => types.push(n),
+                    None => {}
                 }
             }
         }
@@ -3791,14 +3877,10 @@ fn scan_helpers(ts: Vec<TokenTree>) -> Vec<Helper> {
         let params: Vec<String> =
             typed.iter().map(|(n, _)| n.clone()).collect();
         HELPER_TYPES.with(|t| t.borrow_mut().push((name.to_string(), typed)));
-        let brace = |t: &TokenTree| {
-            matches!(t, TokenTree::Group(g)
-                if g.delimiter() == Delimiter::Brace)
-        };
-        let Some(k) = ts[j..].iter().position(brace) else {
+        let Some(k) = scope::body_at(&ts, at) else {
             break;
         };
-        let TokenTree::Group(body) = &ts[j + k] else {
+        let TokenTree::Group(body) = &ts[k] else {
             break;
         };
         let (lets, value, refused) = helper_body(&name.to_string(), body);
@@ -3806,11 +3888,12 @@ fn scan_helpers(ts: Vec<TokenTree>) -> Vec<Helper> {
             name: name.to_string(),
             params,
             consts,
+            types,
             lets,
             value,
             refused,
         });
-        i = j + k + 1;
+        i = k + 1;
     }
     out.extend(regmap::helpers_in(&ts));
     out
@@ -5282,11 +5365,26 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
                 let local = LOCALS.with(|l| {
                     l.borrow().iter().rev().find(|x| x.h.name == f).cloned()
                 });
+                // Rust would call what a `let` or a parameter has given the
+                // name to, which is no function that the lowering knows.
+                if local.is_none() && subst.iter().any(|(n, _)| *n == f) {
+                    return Err(format!(
+                        "`{f}` is a value here, by a `let` or as a \
+                         parameter, and not the function: give it another \
+                         name (issue 2344)"
+                    ));
+                }
                 let helper = match &local {
                     Some(l) => Some(l.h.clone()),
-                    None => HELPERS.with(|h| {
-                        h.borrow().iter().find(|x| x.name == f).cloned()
-                    }),
+                    None => {
+                        let found = HELPERS.with(|h| {
+                            h.borrow().iter().find(|x| x.name == f).cloned()
+                        });
+                        if found.is_some() {
+                            scope::path_of(&f)?;
+                        }
+                        found
+                    }
                 };
                 if helper.is_some() || ts.len() == 2 {
                     let mut v = Vec::new();
@@ -5353,7 +5451,11 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
                         }
                         // A function the file does not hold: its own
                         // lowering, from wherever it is (issue 504).
-                        other => format!("{other}::lowered({})", v.join(", ")),
+                        other => {
+                            let path = scope::path_of(other)?;
+                            scope::called(&path, other, &[]);
+                            format!("{path}::lowered({})", v.join(", "))
+                        }
                     });
                 }
             }
@@ -7242,11 +7344,6 @@ fn companion(item: &TokenStream) -> Option<String> {
         return None;
     };
     let name = name.to_string();
-    // The function's visibility, which its lowering shares.
-    let vis = match toks[..at].iter().position(|t| is_ident(t, "pub")) {
-        Some(p) => text_of(&toks[p..at]),
-        None => String::new(),
-    };
     // Its const parameters, which the lowering takes as its own.
     let mut consts: Vec<String> = Vec::new();
     if punct_at(&toks, at + 2, '<') {
@@ -7277,18 +7374,19 @@ fn companion(item: &TokenStream) -> Option<String> {
     if !h.refused.is_empty() || h.value.is_empty() {
         return None;
     }
-    companion_of(&h, &vis, &consts, &typed)
+    companion_of(&h, &scope::cfgs(&toks, at), &consts, &typed)
 }
 
-/// The lowering of a helper already read, as the hidden struct of the
-/// helper's name with its `lowered` function: what [`companion`] writes
-/// for a `#[lower] fn`, and what `regmap!` writes for each function it
-/// generates, so that a helper calling one reaches it the same way
-/// (issue 697). `vis` is the function's visibility, `consts` its const
-/// parameters, and `typed` its parameters with the text of their types.
+/// The lowering of a helper already read, as the `lowered` function of
+/// the hidden struct of the helper's name, which [`scope::beside`] writes:
+/// what [`companion`] writes for a `#[lower] fn`, and what `regmap!` writes
+/// for each function it generates, so that a helper calling one reaches it
+/// the same way (issue 697). `cfg` are the attributes that say whether the
+/// function is there, `consts` its const parameters, and `typed` its
+/// parameters with the text of their types.
 fn companion_of(
     h: &Helper,
-    vis: &str,
+    cfg: &str,
     consts: &[String],
     typed: &Params,
 ) -> Option<String> {
@@ -7357,16 +7455,30 @@ fn companion_of(
         .map(|p| format!("{p}: ::txhdl::netlist::Expr"))
         .collect::<Vec<_>>()
         .join(", ");
+    // The names of its const parameters, `const N: usize`.
+    let names: Vec<&str> = consts
+        .iter()
+        .filter_map(|c| c.split_whitespace().nth(1))
+        .map(|n| n.trim_end_matches(':'))
+        .collect();
+    let (called, checks) = match scope::checks("called", &generics) {
+        Some(checks) if names.is_empty() => {
+            ("Self::called();\n".to_string(), checks)
+        }
+        Some(checks) => {
+            (format!("Self::called::<{}>();\n", names.join(", ")), checks)
+        }
+        None => (String::new(), String::new()),
+    };
     Some(format!(
-        "#[doc(hidden)]\n\
-         #[allow(non_camel_case_types, dead_code)]\n\
-         {vis} struct {name} {{}}\n\
+        "{cfg}#[allow(clippy::all, dead_code)]\n\
          impl {name} {{\n\
+         {checks}\
          #[doc(hidden)]\n\
-         #[allow(clippy::all, unused_variables, unused_mut)]\n\
+         #[allow(unused_variables, unused_mut)]\n\
          pub fn lowered{generics}({params}) -> ::txhdl::netlist::Expr {{\n\
          use ::txhdl::netlist::Expr as NlE;\n\
-         {body}{value}\n}}\n}}\n"
+         {called}{body}{value}\n}}\n}}\n"
     ))
 }
 
@@ -7394,6 +7506,17 @@ fn call_lowered(
         Some(k) => (text_of(&callee[..k]), text_of(&callee[k..])),
         None => (text_of(callee), String::new()),
     };
+    // A name by itself is what it means where the unit stands.
+    let named = path.trim();
+    let path = if named.contains(':') {
+        named.to_string()
+    } else {
+        match scope::path_of(named) {
+            Ok(p) => p,
+            Err(e) => return Some(Err(e)),
+        }
+    };
+    scope::called(&path, named, turbo.map_or(&[], |k| &callee[k..]));
     let mut args = Vec::new();
     for a in split_commas(g) {
         match tr(&a, subst) {
@@ -8467,10 +8590,19 @@ fn find_runs(ts: &[TokenTree], out: &mut Vec<(String, Group, Span)>) {
 /// Rust's own and takes a `bool`: `if x.to_bool() { .. }`.
 ///
 /// On a function, `#[lower]` makes it one the lowering inlines at every
-/// call. Constants of the configuration are evaluated when `lowered`
-/// runs, so a generic unit lowers once per build.
+/// call. A call by the bare name is of the function that the name means
+/// where the unit stands; where the tokens of the file cannot tell which
+/// that is, the call is refused, and a `use` that names the function, or
+/// its path, says it (issue 2344). A function with a parameter that is a
+/// type, `fn f<T>(..)` or `impl Trait`, can be called by a unit at the top
+/// of its own file alone, since elsewhere nothing can tell which function
+/// its name means.
+/// Constants of the configuration are evaluated when `lowered` runs, so a
+/// generic unit lowers once per build.
 #[proc_macro_attribute]
 pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    let _leave = scope::Leave;
+    let written = item.clone();
     let item = groups::grouped(item);
     let toks: Vec<TokenTree> = item.clone().into_iter().collect();
     // On a function: the function is plain Rust for the simulation,
@@ -8486,17 +8618,16 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
     if first.as_deref() == Some("fn") {
         // The function that Rust compiles takes a `Bit` in an `if` (issue
         // 2212); its lowering is read from it as it is written.
+        scope::enter_function(&written);
         let mut out = condition::in_fn(item.clone());
-        if let Some(c) = companion(&item) {
-            if let Ok(ts) = c.parse::<TokenStream>() {
+        for text in [scope::beside(&toks), companion(&item)] {
+            if let Some(Ok(ts)) = text.map(|t| t.parse::<TokenStream>()) {
                 out.extend(ts);
             }
         }
         return out;
     }
-    HELPERS.with(|h| {
-        *h.borrow_mut() = find_helpers(Span::call_site().local_file())
-    });
+    HELPERS.with(|h| *h.borrow_mut() = find_helpers(&written));
     // `#[axi(a, b)]` on `run`: read, and taken out of what is compiled,
     // since Rust has no such attribute (#1871).
     let (item, axi) = match take_axi(item) {
@@ -8546,6 +8677,7 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
             }
         }
         generics = text_of(&toks[start..i]).trim_end().to_string();
+        HELPERS.with(|h| keep_apart(&mut h.borrow_mut(), &toks[start..i]));
     }
     // Behind the parameters, whose bounds may hold a `for<'a>`, and outside
     // of the trait's own arguments, `Unit<..>`.
@@ -9262,6 +9394,11 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
         .map(|(k, (_, e))| format!("(Self::__TXHDL_WIRE_{k}.to_string(), {e})"))
         .chain(ties)
         .collect();
+    // Every function that a lowering was taken of is the one the run calls.
+    if let Some(checks) = scope::checks("__txhdl_called", "") {
+        helpers.push(checks);
+        uses.push_str("Self::__txhdl_called();\n");
+    }
     let generated_text = format!(
         "impl{generics} {unit} {{\n\
          /// This unit as `#[lower]` read it from `run`; `.verilog()` and\n\

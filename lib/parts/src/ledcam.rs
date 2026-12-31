@@ -38,11 +38,16 @@
 //! taken still takes its bytes and sends them, to nobody: they are
 //! gone, so a design that gives an LED back stops sending on its line.
 //!
+//! A design that wants one line only, and its other LEDs for itself, takes
+//! `one::CamOne`. The reader finds the LEDs by the pattern on all four, so
+//! the other three show it too while it runs, as the calibration's `guests`.
+//!
 //! The reader is `//tools/ledcam`, and `read` below is the half of it
 //! that turns symbols back into frames, so that the tests here and the
 //! tool decode alike.
 use txhdl::comp::{
-    chan, mux, signal, Clock, DefaultClock, In, Mem, Out, Reg, Rx, Tx, Unit,
+    chan, mux, signal, tie, Clock, DefaultClock, In, Mem, Out, Reg, Rx, Tx,
+    Unit,
 };
 use txhdl::types::{Bit, U};
 use txhdl::{check, join, lower, with, Trace};
@@ -62,10 +67,13 @@ pub const CAL_OFF: usize = 10;
 pub const CAL_EACH: usize = 2;
 /// The whole pattern, in symbols.
 pub const CAL_LEN: usize = CAL_ON + CAL_OFF + 4 * CAL_EACH;
+/// Symbols that every LED is dark before the pattern, if there are guests.
+pub const CAL_LEAD: usize = 5;
 /// The fewest symbols from one calibration asked for to the next. The
 /// count runs while the lines finish their frames, up to 166 symbols,
-/// and while the pattern shows; a period shorter than both would ask
-/// again as soon as it ends, and no line would ever send.
+/// and while the pattern shows, with `CAL_LEAD` before it if there are
+/// guests; a period shorter than all of it would ask again as soon as it
+/// ends, and no line would ever send.
 pub const MIN_EVERY: usize = 256;
 
 /// One step of the CRC-8, x^8 + x^2 + x + 1, on one bit.
@@ -267,9 +275,15 @@ impl<const SYM: usize, const MAX: usize, const WAIT: usize> Unit
 // begin{cal}
 /// The calibration, and the pins: stops the four lines, shows the
 /// pattern, and passes each LED its line's value, or the design's own
-/// where it is not taken, inverted where `POL` says. A `SYM` of zero,
-/// an `EVERY` under `MIN_EVERY`, or a `POL` of more than four bits is
-/// refused when it is built.
+/// where it is not taken, inverted where `POL` says.
+///
+/// An LED in `guests` shows the pattern while it runs, and otherwise what it
+/// would without. A line is dark when it stops, but a guest may be lit, and
+/// the reader finds the pattern by four LEDs that light together. So if there
+/// are guests, all four are dark for `CAL_LEAD` symbols before it.
+///
+/// A `SYM` of zero, an `EVERY` under `MIN_EVERY`, or a `POL` of more than four
+/// bits is refused when it is built.
 #[derive(Trace)]
 pub struct CamCal<const SYM: usize, const EVERY: usize, const POL: usize> {
     /// Cycles into the symbol.
@@ -278,10 +292,10 @@ pub struct CamCal<const SYM: usize, const EVERY: usize, const POL: usize> {
     /// it counts while the pattern waits and shows too, so that one
     /// is asked for every `EVERY` symbols.
     pub timer: Reg<U<32>>,
-    /// 0 lets the lines run, 1 waits for them to stop, 2 shows the
-    /// pattern.
+    /// 0 lets the lines run, 1 waits for them to stop, 3 keeps all four
+    /// dark before the pattern if there are guests, 2 shows the pattern.
     pub state: Reg<U<2>>,
-    /// The symbol within the pattern.
+    /// The symbol within the pattern, or within the dark before it.
     pub pos: Reg<U<5>>,
     /// The first calibration after reset has been asked for.
     pub begun: Reg<Bit>,
@@ -327,7 +341,7 @@ impl<const SYM: usize, const EVERY: usize, const POL: usize> Unit
 {
     async fn run(
         &mut self,
-        (h0, h1, h2, h3, l0, l1, l2, l3, own, take): (
+        (h0, h1, h2, h3, l0, l1, l2, l3, own, take, guests): (
             In<Bit>,
             In<Bit>,
             In<Bit>,
@@ -336,6 +350,7 @@ impl<const SYM: usize, const EVERY: usize, const POL: usize> Unit
             In<Bit>,
             In<Bit>,
             In<Bit>,
+            In<U<4>>,
             In<U<4>>,
             In<U<4>>,
         ),
@@ -351,6 +366,7 @@ impl<const SYM: usize, const EVERY: usize, const POL: usize> Unit
             let running = Bit::from(state == 0);
             let waiting = Bit::from(state == 1);
             let showing = Bit::from(state == 2);
+            let leading = Bit::from(state == 3);
             let ripe = Bit::from(timer == U::<32>::from(EVERY as u32));
             let all = h0.get() & h1.get() & h2.get() & h3.get();
             let none = !(h0.get() | h1.get() | h2.get() | h3.get());
@@ -394,8 +410,11 @@ impl<const SYM: usize, const EVERY: usize, const POL: usize> Unit
                 .concat::<1, 2>(l2.get().zext::<1>())
                 .concat::<1, 3>(l1.get().zext::<1>())
                 .concat::<1, 4>(l0.get().zext::<1>());
-            let mine = mux(showing, pattern, lines);
-            let t = take.get();
+            let dark = U::<4>::from(0u8);
+            let led = Bit::from(pos == U::<5>::from((CAL_LEAD - 1) as u8));
+            let mine = mux(showing, pattern, mux(leading, dark, lines));
+            let guests = guests.get();
+            let t = take.get() | mux(showing | leading, guests, dark);
             let shown = (t & mine) | (!t & own.get());
             // The stop goes to the lines when it changes. It is raised by
             // a request, which waits for room, and lifted after the whole
@@ -416,7 +435,20 @@ impl<const SYM: usize, const EVERY: usize, const POL: usize> Unit
                 ask ? { state: 1, timer: 0, begun: Bit::One },
                 // The pattern starts only once the stop has been sent, so
                 // a `held` cannot answer a stop the lines never had.
-                waiting & told & all ? { state: 2, pos: 0, tick: 0 },
+                waiting & told & all ? {
+                    state: mux(
+                        guests == 0,
+                        U::<2>::from(2u8),
+                        U::<2>::from(3u8),
+                    ),
+                    pos: 0,
+                    tick: 0,
+                },
+                step & leading ? pos: pos + 1,
+                step & leading & led ? {
+                    state: 2,
+                    pos: 0,
+                },
                 step & showing ? pos: pos + 1,
                 step & showing & done ? state: 0,
                 tell ? told: stop,
@@ -499,8 +531,17 @@ impl<
             self.line3.run((b3, stop3), (led3_out, held3_out)),
             self.cal.run(
                 (
-                    held0, held1, held2, held3, led0, led1, led2, led3, own,
-                    take
+                    held0,
+                    held1,
+                    held2,
+                    held3,
+                    led0,
+                    led1,
+                    led2,
+                    led3,
+                    own,
+                    take,
+                    tie(U::<4>::from(0u8))
                 ),
                 (stop0_out, stop1_out, stop2_out, stop3_out, pins),
             ),
@@ -512,10 +553,17 @@ impl<
 
 /// The part on the AX7A200B, with a text on each line.
 pub mod board;
+pub mod ecc;
+pub mod pictures;
+pub mod round;
 
 /// Every combination of five brightness levels on the four LEDs, in
 /// blocks with their own calibration, for measuring only (issue 2282).
 pub mod combos;
+
+/// One line on LED 3, and the other three LEDs the design's own.
+pub mod one;
+
 /// Four steady brightness levels on the AX7A200B's LEDs, after the
 /// calibration, for measuring only (issue 2282).
 pub mod levels;
@@ -1166,7 +1214,7 @@ mod tests {
         let mut cal = CamCal::<2, MIN_EVERY, 0>::default();
         let state = cal.state;
         let mut sim = Running::new(cal.run(
-            (h0, h1, h2, h3, l0, l1, l2, l3, own, take),
+            (h0, h1, h2, h3, l0, l1, l2, l3, own, take, tie(U::from(0u8))),
             (s0, s1, s2, s3, pins_o),
         ));
         let lines = [l0o, l1o, l2o, l3o];
@@ -1217,7 +1265,7 @@ mod tests {
         let mut cal = CamCal::<1, MIN_EVERY, 0>::default();
         let state = cal.state;
         let mut sim = Running::new(cal.run(
-            (h0, h1, h2, h3, l0, l1, l2, l3, own, take),
+            (h0, h1, h2, h3, l0, l1, l2, l3, own, take, tie(U::from(0u8))),
             (s0, s1, s2, s3, pins_o),
         ));
         let helds = [h0o, h1o, h2o, h3o];
@@ -1317,7 +1365,7 @@ mod tests {
         let mut cal = CamCal::<1, MIN_EVERY, 0>::default();
         let state = cal.state;
         let mut sim = Running::new(cal.run(
-            (h0, h1, h2, h3, l0, l1, l2, l3, own, take),
+            (h0, h1, h2, h3, l0, l1, l2, l3, own, take, tie(U::from(0u8))),
             (s0, s1, s2, s3, pins_o),
         ));
         let helds = [h0o, h1o, h2o, h3o];

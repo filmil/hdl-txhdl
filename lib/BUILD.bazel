@@ -17,6 +17,7 @@ rust_proc_macro(
         "macros/condition.rs",
         "macros/ours.rs",
         "macros/outside.rs",
+        "macros/scope.rs",
         "macros/process.rs",
         "macros/regmap.rs",
         # A process of several waits, lowered to a state machine (issue 501).
@@ -204,6 +205,7 @@ filegroup(
         "macros/condition.rs",
         "macros/ours.rs",
         "macros/outside.rs",
+        "macros/scope.rs",
         "macros/process.rs",
         "macros/regmap.rs",
         "macros/seq.rs",
@@ -278,6 +280,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# A name that nothing in a unit declares is refused, and what is declared in
+# any way is not (issue 2360).
+rust_test(
+    name = "undeclared_test",
+    srcs = ["tests/undeclared.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # An array of memories, indexed like an array of registers (issue 1845).
 rust_test(
     name = "mems_test",
@@ -293,6 +305,16 @@ rust_test(
 rust_test(
     name = "children_lean_test",
     srcs = ["tests/children_lean.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
+# A constant in a lowered function is the one of the function's own place, in
+# a unit with a parameter of that name too (issue 2361).
+rust_test(
+    name = "const_names_test",
+    srcs = ["tests/const_names.rs"],
     edition = "2021",
     proc_macro_deps = [":txhdl_macros"],
     deps = [":txhdl"],
@@ -637,6 +659,16 @@ rust_test(
 rust_test(
     name = "own_lowered_test",
     srcs = ["tests/own_lowered.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
+# A lowered function is the one that its name means where the unit stands
+# (issue 2344).
+rust_test(
+    name = "scope_test",
+    srcs = ["tests/scope.rs"],
     edition = "2021",
     proc_macro_deps = [":txhdl_macros"],
     deps = [":txhdl"],
