@@ -234,8 +234,14 @@ module bit_errors_tb;
 
   task clean_lanes(input zero, input one);
     begin
-      if (zero) check(wrongs_0 == 0 && !state_0[3], "wrong words, lane 0");
-      if (one) check(wrongs_1 == 0 && !state_1[3], "wrong words, lane 1");
+      if (zero) begin
+        check(wrongs_0 == 0 && !state_0[3], "wrong words, lane 0");
+        check(!state_0[5], "lane 0 stands still");
+      end
+      if (one) begin
+        check(wrongs_1 == 0 && !state_1[3], "wrong words, lane 1");
+        check(!state_1[5], "lane 1 stands still");
+      end
     end
   endtask
 
@@ -274,6 +280,8 @@ module bit_errors_tb;
     begin
       first_counts;
       clean_lanes(1'b1, 1'b1);
+      check(led3, "LED 3 is on without an error");
+      check(!led4, "LED 4 is off with the PLL up");
 
       // Lane 0 sends a wrong word, which lane 1 receives.
       store(4'd3, 32'h1);
@@ -282,6 +290,7 @@ module bit_errors_tb;
       clean_lanes(1'b1, 1'b0);
       check(wrongs_1 >= 1 && wrongs_1 <= 64, "lane 1 has to count it");
       check(state_1[3], "lane 1 has to have seen it");
+      check(!led3, "LED 3 is off after an error");
       store(4'd3, 32'h300);
 
       store(4'd3, 32'h2);
@@ -364,7 +373,9 @@ module bit_errors_tb;
       default: check(1'b0, "no such case");
     endcase
     check(!dis1 && !dis2, "a transmitter is off");
-    check(name == "near" || resets == 0, "a reset without need");
+    // In `near` the lock may need one more after the reference has begun.
+    $display("resets of the clock generator: %0d", resets);
+    check(resets <= (name == "near" ? 2 : 0), "a reset without need");
     finish;
   end
 

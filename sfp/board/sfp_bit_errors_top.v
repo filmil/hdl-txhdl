@@ -98,7 +98,7 @@ module sfp_bit_errors_top (
   always @(posedge clk_sys) begin
     locked_sync <= {locked_sync[0], locked};
     unlocked <= locked_sync[1] ? 16'd0 : unlocked + 16'd1;
-    mmcm_rst <= &unlocked[15:4];
+    mmcm_rst <= !locked_sync[1] && &unlocked[15:4];
   end
 
   // 125 MHz times 8 is 1 GHz, over 8 and over 4.
@@ -143,8 +143,12 @@ module sfp_bit_errors_top (
       .O(clk_line)
   );
 
+  // The reset does not wait for the clock, which may stand still without the
+  // lock. It ends two clocks after the lock.
   (* ASYNC_REG = "TRUE" *) reg [1:0] rst_sync = 2'b11;
-  always @(posedge clk_board) rst_sync <= {rst_sync[0], ~locked};
+  always @(posedge clk_board or negedge locked)
+    if (!locked) rst_sync <= 2'b11;
+    else rst_sync <= {rst_sync[0], 1'b0};
   wire rst = rst_sync[1];
 
   // The PLL for both lanes: 125 MHz times 4 and times 5 (p. 37).
