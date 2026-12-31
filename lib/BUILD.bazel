@@ -17,6 +17,7 @@ rust_proc_macro(
         "macros/condition.rs",
         "macros/ours.rs",
         "macros/outside.rs",
+        "macros/scope.rs",
         "macros/process.rs",
         "macros/regmap.rs",
         # A process of several waits, lowered to a state machine (issue 501).
@@ -204,6 +205,7 @@ filegroup(
         "macros/condition.rs",
         "macros/ours.rs",
         "macros/outside.rs",
+        "macros/scope.rs",
         "macros/process.rs",
         "macros/regmap.rs",
         "macros/seq.rs",
@@ -657,6 +659,16 @@ rust_test(
 rust_test(
     name = "own_lowered_test",
     srcs = ["tests/own_lowered.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
+# A lowered function is the one that its name means where the unit stands
+# (issue 2344).
+rust_test(
+    name = "scope_test",
+    srcs = ["tests/scope.rs"],
     edition = "2021",
     proc_macro_deps = [":txhdl_macros"],
     deps = [":txhdl"],

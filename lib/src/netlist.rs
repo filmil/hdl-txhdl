@@ -835,6 +835,28 @@ pub const fn lowered<T, F: Copy>(given: F) -> F {
     given
 }
 
+/// Whether the two are one function: each function of Rust has a type of its
+/// own. What `#[lower]` writes beside a function asks this (issue 2344).
+#[doc(hidden)]
+pub fn one_function<A: 'static, B: 'static>(_: &A, _: &B) -> bool {
+    std::any::TypeId::of::<A>() == std::any::TypeId::of::<B>()
+}
+
+/// Refuses a netlist with the lowering of a function that the run does not
+/// call: `same` says whether the run's `callee` is the lowered function that
+/// the netlist has (issue 2344).
+#[doc(hidden)]
+pub fn same_function(same: bool, callee: &str) {
+    assert!(
+        same,
+        "`{callee}` is one function in the run and another in the netlist: a \
+         `use` brings in a lowered function of that name, and a function, a \
+         constant or a macro has put something else in its place. Bring the \
+         lowered function in by a `use` that names it, beside the unit, or \
+         give one of the two another name (issue 2344)"
+    );
+}
+
 /// A value bound in a helper that `#[lower]` reached through its
 /// `lowered`, from another file: the expression itself when it is read
 /// once or costs nothing to read again, and otherwise a wire of the unit

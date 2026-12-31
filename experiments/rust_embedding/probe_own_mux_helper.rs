@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
-// Probe for #2341. A lowered `mux` at the top of the file, whose body the
-// lowering takes for the name, and a unit in a module with a `mux` of its
-// own. The call is held to the type that stands beside a lowered function,
-// and here is none. Expected to fail with rustc's "constant provided when a
-// type was expected", E0747.
+// Probe for #2341. A lowered `mux` at the top of the file, and a unit in a
+// module with a plain `mux` of its own. The top's body is only for units at
+// the top (#2344), so the call is read as TxHDL's. Expected to fail with the
+// macro's own message, "takes 3 arguments, and this call has 2".
 use txhdl::lower;
 use txhdl::types::U;
 

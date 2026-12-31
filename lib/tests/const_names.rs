@@ -92,6 +92,9 @@ fn first<T: txhdl::types::Value + Copy>(on: Bit, x: T, y: T) -> T {
     mux(on, x, mux(on, y, x))
 }
 
+/// A unit that a macro writes stands nowhere in the file's own text, so it
+/// takes each function by its own lowering, whatever the function reads
+/// (issue 2344).
 macro_rules! unit {
     ($name:ident, $a:ident => $e:expr) => {
         #[derive(Trace, Default)]
@@ -107,15 +110,52 @@ macro_rules! unit {
         }
     };
 }
-unit!(Once, a => adds(a.get()));
+unit!(MadeOnce, a => adds(a.get()));
 unit!(Twice, a => adds_twice(a.get()));
 unit!(Both, a => adds_both::<2>(a.get()));
 unit!(Own, a => adds_own::<5>(a.get()));
 unit!(OfUnit, a => adds_own::<W>(a.get()));
 unit!(Last, a => adds_last(a.get()));
-unit!(Mixes, a => mixes(a.get() + 1));
-unit!(MixesIn, a => mixes_in(a.get() + 1));
+unit!(MadeMixes, a => mixes(a.get() + 1));
 unit!(Sum, a => adds(a.get()) + U::<8>::from(W as u8));
+
+/// This one and the next two stand at the top of the file by hand, where a
+/// function is put in as text unless it reads a name of the unit's.
+#[derive(Trace, Default)]
+pub struct Once<const W: usize> {}
+#[lower]
+impl<const W: usize> Unit for Once<W> {
+    async fn run(&mut self, d: In<U<8>>, q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            q.set(adds(d.get()));
+        }
+    }
+}
+
+#[derive(Trace, Default)]
+pub struct Mixes<const W: usize> {}
+#[lower]
+impl<const W: usize> Unit for Mixes<W> {
+    async fn run(&mut self, d: In<U<8>>, q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            q.set(mixes(d.get() + 1));
+        }
+    }
+}
+
+#[derive(Trace, Default)]
+pub struct MixesIn<const W: usize> {}
+#[lower]
+impl<const W: usize> Unit for MixesIn<W> {
+    async fn run(&mut self, d: In<U<8>>, q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            q.set(mixes_in(d.get() + 1));
+        }
+    }
+}
 
 #[derive(Trace, Default)]
 pub struct Joined<const W: usize> {}
@@ -229,6 +269,7 @@ macro_rules! adds {
 fn a_constant_is_the_one_of_the_functions_place() {
     adds!(Plain, 7);
     adds!(Once<3>, 7);
+    adds!(MadeOnce<3>, 7);
     adds!(Twice<3>, 14);
     adds!(Both<3>, 9);
     adds!(Last<3>, 40);
@@ -262,6 +303,12 @@ fn a_function_that_reads_no_such_name_is_put_in_as_before() {
     assert!(v.contains(" mixes_x_1 ") && !v.contains("_i1"), "{v}");
     let v = MixesIn::<3>::lowered("mixed").verilog();
     assert!(v.contains(" mixes_in_x_i1 ") && v.contains("8'h7"), "{v}");
+}
+
+#[test]
+fn a_unit_that_a_macro_writes_takes_each_by_its_own_lowering() {
+    let v = MadeMixes::<3>::lowered("mixed").verilog();
+    assert!(v.contains(" mixes_x_i1 ") && !v.contains("_x_1 "), "{v}");
 }
 
 #[test]
