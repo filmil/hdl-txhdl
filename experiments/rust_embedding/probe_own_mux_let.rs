@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Probe for #2341. A `let` that gives the name to another function, with
-// TxHDL's `mux` in the file. Expected to fail with rustc's "expected fn
-// item, found a different fn item", E0308.
+// TxHDL's `mux` in the file. Expected to fail with the macro's own
+// message, "is a value here, by a `let`" (#2344).
 use txhdl::comp::mux;
 use txhdl::comp::{Clock, DefaultClock, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};

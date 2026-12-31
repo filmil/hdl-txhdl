@@ -15,6 +15,7 @@ fn main() {
     let mut path = None;
     let mut explain = false;
     let mut use_levels = vec![0, 4];
+    let mut levels_given = false;
     let mut symbol = 1.0 / 15.0;
     let mut i = 1;
     while i < args.len() {
@@ -35,12 +36,23 @@ fn main() {
                 v.split(',').map(|x| x.parse::<usize>().ok()).collect()
             });
             use_levels = match parsed {
-                Some(l) if l.len() >= 2 && l.iter().all(|&x| x < 5) => l,
+                Some(l)
+                    if l.len() >= 2
+                        && l.iter().all(|&x| x < 5)
+                        && l.iter()
+                            .enumerate()
+                            .all(|(j, x)| !l[..j].contains(x)) =>
+                {
+                    l
+                }
                 _ => {
-                    eprintln!("--levels needs two or more of 0 to 4, such as 0,2,4\n{usage}");
+                    eprintln!(
+                        "--levels needs two or more different levels of 0 to 4, such as 0,2,4\n{usage}"
+                    );
                     std::process::exit(2);
                 }
             };
+            levels_given = true;
             i += 2;
         } else if path.is_none() {
             path = Some(args[i].clone());
@@ -54,6 +66,10 @@ fn main() {
         eprintln!("{usage}");
         std::process::exit(2);
     };
+    if levels_given && !explain {
+        eprintln!("--levels goes with --explain\n{usage}");
+        std::process::exit(2);
+    }
     let video = std::fs::read_to_string(&path)
         .map_err(|e| format!("{path}: {e}"))
         .and_then(|t| levels::parse(&t));

@@ -1264,7 +1264,9 @@ mod groups;
 mod condition;
 mod ours;
 mod outside;
+mod pipelined;
 mod process;
+mod scope;
 // `#[named_type_params]`: type parameters given by name (#1899).
 mod named;
 
@@ -2594,6 +2596,17 @@ fn parse_arg(ts: &[TokenTree]) -> Result<Arg, String> {
     }
 }
 
+/// `#[pipelined(mul = 3)]` on an `async fn` that takes one input per call: the
+/// function, and beside it the unit that takes a call at every clock, `Mac`
+/// for `mac`, with `MacIn` for its arguments where it has more than one. An
+/// operation starts when it is called, `let p = mul(a, b);`, and `p.await`
+/// waits for its value. See `pipelined.rs` (issue 2252). A working name, until
+/// it takes the place of `#[pipeline]`.
+#[proc_macro_attribute]
+pub fn pipelined(attr: TokenStream, item: TokenStream) -> TokenStream {
+    pipelined::expand(attr, item)
+}
+
 /// `#[pipeline(mul = 1, add = 1)]` on an `async fn`: the function stays
 /// as written for simulation, and a `NAME_verilog()` beside it returns
 /// its lowering. Every awaited operator is a stage of the latency the
@@ -3687,15 +3700,30 @@ mod field_tests {
 /// item at a time and a function's body is not in the unit's. A
 /// function is `fn name(a: A, ..) -> R { let x = e; ..; value }`, with
 /// or without `pub` and generics; its parameters are taken by name.
-fn find_helpers(file: Option<std::path::PathBuf>) -> Vec<Helper> {
-    let Some(text) = file.and_then(|p| std::fs::read_to_string(p).ok()) else {
-        return Vec::new();
-    };
-    let Ok(stream) = text.parse::<TokenStream>() else {
-        return Vec::new();
-    };
+///
+/// They are its helpers only if `unit` stands at the top itself, and none is
+/// that is there twice or under a `#[cfg(..)]`, so that the name can mean
+/// nothing else. For the rest Rust finds what the name means, by the hidden
+/// type beside a lowered function (issue 2344).
+fn find_helpers(unit: &TokenStream) -> Vec<Helper> {
+    let file = file_tokens();
     HELPER_TYPES.with(|t| t.borrow_mut().clear());
-    scan_helpers(stream.into_iter().collect())
+    let mut found = scan_helpers(file.clone());
+    let scope = scope::of(&file, unit, "impl");
+    found.retain(|h| scope.as_ref().is_some_and(|s| s.takes(&h.name)));
+    scope::enter(scope);
+    found
+}
+
+/// The tokens of the file that the attribute stands in, none if it cannot
+/// be read.
+fn file_tokens() -> Vec<TokenTree> {
+    Span::call_site()
+        .local_file()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|text| text.parse::<TokenStream>().ok())
+        .map(|ts| ts.into_iter().collect())
+        .unwrap_or_default()
 }
 
 /// Takes out of `helpers` each function that reads a name which `params`,
@@ -3807,6 +3835,7 @@ fn scan_helpers(ts: Vec<TokenTree>) -> Vec<Helper> {
             i += 1;
             continue;
         };
+        let at = j;
         j += 2;
         // The generic parameters, if it has any: the const ones are
         // kept, in order, since a call binds them by position (issue
@@ -3860,14 +3889,10 @@ fn scan_helpers(ts: Vec<TokenTree>) -> Vec<Helper> {
         let params: Vec<String> =
             typed.iter().map(|(n, _)| n.clone()).collect();
         HELPER_TYPES.with(|t| t.borrow_mut().push((name.to_string(), typed)));
-        let brace = |t: &TokenTree| {
-            matches!(t, TokenTree::Group(g)
-                if g.delimiter() == Delimiter::Brace)
-        };
-        let Some(k) = ts[j..].iter().position(brace) else {
+        let Some(k) = scope::body_at(&ts, at) else {
             break;
         };
-        let TokenTree::Group(body) = &ts[j + k] else {
+        let TokenTree::Group(body) = &ts[k] else {
             break;
         };
         let (lets, value, refused) = helper_body(&name.to_string(), body);
@@ -3880,7 +3905,7 @@ fn scan_helpers(ts: Vec<TokenTree>) -> Vec<Helper> {
             value,
             refused,
         });
-        i = j + k + 1;
+        i = k + 1;
     }
     out.extend(regmap::helpers_in(&ts));
     out
@@ -5352,11 +5377,26 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
                 let local = LOCALS.with(|l| {
                     l.borrow().iter().rev().find(|x| x.h.name == f).cloned()
                 });
+                // Rust would call what a `let` or a parameter has given the
+                // name to, which is no function that the lowering knows.
+                if local.is_none() && subst.iter().any(|(n, _)| *n == f) {
+                    return Err(format!(
+                        "`{f}` is a value here, by a `let` or as a \
+                         parameter, and not the function: give it another \
+                         name (issue 2344)"
+                    ));
+                }
                 let helper = match &local {
                     Some(l) => Some(l.h.clone()),
-                    None => HELPERS.with(|h| {
-                        h.borrow().iter().find(|x| x.name == f).cloned()
-                    }),
+                    None => {
+                        let found = HELPERS.with(|h| {
+                            h.borrow().iter().find(|x| x.name == f).cloned()
+                        });
+                        if found.is_some() {
+                            scope::path_of(&f)?;
+                        }
+                        found
+                    }
                 };
                 if helper.is_some() || ts.len() == 2 {
                     let mut v = Vec::new();
@@ -5423,7 +5463,11 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
                         }
                         // A function the file does not hold: its own
                         // lowering, from wherever it is (issue 504).
-                        other => format!("{other}::lowered({})", v.join(", ")),
+                        other => {
+                            let path = scope::path_of(other)?;
+                            scope::called(&path, other, &[]);
+                            format!("{path}::lowered({})", v.join(", "))
+                        }
                     });
                 }
             }
@@ -7312,11 +7356,6 @@ fn companion(item: &TokenStream) -> Option<String> {
         return None;
     };
     let name = name.to_string();
-    // The function's visibility, which its lowering shares.
-    let vis = match toks[..at].iter().position(|t| is_ident(t, "pub")) {
-        Some(p) => text_of(&toks[p..at]),
-        None => String::new(),
-    };
     // Its const parameters, which the lowering takes as its own.
     let mut consts: Vec<String> = Vec::new();
     if punct_at(&toks, at + 2, '<') {
@@ -7347,18 +7386,19 @@ fn companion(item: &TokenStream) -> Option<String> {
     if !h.refused.is_empty() || h.value.is_empty() {
         return None;
     }
-    companion_of(&h, &vis, &consts, &typed)
+    companion_of(&h, &scope::cfgs(&toks, at), &consts, &typed)
 }
 
-/// The lowering of a helper already read, as the hidden struct of the
-/// helper's name with its `lowered` function: what [`companion`] writes
-/// for a `#[lower] fn`, and what `regmap!` writes for each function it
-/// generates, so that a helper calling one reaches it the same way
-/// (issue 697). `vis` is the function's visibility, `consts` its const
-/// parameters, and `typed` its parameters with the text of their types.
+/// The lowering of a helper already read, as the `lowered` function of
+/// the hidden struct of the helper's name, which [`scope::beside`] writes:
+/// what [`companion`] writes for a `#[lower] fn`, and what `regmap!` writes
+/// for each function it generates, so that a helper calling one reaches it
+/// the same way (issue 697). `cfg` are the attributes that say whether the
+/// function is there, `consts` its const parameters, and `typed` its
+/// parameters with the text of their types.
 fn companion_of(
     h: &Helper,
-    vis: &str,
+    cfg: &str,
     consts: &[String],
     typed: &Params,
 ) -> Option<String> {
@@ -7427,16 +7467,30 @@ fn companion_of(
         .map(|p| format!("{p}: ::txhdl::netlist::Expr"))
         .collect::<Vec<_>>()
         .join(", ");
+    // The names of its const parameters, `const N: usize`.
+    let names: Vec<&str> = consts
+        .iter()
+        .filter_map(|c| c.split_whitespace().nth(1))
+        .map(|n| n.trim_end_matches(':'))
+        .collect();
+    let (called, checks) = match scope::checks("called", &generics) {
+        Some(checks) if names.is_empty() => {
+            ("Self::called();\n".to_string(), checks)
+        }
+        Some(checks) => {
+            (format!("Self::called::<{}>();\n", names.join(", ")), checks)
+        }
+        None => (String::new(), String::new()),
+    };
     Some(format!(
-        "#[doc(hidden)]\n\
-         #[allow(non_camel_case_types, dead_code)]\n\
-         {vis} struct {name} {{}}\n\
+        "{cfg}#[allow(clippy::all, dead_code)]\n\
          impl {name} {{\n\
+         {checks}\
          #[doc(hidden)]\n\
-         #[allow(clippy::all, unused_variables, unused_mut)]\n\
+         #[allow(unused_variables, unused_mut)]\n\
          pub fn lowered{generics}({params}) -> ::txhdl::netlist::Expr {{\n\
          use ::txhdl::netlist::Expr as NlE;\n\
-         {body}{value}\n}}\n}}\n"
+         {called}{body}{value}\n}}\n}}\n"
     ))
 }
 
@@ -7464,6 +7518,17 @@ fn call_lowered(
         Some(k) => (text_of(&callee[..k]), text_of(&callee[k..])),
         None => (text_of(callee), String::new()),
     };
+    // A name by itself is what it means where the unit stands.
+    let named = path.trim();
+    let path = if named.contains(':') {
+        named.to_string()
+    } else {
+        match scope::path_of(named) {
+            Ok(p) => p,
+            Err(e) => return Some(Err(e)),
+        }
+    };
+    scope::called(&path, named, turbo.map_or(&[], |k| &callee[k..]));
     let mut args = Vec::new();
     for a in split_commas(g) {
         match tr(&a, subst) {
@@ -7560,10 +7625,14 @@ fn lower_structural(
     // or the array port, whose element `e` is `net_e` (issue 635).
     let mut arr_ends: Vec<(String, String)> = Vec::new();
     let is_chan = |k: &str| k == "Tx" || k == "Rx";
+    let mut joined_all = false;
     for st in statements(body) {
         let mut ts: Vec<TokenTree> = st.into_iter().collect();
         if ts.is_empty() {
             continue;
+        }
+        if joined_all {
+            return Err(outside::behind_children(&ts));
         }
         // `#[unregistered]` before a `let` of `chan()`: the channel's
         // receiver sees an offer in the cycle it is made (issue 1293).
@@ -7876,11 +7945,13 @@ fn lower_structural(
             continue;
         }
         // A join of the children: every `self.FIELD.run(ins, outs)`.
-        outside::join_of_children(&ts)?;
         let mut calls: Vec<(String, Group, Span)> = Vec::new();
         find_runs(&ts, &mut calls);
         let mut arrays: Vec<(String, String, Group, Span)> = Vec::new();
         find_array_runs(&ts, &mut arrays);
+        let kids = !calls.is_empty() || !arrays.is_empty();
+        outside::of_children(&ts, kids)?;
+        joined_all = kids;
         // An array of children: an instance per child, `F_i`, made when
         // `lowered` runs, each joined by what its index names (issue 635).
         for (field, idx, args, span) in &arrays {
@@ -8531,10 +8602,19 @@ fn find_runs(ts: &[TokenTree], out: &mut Vec<(String, Group, Span)>) {
 /// Rust's own and takes a `bool`: `if x.to_bool() { .. }`.
 ///
 /// On a function, `#[lower]` makes it one the lowering inlines at every
-/// call. Constants of the configuration are evaluated when `lowered`
-/// runs, so a generic unit lowers once per build.
+/// call. A call by the bare name is of the function that the name means
+/// where the unit stands; where the tokens of the file cannot tell which
+/// that is, the call is refused, and a `use` that names the function, or
+/// its path, says it (issue 2344). A function with a parameter that is a
+/// type, `fn f<T>(..)` or `impl Trait`, can be called by a unit at the top
+/// of its own file alone, since elsewhere nothing can tell which function
+/// its name means.
+/// Constants of the configuration are evaluated when `lowered` runs, so a
+/// generic unit lowers once per build.
 #[proc_macro_attribute]
 pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    let _leave = scope::Leave;
+    let written = item.clone();
     let item = groups::grouped(item);
     let toks: Vec<TokenTree> = item.clone().into_iter().collect();
     // On a function: the function is plain Rust for the simulation,
@@ -8550,17 +8630,16 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
     if first.as_deref() == Some("fn") {
         // The function that Rust compiles takes a `Bit` in an `if` (issue
         // 2212); its lowering is read from it as it is written.
+        scope::enter_function(&written);
         let mut out = condition::in_fn(item.clone());
-        if let Some(c) = companion(&item) {
-            if let Ok(ts) = c.parse::<TokenStream>() {
+        for text in [scope::beside(&toks), companion(&item)] {
+            if let Some(Ok(ts)) = text.map(|t| t.parse::<TokenStream>()) {
                 out.extend(ts);
             }
         }
         return out;
     }
-    HELPERS.with(|h| {
-        *h.borrow_mut() = find_helpers(Span::call_site().local_file())
-    });
+    HELPERS.with(|h| *h.borrow_mut() = find_helpers(&written));
     // `#[axi(a, b)]` on `run`: read, and taken out of what is compiled,
     // since Rust has no such attribute (#1871).
     let (item, axi) = match take_axi(item) {
@@ -9327,6 +9406,11 @@ pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
         .map(|(k, (_, e))| format!("(Self::__TXHDL_WIRE_{k}.to_string(), {e})"))
         .chain(ties)
         .collect();
+    // Every function that a lowering was taken of is the one the run calls.
+    if let Some(checks) = scope::checks("__txhdl_called", "") {
+        helpers.push(checks);
+        uses.push_str("Self::__txhdl_called();\n");
+    }
     let generated_text = format!(
         "impl{generics} {unit} {{\n\
          /// This unit as `#[lower]` read it from `run`; `.verilog()` and\n\
