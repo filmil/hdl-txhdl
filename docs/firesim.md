@@ -82,6 +82,8 @@ A path that nobody declared is taken for none, and the halves then give wrong va
 `cut_through_near_test` shows it: a word goes to the box and comes back in the same cycle, the run goes on to its end, and nearly every value is wrong.
 What comes back is made of the word of the cycle before: `cut_through_late_near_test` compares the same run with a model that does that, and there every value is right.
 In one piece the same two units are right.
+So the build refuses to cut a design with such a path, and names the two ports (#2385): `check.rs` asks the netlist of each unit at a cut, and has the one list of the paths that are known.
+It also refuses a unit with a channel at its edge, whose `ready` it cannot tell, and a box around a unit that does more than join ports by their names.
 The other boxes that are cut out there have no such path: their outputs depend on registers alone.
 
 Milestone 2's streams have their path over frames (#1984).
