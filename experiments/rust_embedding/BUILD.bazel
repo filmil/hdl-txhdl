@@ -151,10 +151,19 @@ rust_binary(
         "probe_join_macro_in_loop",    # the macro's own message (#2236)
         "probe_dropped_check_in_fn",   # the macro's own message (#2342)
         "probe_dropped_check_in_closure",  # the macro's own message (#2342)
-        "probe_dropped_check_elsewhere",  # E0433 (#2342)
+        "probe_dropped_check_elsewhere",  # E0599 (#2342)
         "probe_dropped_check_in_block",  # the macro's own message (#2342)
         "probe_dropped_let_mut",       # the macro's own message (#2342)
         "probe_dropped_let_typed",     # the macro's own message (#2342)
+        "probe_kids_join2_no_await",   # the macro's own message (#2238)
+        "probe_kids_join2_method",     # the macro's own message (#2238)
+        "probe_kids_join2_block",      # the macro's own message (#2238)
+        "probe_kids_join2_array",      # the macro's own message (#2238)
+        "probe_kids_in_block",         # the macro's own message (#2238)
+        "probe_kids_in_a_row",         # the macro's own message (#2238)
+        "probe_kids_wait_before",      # the macro's own message (#2238)
+        "probe_kids_array_alone",      # the macro's own message (#2238)
+        "probe_kids_no_await",         # the macro's own message (#2339)
         "probe_process_unmarked",      # the macro's own message (#2237)
         "probe_process_missing",       # the macro's own message (#2237)
         "probe_process_mut",           # the macro's own message (#2237)
@@ -231,6 +240,25 @@ rust_library(
         "probe_later_twice",     # E0382: `.await` takes the value
         "probe_later_argument",  # E0277: a channel takes no `Later`
         "probe_later_no_clock",  # E0080, the assert of `mul`
+        # `#[pipelined]`, each with the macro's own message.
+        "probe_pipelined_unawaited",
+        "probe_pipelined_twice",
+        "probe_pipelined_reference",
+        "probe_pipelined_other",
+        "probe_pipelined_raw",
+        "probe_pipelined_no_time",
+        "probe_pipelined_zero",
+        "probe_pipelined_two",
+        "probe_pipelined_mark",
+        "probe_pipelined_own_name",
+        "probe_pipelined_let",
+        "probe_pipelined_clash",
+        "probe_pipelined_shadow",
+        "probe_pipelined_operand",
+        "probe_pipelined_struct",
+        "probe_pipelined_one_way",
+        "probe_pipelined_lazy",
+        "probe_pipelined_own_mux",  # E0659
     ]
 ]
 
@@ -297,17 +325,56 @@ rust_library(
         "probe_own_mux_imported",
         "probe_own_mux_in_fn",
         "probe_own_mux_beside_closure",
-        "probe_own_mux_let",
+        "probe_own_mux_let",  # the macro's own message
         "probe_own_mux_field",
         "probe_own_mux_turbofish",
         "probe_own_mux_const",
-        "probe_own_mux_helper",  # E0747
+        "probe_own_mux_helper",  # the macro's own message
         "probe_own_mux_other_lowered",
         "probe_own_mux_use_in_loop",  # the macro's own message
-        "probe_own_mux_use_in_closure",
+        "probe_own_mux_use_in_closure",  # the macro's own message
         "probe_own_mux_fn_in_closure",
         "probe_own_mux_one",  # the macro's own message
         "probe_own_sra",
         "probe_own_lt_signed",
+    ]
+]
+
+# Expected to fail (#2344): a lowered function that is taken for the name of
+# another, by where the unit stands.
+[
+    rust_library(
+        name = name,
+        srcs = [name + ".rs"],
+        edition = "2021",
+        proc_macro_deps = MACROS,
+        tags = ["manual"],
+        deps = DEPS,
+    )
+    for name in [
+        "probe_scope_module",
+        "probe_scope_glob",
+        "probe_scope_top_glob",
+        "probe_scope_use_plain",  # E0433
+        "probe_scope_use_as",  # E0433
+        "probe_scope_block",
+        "probe_scope_block_glob",
+        "probe_scope_two_globs",
+        "probe_scope_in_run",
+        "probe_scope_in_fn",  # E0599
+        "probe_scope_cfg",
+        "probe_scope_let",
+        "probe_scope_const_in_run",
+        "probe_scope_macro_const",
+        "probe_scope_alias_in_loop",
+        "probe_scope_alias_before_loop",
+        "probe_scope_alias_in_fn",  # E0599
+        "probe_scope_made_in_loop",
+        "probe_scope_made_before_loop",
+        "probe_scope_made_in_fn",
+        "probe_scope_no_width",
+        "probe_scope_cfg_glob",
+        "probe_scope_returns_impl",
+        "probe_scope_called",  # E0599
     ]
 ]

@@ -44,22 +44,9 @@
 //!
 //! The pins are as `LedBoard`'s: an LED is lit by a low pin, and
 //! `own` and `take` work as they do there.
+pub use super::table::{duty, lit, LedTable, PERIOD, POL, WORDS};
 use super::{CAL_EACH, CAL_OFF, CAL_ON};
-use txhdl::comp::{mux, Clock, DefaultClock, In, Mem, Out, Reg, Unit};
-use txhdl::types::{Bit, U};
-use txhdl::{lower, with, Trace};
 
-/// Cycles in a PWM period: the counter's ten bits.
-pub const PERIOD: usize = 1024;
-/// The cycles code `n` lights of each period: none for 0, else
-/// `4 << n`, 8 to 1024.
-pub const fn duty(code: usize) -> usize {
-    if code == 0 {
-        0
-    } else {
-        4 << code
-    }
-}
 /// The five levels' codes: dark, 16, 64, 256 and 1024 cycles, each four
 /// times the one below.
 pub const LEVELS: [usize; 5] = [0, 2, 4, 6, 8];
@@ -91,11 +78,6 @@ pub const HEADER: usize = DARK + CAL + NUMBER + ALONE + LADDER_LEN;
 pub const BLOCK: usize = HEADER + PER_BLOCK;
 /// Symbols of a round.
 pub const ROUND: usize = BLOCKS * BLOCK;
-/// Words of the memory: the round, rounded up to the address's ten
-/// bits.
-pub const WORDS: usize = 1024;
-/// All four LEDs are lit by a low pin.
-pub const POL: usize = 0b1111;
 /// The seed of the shuffle, picked so that within the blocks every LED
 /// steps from each level to each other level at least 19 times, and
 /// all four are never lit for more than 5 symbols in a row.
@@ -187,138 +169,26 @@ pub fn table() -> Vec<u16> {
         .collect()
 }
 
-/// Whether code `code` lights its LED at `p` cycles into the period.
-#[lower]
-pub fn lit(code: U<4>, p: U<10>) -> Bit {
-    // The duty's cycles for each code: none, then 4 << code, 8 to 512;
-    // code 8 lights every cycle.
-    let n = mux(
-        Bit::from(code == 1),
-        U::<10>::from(8u16),
-        mux(
-            Bit::from(code == 2),
-            U::<10>::from(16u16),
-            mux(
-                Bit::from(code == 3),
-                U::<10>::from(32u16),
-                mux(
-                    Bit::from(code == 4),
-                    U::<10>::from(64u16),
-                    mux(
-                        Bit::from(code == 5),
-                        U::<10>::from(128u16),
-                        mux(
-                            Bit::from(code == 6),
-                            U::<10>::from(256u16),
-                            U::<10>::from(512u16),
-                        ),
-                    ),
-                ),
-            ),
-        ),
-    );
-    mux(
-        Bit::from(code == 0),
-        Bit::Zero,
-        mux(
-            Bit::from(code >= U::<4>::from(8u8)),
-            Bit::One,
-            Bit::from(p < n),
-        ),
-    )
+/// The combinations unit; `SYM` is the cycles of a symbol: the table
+/// unit with the round's [`ROUND`] words.
+pub type LedCombos<const SYM: usize> = LedTable<SYM, ROUND>;
+
+/// The combinations unit, its memory holding the round.
+pub fn unit<const SYM: usize>() -> LedCombos<SYM> {
+    LedTable::with(&table())
 }
 
-/// The combinations unit; `SYM` is the cycles of a symbol.
-#[derive(Trace)]
-pub struct LedCombos<const SYM: usize> {
-    /// The round, one word a symbol.
-    pub codes: Mem<U<16>, WORDS>,
-    /// Cycles into the symbol.
-    pub tick: Reg<U<32>>,
-    /// The symbol within the round.
-    pub pos: Reg<U<10>>,
-    /// Cycles into the PWM period.
-    pub pwm: Reg<U<10>>,
-    /// The word shown, taken at the start of each period.
-    pub word: Reg<U<16>>,
-}
-
-impl<const SYM: usize> LedCombos<SYM> {
-    /// The parameters the documents allow, checked where it is built.
-    const CHECKED: () = {
-        assert!(SYM >= PERIOD, "a symbol is at least one PWM period");
-        assert!(SYM <= u32::MAX as usize, "a symbol fits 32 bits of cycles");
-        assert!(PERIOD == 1024, "the period is the counter's ten bits");
-    };
-
-    /// The memory's words as the netlist takes them, for
-    /// `Lowered::init("codes", ..)`.
-    pub fn words() -> Vec<u128> {
-        table().iter().map(|&w| w as u128).collect()
-    }
-}
-
-impl<const SYM: usize> Default for LedCombos<SYM> {
-    fn default() -> Self {
-        let () = Self::CHECKED;
-        let words: Vec<U<16>> = table().iter().map(|&w| U::from(w)).collect();
-        LedCombos {
-            codes: Mem::with(&words),
-            tick: Reg::default(),
-            pos: Reg::default(),
-            pwm: Reg::default(),
-            word: Reg::default(),
-        }
-    }
-}
-
-#[lower]
-impl<const SYM: usize> Unit<(In<U<4>>, In<U<4>>), Out<U<4>>>
-    for LedCombos<SYM>
-{
-    async fn run(
-        &mut self,
-        (own, take): (In<U<4>>, In<U<4>>),
-        pins: Out<U<4>>,
-    ) {
-        loop {
-            DefaultClock::rising().await;
-            let tick = self.tick.get();
-            let pos = self.pos.get();
-            let pwm = self.pwm.get();
-            let word = self.word.get();
-            let step = Bit::from(tick == U::<32>::from((SYM - 1) as u32));
-            let last = Bit::from(pos == U::<10>::from((ROUND - 1) as u16));
-            // The next period starts at the next edge: the word of the
-            // symbol now is taken then, for all four LEDs at once.
-            let wrap = Bit::from(pwm == U::<10>::from((PERIOD - 1) as u16));
-            let next = self.codes.read(pos);
-            let l0 = lit(word.slice::<0, 4>(), pwm);
-            let l1 = lit(word.slice::<4, 4>(), pwm);
-            let l2 = lit(word.slice::<8, 4>(), pwm);
-            let l3 = lit(word.slice::<12, 4>(), pwm);
-            let mine = l3
-                .zext::<1>()
-                .concat::<1, 2>(l2.zext::<1>())
-                .concat::<1, 3>(l1.zext::<1>())
-                .concat::<1, 4>(l0.zext::<1>());
-            let t = take.get();
-            let shown = (t & mine) | (!t & own.get());
-            with!(self <= {
-                tick: mux(step, U::<32>::from(0u32), tick + 1),
-                pwm: pwm + 1,
-                step ? pos: mux(last, U::<10>::from(0u16), pos + 1),
-                wrap ? word: next,
-            });
-            pins.set(shown ^ U::<4>::from(POL as u8));
-        }
-    }
+/// The round's words as the netlist takes them, for
+/// `Lowered::init("codes", ..)`.
+pub fn words() -> Vec<u128> {
+    table().iter().map(|&w| w as u128).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use txhdl::comp::{signal, Running};
+    use txhdl::comp::{signal, DefaultClock, Running, Unit};
+    use txhdl::types::U;
 
     /// A short symbol of whole PWM periods, so that a symbol's share
     /// lit is exact once the word is taken.
@@ -332,7 +202,7 @@ mod tests {
         let (pins_o, pins) = signal::<U<4>, DefaultClock>();
         own_o.set(U::from(0u8));
         take_o.set(U::from(15u8));
-        let mut unit = LedCombos::<SYM>::default();
+        let mut unit = unit::<SYM>();
         let mut sim = Running::new(unit.run((own, take), pins_o));
         let mut out = Vec::new();
         for _ in 0..symbols {
@@ -474,7 +344,7 @@ mod tests {
         let (pins_o, pins) = signal::<U<4>, DefaultClock>();
         own_o.set(U::from(0b0101u8));
         take_o.set(U::from(0b0011u8));
-        let mut unit = LedCombos::<SYM>::default();
+        let mut unit = unit::<SYM>();
         let mut sim = Running::new(unit.run((own, take), pins_o));
         for _ in 0..BLOCK * SYM {
             sim.cycle();
@@ -487,7 +357,7 @@ mod tests {
     #[test]
     fn lowers_with_its_round() {
         let mut net = LedCombos::<SYM>::lowered("ledcombos");
-        net.init("codes", &LedCombos::<SYM>::words());
+        net.init("codes", &words());
         let v = net.verilog();
         assert!(v.contains("module ledcombos"));
         assert!(v.contains("reg [15:0] codes [0:1023];"), "{v}");

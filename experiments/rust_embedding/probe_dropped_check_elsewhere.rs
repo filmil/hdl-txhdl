@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Probe for #2342. A `check!` in a function under `#[lower]` that a unit
 // takes from another module. The function has no lowering then. Expected to
-// fail with rustc's "function `next` is not a crate or module", E0433.
+// fail with rustc's "no function or associated item named `lowered` found
+// for struct `next`", E0599.
 use txhdl::comp::{Clock, DefaultClock, Rx, Tx, Unit};
 use txhdl::types::U;
 use txhdl::{lower, Trace};

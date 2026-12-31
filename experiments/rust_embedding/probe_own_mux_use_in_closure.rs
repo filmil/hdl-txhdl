@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Probe for #2341. A `use` in a closure that gives the name to another
-// function, with TxHDL's `mux` in the file. Expected to fail with rustc's
-// "expected fn item, found a different fn item", E0308.
+// function, with TxHDL's `mux` in the file. Expected to fail with the
+// macro's own message, "would not be in the netlist" (#2342).
 use txhdl::comp::mux;
 use txhdl::comp::{Clock, DefaultClock, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};

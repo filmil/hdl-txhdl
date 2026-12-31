@@ -4,7 +4,7 @@
 //!
 //! `ledcam DIR OUT [--times FILE] [--fps F] [--symbol S]
 //! [--colour grey|red|green|blue] [--tile X0,Y0,X1,Y1] [--ring R]
-//! [--reach PART] [--verbose]`
+//! [--reach PART] [--exposure S] [--verbose]`
 //!
 //! `DIR` holds the pictures as PGM or PPM files, in the order of their
 //! names. `--times` names a text file of one line per picture, its name
@@ -23,6 +23,21 @@
 //! of symbols. `txhdl_parts::ledcam::read` turns symbols into frames, as
 //! the part's own tests do.
 //!
+//! The board may show the round of issue 2282 instead, with its prefix
+//! in place of the calibration. The two begin alike, all four lit and
+//! then dark, and differ in where each LED is lit alone; the reader puts
+//! the LEDs in order by whichever slots show it, the old calibration's
+//! first. By the prefix's, the levels go to the round's reader,
+//! `txhdl_parts::ledcam::pictures`, and its symbols to
+//! `txhdl_parts::ledcam::round::texts_of`: each text goes to
+//! `OUT/text<n>.bin`, by its number, a place not read as zeros, and
+//! `OUT/text<n>.places` says which were read; two texts where it changed
+//! in the video. A place read with two different groups, a place past the
+//! text's end or a second end before it, as two texts of one number give,
+//! is a clash: it is not read, the reader says so, and
+//! it fails once it has written the texts. `--exposure` is how long a picture takes in, in
+//! seconds; half the usual time between pictures if not given.
+//!
 //! The camera may be held by hand: the reader follows the picture and
 //! chooses the LEDs by their calibration, as `track` says, and prints
 //! where it looked; `OUT/places.pgm` is the first picture with the four
@@ -40,7 +55,10 @@ use std::path::{Path, PathBuf};
 
 use track::Film;
 
+use txhdl_parts::ledcam::pictures::{symbols, Frame, Grid};
 use txhdl_parts::ledcam::read::{Deframer, Event};
+use txhdl_parts::ledcam::round::{texts_of, Text, MARK_EACH, SLOT};
+use txhdl_parts::ledcam::table::duty;
 use txhdl_parts::ledcam::{CAL_EACH, CAL_OFF, CAL_ON};
 
 /// A picture in grey, one byte or one word a pixel scaled to `0..1`.
@@ -319,6 +337,9 @@ pub struct Report {
     pub order: [usize; 4],
     /// The rule that put them in order, if one did.
     pub rule: Option<Rule>,
+    /// Whose slots put them in order, if any did: the old calibration's,
+    /// or the round's prefix's.
+    pub layout: Option<Layout>,
     /// Each series' share in each other's level, `glow[j][k]` that of
     /// series j in series k, as the calibrations measured it, when the
     /// levels were read again with it taken out.
@@ -482,20 +503,49 @@ fn calibrations(
     found
 }
 
+/// Where each LED is lit alone, after the stretch of all four lit and
+/// the dark one after it: in the old calibration, or in the prefix of the
+/// round of issue 2282. The two begin alike, ten symbols all lit and ten
+/// all dark, so the same calibrations are found in both, and only the
+/// slots differ.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layout {
+    /// The old code's calibration: each LED alone for `CAL_EACH` symbols,
+    /// in order.
+    Calibration,
+    /// The round's prefix: each LED alone at its three lit levels, a
+    /// `SLOT` each, in order; of the three, the brightest, the last, is
+    /// taken.
+    Prefix,
+}
+
+const _: () = assert!(MARK_EACH == CAL_ON && MARK_EACH == CAL_OFF);
+
+impl Layout {
+    /// LED `k`'s slot alone: its start, in symbols from the start of
+    /// the stretch of all four lit, and its length.
+    fn slot(self, k: usize) -> (usize, usize) {
+        match self {
+            Layout::Calibration => (CAL_ON + CAL_OFF + CAL_EACH * k, CAL_EACH),
+            Layout::Prefix => (2 * MARK_EACH + 3 * SLOT * k + 2 * SLOT, SLOT),
+        }
+    }
+}
+
 /// The order of the LEDs from a calibration that starts at `at`: which
-/// spot is lit alone first, second, third and fourth.
+/// spot is lit alone first, second, third and fourth, in the slots of
+/// `layout`.
 fn order_from(
     series: &Series,
     states: &[Vec<Option<bool>>],
     at: f64,
     symbol: f64,
+    layout: Layout,
 ) -> Option<[usize; 4]> {
     let mut order = [usize::MAX; 4];
     for (k, slot) in order.iter_mut().enumerate() {
-        let mid = at
-            + symbol
-                * ((CAL_ON + CAL_OFF + CAL_EACH * k) as f64
-                    + CAL_EACH as f64 / 2.0);
+        let (start, len) = layout.slot(k);
+        let mid = at + symbol * (start as f64 + len as f64 / 2.0);
         let i = series
             .times
             .iter()
@@ -509,7 +559,7 @@ fn order_from(
             .0;
         // The picture must fall in the LED's own slot, and show it alone
         // lit and the other three surely dark.
-        if (series.times[i] - mid).abs() > symbol * CAL_EACH as f64 / 2.0 {
+        if (series.times[i] - mid).abs() > symbol * len as f64 / 2.0 {
             return None;
         }
         let lit: Vec<usize> =
@@ -561,7 +611,12 @@ const RISE_MIN: f64 = 0.5;
 /// The four slots must give four different LEDs. It needs the levels,
 /// and the dark stretch must be steady: each LED within a third of its
 /// way of its own mean there, either way.
-fn order_by_rise(series: &Series, at: f64, symbol: f64) -> Option<[usize; 4]> {
+fn order_by_rise(
+    series: &Series,
+    at: f64,
+    symbol: f64,
+    layout: Layout,
+) -> Option<[usize; 4]> {
     let within = |a: f64, b: f64| -> Vec<usize> {
         (0..series.times.len())
             .filter(|&i| (a..=b).contains(&series.times[i]))
@@ -597,15 +652,15 @@ fn order_by_rise(series: &Series, at: f64, symbol: f64) -> Option<[usize; 4]> {
     }
     let mut order = [usize::MAX; 4];
     for (k, slot) in order.iter_mut().enumerate() {
-        let start = at + symbol * (CAL_ON + CAL_OFF + CAL_EACH * k) as f64;
+        let (first, len) = layout.slot(k);
+        let start = at + symbol * first as f64;
         // The pictures wholly in the slot, a quarter symbol in from
         // each edge, and of them the one where the lit LED stands
         // furthest above the rest.
         let mut best: Option<(f64, usize)> = None;
-        for i in within(
-            start + symbol * 0.25,
-            start + symbol * (CAL_EACH as f64 - 0.25),
-        ) {
+        for i in
+            within(start + symbol * 0.25, start + symbol * (len as f64 - 0.25))
+        {
             let mut r: Vec<(f64, usize)> =
                 (0..4).map(|j| (rise(j, i), j)).collect();
             if r.iter().any(|x| !x.0.is_finite()) {
@@ -631,21 +686,90 @@ fn order_by_rise(series: &Series, at: f64, symbol: f64) -> Option<[usize; 4]> {
 
 /// The order from the first calibration that the strict rule puts in
 /// order, and only if none does, from the first that `order_by_rise`
-/// does.
+/// does: in the old calibration's slots first, as before, and only then
+/// in the prefix's. An old calibration cannot be read as a prefix's by
+/// chance in its own slots, nor the other way: the four slots of the
+/// old one fall within the prefix's first LED's slots, all of one LED.
 fn order_of(
     series: &Series,
     states: &[Vec<Option<bool>>],
     cals: &[(f64, f64)],
     symbol: f64,
-) -> Option<([usize; 4], Rule)> {
-    cals.iter()
-        .find_map(|&(at, _)| order_from(series, states, at, symbol))
-        .map(|o| (o, Rule::Strict))
-        .or_else(|| {
+) -> Option<([usize; 4], Rule, Layout)> {
+    [Layout::Calibration, Layout::Prefix]
+        .into_iter()
+        .find_map(|layout| {
             cals.iter()
-                .find_map(|&(at, _)| order_by_rise(series, at, symbol))
-                .map(|o| (o, Rule::Rise))
+                .find_map(|&(at, _)| {
+                    order_from(series, states, at, symbol, layout)
+                })
+                .map(|o| (o, Rule::Strict))
+                .or_else(|| {
+                    cals.iter()
+                        .find_map(|&(at, _)| {
+                            order_by_rise(series, at, symbol, layout)
+                        })
+                        .map(|o| (o, Rule::Rise))
+                })
+                .map(|(o, r)| (o, r, layout))
         })
+}
+
+/// The prefix's lit levels on the board, as duties: those of the text
+/// design, `txhdl_parts::ledcam::text::LIT`.
+pub fn board_lit() -> [u16; 3] {
+    txhdl_parts::ledcam::text::LIT.map(|c| duty(c) as u16)
+}
+
+/// What the round's reader made of the levels.
+#[derive(Clone, Debug)]
+pub struct RoundRead {
+    /// The prefixes that taught the reader.
+    pub prefixes: usize,
+    /// The symbols read, lit or dark, from the first prefix's grid on.
+    pub symbols: usize,
+    /// The texts, one for each text number of which a group was read: two
+    /// where the text changed in the video.
+    pub texts: Vec<Text>,
+}
+
+/// The text of the round of issue 2282 in the levels, which must be in
+/// line order: the pictures to `pictures::symbols` on a grid of `symbol`,
+/// each picture taking in `exposure` from its time, with the prefix lit
+/// at `lit`; the symbols to `round::texts_of`. Whether the end of each
+/// text is in the video or not, the text says.
+pub fn read_round(
+    series: &Series,
+    symbol: f64,
+    exposure: f64,
+    lit: [u16; 3],
+) -> RoundRead {
+    let frames: Vec<Frame> = series
+        .times
+        .iter()
+        .enumerate()
+        .map(|(i, &t)| Frame {
+            t,
+            level: std::array::from_fn(|k| series.levels[k][i] as f64),
+        })
+        .collect();
+    let (on, learned) = symbols(&frames, &Grid { symbol, exposure }, lit);
+    RoundRead {
+        prefixes: learned.len(),
+        symbols: on.len(),
+        texts: texts_of(&on),
+    }
+}
+
+/// How long a picture takes in, when not given: half the usual time
+/// between pictures, as a phone's video in daylight or under a lamp.
+pub fn exposure_of(times: &[f64]) -> f64 {
+    let mut d: Vec<f64> = times.windows(2).map(|w| w[1] - w[0]).collect();
+    if d.is_empty() {
+        return 1.0 / 60.0;
+    }
+    d.sort_by(f64::total_cmp);
+    d[d.len() / 2] / 2.0
 }
 
 /// Decodes four LEDs' brightness over time.
@@ -686,8 +810,8 @@ fn glow(
         // by either rule, is that one: so more of them count towards the
         // median, and one read wrong brings in no shares for LEDs that
         // stand elsewhere (issue 2297).
-        let own = order_from(series, states, at, symbol)
-            .or_else(|| order_by_rise(series, at, symbol));
+        let own = order_from(series, states, at, symbol, Layout::Calibration)
+            .or_else(|| order_by_rise(series, at, symbol, Layout::Calibration));
         if own != Some(film_order) {
             continue;
         }
@@ -895,6 +1019,7 @@ fn decode_at(
     let order = order_of(series, &states, &cals, sym);
     report.ordered = order.is_some();
     report.rule = order.map(|o| o.1);
+    report.layout = order.map(|o| o.2);
     let order = order.map_or([0, 1, 2, 3], |o| o.0);
     report.order = order;
     for (k, &spot) in order.iter().enumerate() {
@@ -906,7 +1031,9 @@ fn decode_at(
     // spoils them. It does not compare the texts read, which would be
     // choosing by them; a share measured wrong but under GLOW_MAX that
     // keeps the calibrations may still read worse.
-    if unglow_too && report.ordered {
+    // The glow is measured in the old calibration's slots, for the old
+    // code; the round's reader learns its own from its prefix.
+    if unglow_too && report.layout == Some(Layout::Calibration) {
         if let Some((shares, dark)) =
             glow(series, &states, &cals, report.order, sym)
         {
@@ -1137,10 +1264,12 @@ fn main() {
 fn run() -> Result<(), String> {
     const USAGE: &str =
         "usage: ledcam DIR OUT [--times FILE] [--fps F] [--symbol S] \
-         [--colour grey|red|green|blue] [--tile X0,Y0,X1,Y1] [--ring R] [--reach PART] [--verbose]";
+         [--colour grey|red|green|blue] [--tile X0,Y0,X1,Y1] [--ring R] [--reach PART] \
+         [--exposure S] [--verbose]";
     let args: Vec<String> = std::env::args().collect();
     let mut pos = Vec::new();
     let (mut times, mut fps, mut symbol) = (None, 30.0, 1.0 / 15.0);
+    let mut exposure: Option<f64> = None;
     let mut opt = track::Options::default();
     let mut i = 1;
     while i < args.len() {
@@ -1156,6 +1285,10 @@ fn run() -> Result<(), String> {
             }
             "--symbol" => {
                 symbol = positive("--symbol", args.get(i + 1))?;
+                i += 1;
+            }
+            "--exposure" => {
+                exposure = Some(positive("--exposure", args.get(i + 1))?);
                 i += 1;
             }
             "--colour" => {
@@ -1262,14 +1395,22 @@ fn run() -> Result<(), String> {
         }
     }
     println!("calibrations {}, symbol {:.4} s", r.calibrations, r.symbol);
-    if let Some(rule) = r.rule {
+    if let (Some(rule), Some(layout)) = (r.rule, r.layout) {
         println!(
-            "in order by the {} rule",
+            "in order by the {} rule, in the {} slots",
             match rule {
                 Rule::Strict => "strict",
                 Rule::Rise => "rise",
+            },
+            match layout {
+                Layout::Calibration => "old calibration's",
+                Layout::Prefix => "round's prefix's",
             }
         );
+    }
+    clear_out(Path::new(out))?;
+    if r.layout == Some(Layout::Prefix) {
+        return write_round(&series, r.symbol, exposure, Path::new(out));
     }
     if let Some(g) = &r.glow {
         // In line order: the share of line j's LED in line k's level.
@@ -1301,6 +1442,123 @@ fn run() -> Result<(), String> {
             l.lost,
             l.gaps
         );
+    }
+    Ok(())
+}
+
+/// The round's reader on the levels, in line order: prints what it read
+/// and writes each text, by its number `n`, to `OUT/text<n>.bin`, each
+/// place not read as zeros, and which places were read to
+/// `OUT/text<n>.places`.
+fn write_round(
+    series: &Series,
+    symbol: f64,
+    exposure: Option<f64>,
+    out: &Path,
+) -> Result<(), String> {
+    let exposure = exposure.unwrap_or_else(|| exposure_of(&series.times));
+    let rr = read_round(series, symbol, exposure, board_lit());
+    println!(
+        "the round of issue 2282: {} prefixes, {} symbols read, each \
+         picture taken as {exposure:.4} s",
+        rr.prefixes, rr.symbols
+    );
+    if rr.texts.is_empty() {
+        return Err("no group of the round was read".into());
+    }
+    if rr.texts.len() > 1 {
+        println!(
+            "the text changed in the video: {} texts, kept apart",
+            rr.texts.len()
+        );
+    }
+    // A text of one group beside one of more may be a group misread
+    // that passed under another number, not a text of its own.
+    let most = rr.texts.iter().map(read_of).max().unwrap_or(0);
+    for text in &rr.texts {
+        write_text(text, out)?;
+        if rr.texts.len() > 1 && read_of(text) == 1 && most > 1 {
+            println!(
+                "text {}: one group only, beside a text of {most}: it may be \
+                 a group misread, not a text",
+                text.number
+            );
+        }
+    }
+    let clashes: usize = rr.texts.iter().map(|t| t.clashes).sum();
+    if clashes > 0 {
+        return Err(format!(
+            "{clashes} places read with two different groups, past the end or \
+             with a second end: two texts of one number in the video, or a \
+             text of more than 16 groups"
+        ));
+    }
+    Ok(())
+}
+
+/// Removes the texts and lines of an earlier video in `out`, which would
+/// look like this one's: a board of either code may follow the other in
+/// one OUT, and `ledcam/read.sh` prints lines only where there is no text.
+fn clear_out(out: &Path) -> Result<(), String> {
+    let names = (0..4).flat_map(|n| {
+        [
+            format!("text{n}.bin"),
+            format!("text{n}.places"),
+            format!("line{n}.bin"),
+        ]
+    });
+    for name in names {
+        let f = out.join(name);
+        match std::fs::remove_file(&f) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{}: {e}", f.display())),
+        }
+    }
+    Ok(())
+}
+
+/// The groups of a text that were read.
+fn read_of(text: &Text) -> usize {
+    text.groups.iter().filter(|g| g.is_some()).count()
+}
+
+/// One text of the round: printed, and written as `write_round` says.
+fn write_text(text: &Text, out: &Path) -> Result<(), String> {
+    let (mut bytes, mut places) = (Vec::new(), String::new());
+    for (n, g) in text.groups.iter().enumerate() {
+        bytes.extend(g.unwrap_or_default());
+        places.push_str(&format!(
+            "{n} {}\n",
+            if g.is_some() { "read" } else { "missing" }
+        ));
+    }
+    let read = read_of(text);
+    println!(
+        "text {}: {read} of {} groups read, its end {}",
+        text.number,
+        text.groups.len(),
+        if text.end_known {
+            "in the video"
+        } else {
+            "not in the video: more may follow"
+        }
+    );
+    if text.clashes > 0 {
+        println!(
+            "text {}: {} places read with two different groups, past the end \
+             or with a second end: it may be two texts of one number",
+            text.number, text.clashes
+        );
+    }
+    let n = text.number;
+    for (name, data) in [
+        (format!("text{n}.bin"), bytes),
+        (format!("text{n}.places"), places.into_bytes()),
+    ] {
+        let f = out.join(name);
+        std::fs::write(&f, data)
+            .map_err(|e| format!("{}: {e}", f.display()))?;
     }
     Ok(())
 }

@@ -16,7 +16,13 @@
 //!   10 parity bits, the remainder of the data times x¹⁰ modulo `G`.
 //! - **Group:** 84 bits, cut into four blocks of 21 in order: the count
 //!   modulo 16 in 4 bits, the payload, high bit of each byte first, and
-//!   a CRC-16 over those 68 bits.
+//!   a CRC-16 over the text's number and those 68 bits.
+//! - **Text number:** 2 bits, counted up each time the text changes,
+//!   that go into the CRC before the count and are not sent. A reader
+//!   tries the four and takes the one the CRC agrees with, so that the
+//!   groups of two texts in one video are not put together as one. The
+//!   CRC runs from zero, so number 0 adds nothing: its groups are those
+//!   of the code without numbers.
 //! - **Spread:** symbol i of a group on LED k carries bit i of block
 //!   (k − i) mod 4, so that the symbols of one LED in a row, and the four
 //!   LEDs at one moment, each fall in four different blocks: a burst of
@@ -137,16 +143,33 @@ pub fn crc16(bits: impl IntoIterator<Item = bool>) -> u16 {
     !c
 }
 
+/// Text numbers: the 2 bits the CRC covers and the air does not carry.
+pub const NUMBERS: u8 = 4;
+
 /// What a group carries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Group {
+    /// The text's number, below `NUMBERS`: in the CRC, not sent.
+    pub number: u8,
     /// The count, modulo 16.
     pub count: u8,
     /// The bytes.
     pub payload: [u8; PAYLOAD],
 }
 
-/// The 68 bits the CRC covers, in order.
+/// The CRC over the text's number `number`, 2 bits high first, and then
+/// the group's 68 bits, `bits`.
+fn crc_with(number: u8, bits: &[bool]) -> u16 {
+    crc16(
+        (0..2)
+            .rev()
+            .map(|i| number >> i & 1 != 0)
+            .chain(bits.iter().copied()),
+    )
+}
+
+/// The 68 bits sent that the CRC covers, in order: the count and the
+/// payload.
 fn checked_bits(g: &Group) -> Vec<bool> {
     let mut v: Vec<bool> =
         (0..4).rev().map(|i| g.count >> i & 1 != 0).collect();
@@ -156,10 +179,14 @@ fn checked_bits(g: &Group) -> Vec<bool> {
     v
 }
 
-/// A group's four blocks.
+/// A group's four blocks. A number of `NUMBERS` or more, or a count of
+/// 16 or more, panics: either would be cut to its bits, and the group
+/// sent as another one.
 pub fn blocks(g: &Group) -> [u32; BLOCKS] {
+    assert!(g.number < NUMBERS, "a text number is 2 bits");
+    assert!(g.count < 16, "a count is 4 bits");
     let mut bits = checked_bits(g);
-    let c = crc16(bits.iter().copied());
+    let c = crc_with(g.number, &bits);
     bits.extend((0..16).rev().map(|i| c >> i & 1 != 0));
     std::array::from_fn(|b| {
         encode(
@@ -205,13 +232,21 @@ pub fn gather(lines: &[[bool; N]; 4]) -> [u32; BLOCKS] {
 pub enum Lost {
     /// A block with more than two bits wrong, as the decoder could tell.
     Block(usize),
-    /// The blocks decoded, but the CRC disagrees: a block was taken for
-    /// another word.
+    /// The blocks decoded, but the CRC disagrees under every text
+    /// number: a block was taken for another word.
     Crc,
 }
 
 /// A group read from the four LEDs' bits, after descrambling, with the
-/// bits put right in all.
+/// bits put right in all. Its text number is the first of the four the
+/// CRC agrees with.
+///
+/// Four tries cost four chances: a group with a block taken for another
+/// word passes, read wrong, if the CRC agrees under any of the four
+/// numbers, about 4 · 2⁻¹⁶ of such groups where the error is as good as
+/// random, against 2⁻¹⁶ for one. The number 0 alone keeps what the
+/// polynomial's choice bought; `the_crc_choice_on_a_million_groups`
+/// counts both.
 pub fn read_group(
     table: &[u32],
     lines: &[[bool; N]; 4],
@@ -228,13 +263,16 @@ pub fn read_group(
             .iter()
             .fold(0u32, |a, &x| a << 1 | x as u32)
     };
-    let g = Group {
+    let mut g = Group {
+        number: 0,
         count: take(0, 4) as u8,
         payload: std::array::from_fn(|i| take(4 + 8 * i, 8) as u8),
     };
-    if crc16(checked_bits(&g)) != take(68, 16) as u16 {
-        return Err(Lost::Crc);
-    }
+    let sent = take(68, 16) as u16;
+    let checked = checked_bits(&g);
+    g.number = (0..NUMBERS)
+        .find(|&n| crc_with(n, &checked) == sent)
+        .ok_or(Lost::Crc)?;
     Ok((g, fixed))
 }
 
@@ -339,6 +377,17 @@ pub fn receive(
 mod tests {
     use super::*;
 
+    /// A text number past its 2 bits is refused, not cut to them.
+    #[test]
+    #[should_panic(expected = "a text number is 2 bits")]
+    fn a_number_past_two_bits_panics() {
+        blocks(&Group {
+            number: NUMBERS,
+            count: 0,
+            payload: [0; PAYLOAD],
+        });
+    }
+
     /// A small generator of test data, so that the tests need no crate.
     struct Lcg(u64);
     impl Lcg {
@@ -354,6 +403,7 @@ mod tests {
     fn group(n: u32) -> Group {
         let mut r = Lcg(n as u64 + 1);
         Group {
+            number: 0,
             count: (n % 16) as u8,
             payload: std::array::from_fn(|_| r.next() as u8),
         }
@@ -792,6 +842,7 @@ mod compare {
         for _ in 0..PERIODS {
             let groups: Vec<Group> = (0..EVERY / N)
                 .map(|n| Group {
+                    number: 0,
                     count: (n % 16) as u8,
                     payload: std::array::from_fn(|_| r.next() as u8),
                 })
@@ -941,11 +992,44 @@ mod compare {
         }
     }
 
+    /// The text number costs nothing on the air and changes nothing at
+    /// number 0: its CRC is the plain one, and a group of each number
+    /// reads back with its own number, its bytes whole.
+    #[test]
+    fn each_text_number_reads_back_and_zero_is_the_plain_code() {
+        let table = syndromes();
+        for n in 0..64u32 {
+            let g = Group {
+                number: 0,
+                count: (n % 16) as u8,
+                payload: std::array::from_fn(|i| {
+                    (n * 37 + i as u32 * 11) as u8
+                }),
+            };
+            let bits = checked_bits(&g);
+            assert_eq!(crc_with(0, &bits), crc16(bits.iter().copied()));
+            for number in 0..NUMBERS {
+                let h = Group { number, ..g };
+                let lines = spread(&blocks(&h));
+                assert_eq!(
+                    read_group(&table, &lines),
+                    Ok((h, 0)),
+                    "{n} {number}"
+                );
+            }
+        }
+    }
+
     /// The CRC's choice measured: a million groups at 3 % flips, each
     /// group's four blocks given the same errors under CCITT's 0x1021
     /// (from all ones) and under this code's CRC, and the groups that
     /// either lets through with wrong bytes counted. About five are
-    /// expected with 0x1021 and next to none with this one. Run by hand:
+    /// expected with 0x1021 and next to none with this one. Also counted:
+    /// with the reader's four tries of the text number, the groups that
+    /// pass under another number than the true one, near 3 · 2⁻¹⁶ of
+    /// those that reach the CRC with a block taken for another word. They
+    /// do not spoil the text, which is read under its own number, but
+    /// show as a second text of one group. Run by hand:
     ///   bazel test //lib/parts:parts_test --test_output=all
     ///     --test_arg=--ignored --test_arg=crc_choice
     #[test]
@@ -966,10 +1050,16 @@ mod compare {
         let table = syndromes();
         let mut r = Rng(77);
         let mut wrong = [0usize; 2];
+        // Ours with the reader's four tries of the text number: the
+        // groups that pass under the true number, 0, which spoil the
+        // text, and those that pass under another only, which show as a
+        // second text of their own.
+        let mut wrong_other = 0usize;
         let mut reached = [0usize; 2];
         let groups = 1_000_000;
         for _ in 0..groups {
             let g = Group {
+                number: 0,
                 count: (r.next() & 15) as u8,
                 payload: std::array::from_fn(|_| r.next() as u8),
             };
@@ -1010,16 +1100,22 @@ mod compare {
                     continue;
                 }
                 reached[v] += 1;
-                if crc(&back[..68])
-                    == back[68..].iter().fold(0u16, |a, &x| a << 1 | x as u16)
-                {
+                let sent =
+                    back[68..].iter().fold(0u16, |a, &x| a << 1 | x as u16);
+                if crc(&back[..68]) == sent {
                     wrong[v] += 1;
+                }
+                if v == 1
+                    && crc(&back[..68]) != sent
+                    && (1..NUMBERS).any(|n| crc_with(n, &back[..68]) == sent)
+                {
+                    wrong_other += 1;
                 }
             }
         }
         println!(
-            "a million groups at 3 %: reached the CRC with a block taken for another word: CCITT {}, ours {}; read WRONG: CCITT {}, ours {}",
-            reached[0], reached[1], wrong[0], wrong[1]
+            "a million groups at 3 %: reached the CRC with a block taken for another word: CCITT {}, ours {}; read WRONG: CCITT {}, ours {}; with the four text numbers tried, ours under the true number {} (in the text), under another only {} (a second text)",
+            reached[0], reached[1], wrong[0], wrong[1], wrong[1], wrong_other
         );
         assert!(wrong[1] <= wrong[0], "ours let more through than CCITT");
     }
