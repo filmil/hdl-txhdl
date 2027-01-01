@@ -47,6 +47,25 @@ rust_test(
     edition = "2021",
 )
 
+# Between a half of a cut design and the link to the other board: it starts the
+# half, and stops it for good when the link has fallen (issue 2386).
+rust_library(
+    name = "cut_gate",
+    srcs = ["cut_gate.rs"],
+    edition = "2021",
+    proc_macro_deps = ["//lib:txhdl_macros"],
+    deps = [
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
+
+rust_test(
+    name = "cut_gate_test",
+    crate = ":cut_gate",
+    edition = "2021",
+)
+
 # What LED 4 tells a phone about the build when the Ethernet says nothing
 # (issue 2258): the watch on each bus, the state, and the line.
 rust_library(
