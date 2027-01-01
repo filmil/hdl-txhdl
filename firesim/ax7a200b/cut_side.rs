@@ -97,6 +97,11 @@ impl<B: Clock> Unit for CutJoint<B> {
 /// Towards the half all is wires, its control port and its two streams, so
 /// nothing lies between that could keep a word, or half an access, over the
 /// half's reset.
+///
+/// The half's control port may not say that it has an answer because of what
+/// is offered to it in the same clock: an answer there ends the time of the
+/// access, and with it the offer, so the two would make a loop. FireSim's port
+/// says it from registers alone.
 #[derive(Trace)]
 pub struct CutSide<
     Times: LinkConfig,
@@ -254,6 +259,7 @@ mod tests {
     use super::*;
     use cut_gate::{gate_regs, BROKEN, END, GO, HELD, HOLD};
     use std::cell::{Cell, RefCell};
+    use std::collections::BTreeSet;
     use std::future::Future;
     use std::pin::Pin;
     use std::rc::Rc;
@@ -665,5 +671,34 @@ mod tests {
         );
         assert!(v.contains("module cut_side"), "{v}");
         assert!(v.contains("clk_a") && v.contains("clk_b"));
+    }
+
+    /// What goes from the half back to it within one clock is its simulator's
+    /// answer alone, which ends the time of an access and with it the offer of
+    /// one. Nothing goes from a stream into another, or into the reset.
+    ///
+    /// The list has the paths to what is offered, `valid` and the data. It has
+    /// none that goes to a `ready` or comes from one, so of those it says
+    /// nothing.
+    #[test]
+    fn the_paths_within_a_clock_are_these() {
+        let side = CutSide::<Short, 0xc0, 5_000_000, 23, ClkA, ClkB>::lowered(
+            "cut_side",
+        );
+        let edge = ["sim_", "from_half", "to_half", "half_reset"];
+        let at = |p: &str| edge.iter().any(|e| p.starts_with(e));
+        let paths: Vec<String> = side
+            .comb_paths()
+            .iter()
+            .filter(|(from, to)| at(from) && at(to))
+            .map(|(from, to)| format!("{from} {to}"))
+            .collect();
+        let mut want = Vec::new();
+        for from in ["sim_b", "sim_r"] {
+            for to in ["sim_aw", "sim_ar", "sim_w"] {
+                want.push(format!("{from} {to}"));
+            }
+        }
+        assert_eq!(BTreeSet::from_iter(paths), BTreeSet::from_iter(want));
     }
 }
