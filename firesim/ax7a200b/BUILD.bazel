@@ -104,6 +104,56 @@ rust_test(
     edition = "2021",
 )
 
+# All that a board has beside its half of a cut design, joined: the board's
+# registers, the control port, the gate and the link (issue 2387).
+rust_library(
+    name = "cut_side",
+    srcs = ["cut_side.rs"],
+    edition = "2021",
+    proc_macro_deps = ["//lib:txhdl_macros"],
+    deps = [
+        ":board_regs",
+        ":cut_gate",
+        ":cut_port",
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
+
+rust_test(
+    name = "cut_side_test",
+    crate = ":cut_side",
+    edition = "2021",
+)
+
+# The Verilog of `cut_side` for each half, at the board's numbers.
+rust_binary(
+    name = "cut_netlist",
+    srcs = ["cut_netlist.rs"],
+    edition = "2021",
+    deps = [
+        ":cut_side",
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
+
+[genrule(
+    name = "cut_side_" + half + "_v",
+    outs = ["cut_side_" + half + ".v"],
+    cmd = "$(location :cut_netlist) " + half + " > $@",
+    tools = [":cut_netlist"],
+    visibility = ["//firesim/ax7a200b/counter:__pkg__"],
+) for half in [
+    "base",
+    "half",
+]]
+
+exports_files(
+    ["cut_half.v"],
+    visibility = ["//firesim/ax7a200b/counter:__pkg__"],
+)
+
 # The Verilog of `board_led` and `bus_watch`, at the board's numbers.
 rust_binary(
     name = "status_netlist",

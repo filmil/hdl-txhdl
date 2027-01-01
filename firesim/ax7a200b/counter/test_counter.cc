@@ -9,6 +9,8 @@
 //                    are true only then are compared as well
 //   +nopause         no time is spent on the script's pauses, for a simulation,
 //                    whose clock stops with the host
+//   +strict          the run ends with 1 at the first value that is wrong, for
+//                    one that something else will end
 //   +speed=<n>       then one step of n cycles, timed
 //   +late            the design is cut in two, with a starting token in each
 //                    half (issue 2245): what is wanted is worked out here for
@@ -82,6 +84,8 @@ public:
         fresh = true;
       } else if (a == "+nopause") {
         pauses = false;
+      } else if (a == "+strict") {
+        strict = true;
       } else if (a == "+late") {
         late = true;
       } else if (a == "+wrong") {
@@ -172,6 +176,10 @@ public:
           }
           if (!to_be_wrong)
             expect(false, nullptr);
+          // At once, with no access more: who looks at this run from outside
+          // could else end it on its way to its end.
+          if (strict)
+            std::_Exit(1);
         }
       }
     }
@@ -227,6 +235,7 @@ private:
   std::string script;
   uint32_t speed = 0, how_many = 0;
   bool fresh = false, pauses = true, late = false, to_be_wrong = false;
+  bool strict = false;
   bool settled = true;
 };
 

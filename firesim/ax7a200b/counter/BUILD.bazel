@@ -572,7 +572,115 @@ test_suite(
         "cut_" + case[0] + "_test"
         for case in _CUT_CASES + _LOST_CASES
     ] + [
+        "cut_boards_test",
         "pair_sim_test",
         "through_sim_test",
+    ],
+)
+
+# The pair over two boards (issue 2387): each half with all that stands beside
+# it on its board, as Verilog, and the host's programs, which speak to the
+# boards over a socket. The cable is pulled in eight runs, and the one after them
+# has to be right from its beginning to its end. It takes some 15 seconds.
+[genrule(
+    name = "cut_half_" + half + "_v",
+    srcs = ["//firesim/ax7a200b:cut_half.v"],
+    outs = ["cut_half_" + half + ".v"],
+    cmd = "sed 's/^module cut_half /module cut_half_" + half + " /' $< > $@",
+) for half in [
+    "base",
+    "half",
+]]
+
+[verilog_library(
+    name = "board_" + half + "_sim_v",
+    srcs = [
+        "bufgce.v",
+        ":cut_half_" + half + ".v",
+        ":pair_" + half + "/FireSim-generated.sv",
+        "//firesim/ax7a200b:cut_side_" + half + "_v",
+    ] + boxes,
+    top_module = "cut_half_" + half,
+) for half, boxes in [
+    ("base", [
+        "cut_out.v",
+        "near_box.v",
+        ":near_v",
+    ]),
+    ("half", [
+        "far_box.v",
+        ":far_v",
+    ]),
+]]
+
+[verilator_cc_library(
+    name = "board_" + half + "_verilated",
+    copts = ["-Wno-sign-compare"],
+    module = ":board_" + half + "_sim_v",
+    timing = False,
+    vopts = ["-Wno-fatal"],
+) for half in [
+    "base",
+    "half",
+]]
+
+[cc_binary(
+    name = "pair_" + half + "_asks",
+    testonly = True,
+    srcs = [
+        "ask.h",
+        "simif_ask.cc",
+        host,
+        "@firesim_target//:sim/midas/src/main/cc/entry.cc",
+        "@firesim_target//:sim/midas/src/main/cc/main.cc",
+        "@firesim_target//:sim/src/main/cc/midasexamples/TestHarness.cc",
+    ],
+    copts = [
+        "-std=c++20",
+        "-DFIRESIM",
+        "-Wno-unused-variable",
+    ],
+    deps = [
+        ":pair_" + half + "_const",
+        "@firesim_target//:examples_driver_hdrs",
+        "@firesim_target//:midas_bridges",
+    ],
+) for half, host in [
+    ("base", "test_counter.cc"),
+    ("half", "test_half.cc"),
+]]
+
+# It begins with a reset of the design. The half's reset empties FireSim's own
+# parts and leaves the design's registers as the run before has left them.
+genrule(
+    name = "boards_script",
+    outs = ["boards_script.txt"],
+    cmd = "$(location :counter) pair-script 2000 again > $@",
+    tools = [":counter"],
+)
+
+cc_test(
+    name = "cut_boards_test",
+    size = "medium",
+    srcs = [
+        "ask.h",
+        "cut_boards.cc",
+    ],
+    args = [
+        "$(rootpath :pair_base_asks)",
+        "$(rootpath :pair_half_asks)",
+        "+script=$(rootpath boards_script.txt)",
+        "+nopause",
+        "+strict",
+    ],
+    copts = ["-std=c++20"],
+    data = [
+        "boards_script.txt",
+        ":pair_base_asks",
+        ":pair_half_asks",
+    ],
+    deps = [
+        ":board_base_verilated",
+        ":board_half_verilated",
     ],
 )
