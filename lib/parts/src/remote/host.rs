@@ -220,7 +220,14 @@ impl Unit for LiteMaster {
 ///
 /// `DEV` is the device number, which every ask this accepts must carry
 /// and every answer it sends carries, as for
-/// [`RemoteLink`](super::eth::RemoteLink).
+/// [`RemoteLink`](super::eth::RemoteLink). Boards on one switch need
+/// numbers of their own, or each performs the other's asks (issue 2376).
+///
+/// An answer goes to the address that the last ask came from, and comes
+/// from `02:00:00:00:00:DEV`, so a program can send its asks there and a
+/// switch keeps both off its other ports. The link serves one program at
+/// a time: if two ask at once, an answer may go to the one that asked
+/// later, and the other asks again.
 #[derive(Trace, Default)]
 pub struct HostLink<const DEV: usize> {
     /// Which byte of the frame coming in is next. It stops at 63
@@ -231,6 +238,10 @@ pub struct HostLink<const DEV: usize> {
     /// Whether a byte of the frame coming in has said it is not this
     /// device's ask. Held the polarity round, as `RemoteLink`'s is.
     pub alien: Reg<Bit>,
+    /// The address that the frame coming in is from, as its bytes arrive.
+    pub in_from: Reg<U<48>>,
+    /// Who asked last, by the last whole ask: answers go there.
+    pub asker: Reg<U<48>>,
     /// The ask as its bytes arrive.
     pub in_tag: Reg<U<8>>,
     /// Whether it is a write.
@@ -245,6 +256,9 @@ pub struct HostLink<const DEV: usize> {
     pub sending: Reg<Bit>,
     /// Which byte of it goes next.
     pub at: Reg<U<6>>,
+    /// The address that the answer being sent goes to. It is kept apart from
+    /// the asker's, which may change while the frame goes out.
+    pub out_to: Reg<U<48>>,
     /// The answer being sent.
     pub out_tag: Reg<U<8>>,
     /// The tag of the ask it answers.
@@ -256,22 +270,27 @@ pub struct HostLink<const DEV: usize> {
 }
 // end{linkstate}
 
-/// The byte at `at` of the frame that carries an answer to a program.
+/// The byte at `at` of the frame that carries an answer to a program, to the
+/// address `to`.
 #[lower]
 fn answer_byte(
     at: U<6>,
+    to: U<48>,
     dev: U<8>,
     tag: U<8>,
     asked: U<8>,
     data: U<32>,
     err: Bit,
 ) -> U<8> {
-    let ff = U::<8>::from(0xffu8);
     let zero = U::<8>::from(0u8);
     select!(at.raw() => {
-        // To every port, since the design does not know where the
-        // program is; on a cable to one machine that is the machine.
-        0..=5 => ff,
+        // The first byte of an address is its highest.
+        0 => to.slice::<40, 8>(),
+        1 => to.slice::<32, 8>(),
+        2 => to.slice::<24, 8>(),
+        3 => to.slice::<16, 8>(),
+        4 => to.slice::<8, 8>(),
+        5 => to.slice::<0, 8>(),
         6 => U::<8>::from(0x02u8),
         7..=10 => zero,
         11 => dev,
@@ -332,6 +351,7 @@ impl<const DEV: usize> Unit for HostLink<DEV> {
             let _ = back.recv_if(take);
             let byte = answer_byte(
                 at,
+                self.out_to.get(),
                 dev,
                 self.out_tag.get(),
                 self.out_asked.get(),
@@ -340,11 +360,15 @@ impl<const DEV: usize> Unit for HostLink<DEV> {
             );
             let put = sending & tx.ready();
             let last = at == FRAME_LEN - 1;
+            let in_from = (6..=11).contains(&got.raw());
             with!(self <= {
                 took & !inb.last & (got != 63) ? got: got + 1,
                 took & inb.last ? got: 0,
                 took & bad ? alien: Bit::One,
                 took & inb.last ? alien: Bit::Zero,
+                took & in_from ? in_from:
+                    self.in_from.get().slice::<0, 40>().concat::<_, 48>(value),
+                asking ? asker: self.in_from.get(),
                 took & (got == 16) ? in_tag: value,
                 took & (got == 17) ? in_write: value.bit(0),
                 took & (got == 18) ? in_addr:
@@ -372,7 +396,8 @@ impl<const DEV: usize> Unit for HostLink<DEV> {
                 took & (got == 25) ? in_data:
                     self.in_data.get().slice::<8, 24>().concat::<_, 32>(value),
                 took & (got == 26) ? in_strb: value.slice::<0, 4>(),
-                take ? { sending: Bit::One, at: 0, out_tag: ah.tag,
+                take ? { sending: Bit::One, at: 0,
+                         out_to: self.asker.get(), out_tag: ah.tag,
                          out_asked: ah.asked, out_data: ah.data,
                          out_err: ah.err },
                 put & !last ? at: at + 1,
@@ -590,10 +615,21 @@ mod tests {
         frames: &[Vec<u8>],
         gap: usize,
     ) -> (Vec<(u8, u8, u32, bool)>, usize) {
+        let (sent, writes) = on_a_wire::<5>(frames, gap, 1);
+        (sent.iter().filter_map(|f| answer_of(f)).collect(), writes)
+    }
+
+    /// The same for the device `DEV`, with each frame that it sends whole. The
+    /// wire takes a byte of those in every `slow`th cycle.
+    fn on_a_wire<const DEV: usize>(
+        frames: &[Vec<u8>],
+        gap: usize,
+        slow: usize,
+    ) -> (Vec<Vec<u8>>, usize) {
         let (host, per) = link::<LitePort![ADDR = 32, DATA = 32, STRB = 4]>();
         let (in_tx, in_rx) = chan::<EthByte, DefaultClock>();
         let (out_tx, out_rx) = chan::<EthByte, DefaultClock>();
-        let mut bridge = HostBridge::<5>::default();
+        let mut bridge = HostBridge::<DEV>::default();
         let writes = Rc::new(RefCell::new(0usize));
         let wcount = writes.clone();
         let memory = async move {
@@ -623,10 +659,10 @@ mod tests {
                 bytes.push((*b, i == f.len() - 1));
             }
         }
-        let mut answers = Vec::new();
+        let mut sent = Vec::new();
         let mut cur: Vec<u8> = Vec::new();
         let (mut i, mut idle) = (0, 0);
-        for _ in 0..(bytes.len() + gap * frames.len() + 2000) {
+        for cycle in 0..(bytes.len() + gap * frames.len() + 2000) {
             if idle > 0 {
                 idle -= 1;
             } else if i < bytes.len() && in_tx.ready().to_bool() {
@@ -640,19 +676,132 @@ mod tests {
                     idle = gap;
                 }
             }
-            if let Some(b) = out_rx.recv() {
+            let taken = (cycle % slow == 0).then(|| out_rx.recv()).flatten();
+            if let Some(b) = taken {
                 cur.push(b.data.raw() as u8);
                 if b.last.to_bool() {
-                    if let Some(a) = answer_of(&cur) {
-                        answers.push(a);
-                    }
-                    cur.clear();
+                    sent.push(std::mem::take(&mut cur));
                 }
             }
             sim.cycle();
         }
         let n = *writes.borrow();
-        (answers, n)
+        (sent, n)
+    }
+
+    /// `f`, sent from the host whose address ends with `from`.
+    fn from_host(mut f: Vec<u8>, from: u8) -> Vec<u8> {
+        f[6..12].copy_from_slice(&[0x00, 0x1b, 0x21, 0xa4, 0xc5, from]);
+        f
+    }
+
+    /// Where a frame goes, and from where, by its first twelve bytes.
+    fn to_and_from(f: &[u8]) -> ([u8; 6], [u8; 6]) {
+        let of = |k: usize| f[k..k + 6].try_into().expect("six bytes");
+        (of(0), of(6))
+    }
+
+    /// Two boards on one switch hear the same frames. Each performs the asks
+    /// with its own number alone, and answers them alone (issue 2376).
+    #[test]
+    fn two_devices_on_one_wire_take_their_own_asks() {
+        let frames = [
+            ask_frame(5, 1, true, 0x40, 0x11),
+            ask_frame(6, 1, true, 0x40, 0x22),
+            ask_frame(6, 2, false, 0x40, 0),
+            ask_frame(5, 2, false, 0x40, 0),
+        ];
+        let (five, five_writes) = on_a_wire::<5>(&frames, 200, 1);
+        let (six, six_writes) = on_a_wire::<6>(&frames, 200, 1);
+        assert_eq!((five_writes, six_writes), (1, 1));
+        let told = |sent: &[Vec<u8>]| -> Vec<_> {
+            sent.iter().filter_map(|f| answer_of(f)).collect()
+        };
+        assert_eq!(told(&five), [(5, 1, 0, false), (5, 2, 0x11, false)]);
+        assert_eq!(told(&six), [(6, 1, 0, false), (6, 2, 0x22, false)]);
+        assert_eq!(to_and_from(&five[0]).1, [2, 0, 0, 0, 0, 5]);
+        assert_eq!(to_and_from(&six[0]).1, [2, 0, 0, 0, 0, 6]);
+    }
+
+    /// An answer goes to the address that the ask came from, also when two
+    /// hosts ask in turn, and not to one whose ask was for another device.
+    #[test]
+    fn an_answer_goes_to_who_asked() {
+        let host = |k: u8| [0x00, 0x1b, 0x21, 0xa4, 0xc5, k];
+        let (sent, _) = on_a_wire::<5>(
+            &[
+                from_host(ask_frame(5, 1, true, 0x40, 0x11), 1),
+                from_host(ask_frame(5, 2, false, 0x40, 0), 2),
+                from_host(ask_frame(5, 3, false, 0x40, 0), 1),
+                from_host(ask_frame(6, 4, false, 0x40, 0), 2),
+            ],
+            200,
+            1,
+        );
+        let to: Vec<_> = sent.iter().map(|f| to_and_from(f).0).collect();
+        assert_eq!(to, [host(1), host(2), host(1)]);
+    }
+
+    /// On a switch a frame for the other board comes at any moment, also from
+    /// another host, between an ask and its answer. The answer still goes to
+    /// who asked. The wire is slow here, so the second answer waits for the
+    /// first while the frame for the other device comes.
+    #[test]
+    fn a_frame_for_the_other_device_does_not_take_the_answer() {
+        let (sent, _) = on_a_wire::<5>(
+            &[
+                from_host(ask_frame(5, 1, true, 0x40, 0x11), 1),
+                from_host(ask_frame(5, 2, false, 0x40, 0), 2),
+                from_host(ask_frame(6, 9, false, 0x40, 0), 3),
+            ],
+            12,
+            8,
+        );
+        let told: Vec<_> = sent.iter().filter_map(|f| answer_of(f)).collect();
+        assert_eq!(told, [(5, 1, 0, false), (5, 2, 0x11, false)]);
+        let to: Vec<_> = sent.iter().map(|f| to_and_from(f).0[5]).collect();
+        assert_eq!(to, [1, 2]);
+    }
+
+    /// The link looks at the number and not at the destination, so an ask to
+    /// every port, as drivers from before issue 2376 send it, is served as one
+    /// to the device's own address is.
+    #[test]
+    fn an_ask_to_every_port_is_served_too() {
+        let to_all = ask_frame(5, 1, true, 0x40, 0x11);
+        assert_eq!(to_all[..6], [0xff; 6]);
+        let mut to_one = ask_frame(5, 2, false, 0x40, 0);
+        to_one[..6].copy_from_slice(&[2, 0, 0, 0, 0, 5]);
+        let (sent, writes) = on_a_wire::<5>(&[to_all, to_one], 200, 1);
+        let told: Vec<_> = sent.iter().filter_map(|f| answer_of(f)).collect();
+        assert_eq!(told, [(5, 1, 0, false), (5, 2, 0x11, false)]);
+        assert_eq!(writes, 1);
+        for f in &sent {
+            assert_eq!(to_and_from(f).0, [2, 0, 0, 0, 0, 0x10]);
+        }
+    }
+
+    /// An ask that comes while an answer goes out does not change where that
+    /// answer goes, in whatever cycle it comes. The wire takes a byte in every
+    /// third cycle, so that answers wait and asks end in the middle of them.
+    #[test]
+    fn an_address_is_never_made_of_two() {
+        let hosts = [[0x10; 6], [0x2e; 6]];
+        for gap in 0..70 {
+            let asks: Vec<_> = (0..8)
+                .map(|k| {
+                    let mut f = ask_frame(5, k + 1, false, 0x40, 0);
+                    f[6..12].copy_from_slice(&hosts[k as usize % 2]);
+                    f
+                })
+                .collect();
+            let (sent, _) = on_a_wire::<5>(&asks, gap, 3);
+            assert!(!sent.is_empty(), "no answer at a gap of {gap}");
+            for f in &sent {
+                let (to, _) = to_and_from(f);
+                assert!(hosts.contains(&to), "{to:x?} at a gap of {gap}");
+            }
+        }
     }
 
     #[test]

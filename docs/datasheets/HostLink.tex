@@ -38,8 +38,8 @@ of its own here: its ports are \code{HostLink}'s \code{rx} and
 Parameter & Meaning \\
 \midrule
 \code{DEV} & The device number, which every ask this accepts must carry
-and every answer it sends carries, as for \code{RemoteLink}. The tables
-use 5, as \code{ex\_hostlink} and \code{//firesim/ax7a200b} do. \\
+and every answer it sends carries, as for \code{RemoteLink}. Two boards
+on one switch need two numbers. The tables use 5, as \code{ex\_hostlink} and \code{//firesim/ax7a200b} do. \\
 \bottomrule
 \end{tabular}
 \end{center}
@@ -54,8 +54,8 @@ frame; \code{RemoteLink}'s layout.
 \toprule
 Bytes & Field & What \\
 \midrule
-0 to 5 & destination & Broadcast on an answer, since the design does
-not know where the program is. \\
+0 to 5 & destination & Not looked at on an ask. An answer goes to the
+address that the last whole ask came from. \\
 6 to 11 & source & \code{02:00:00:00:00:\textit{dev}} on an answer. \\
 12 to 13 & type & \code{0x88b5}. \\
 14 & kind & \code{0x02} asks, \code{0x82} answers. \\
@@ -100,12 +100,24 @@ real ask always has them. With no room on
 and its 27 bytes leave a byte per cycle that \code{tx} has room,
 spelled from registers by \code{at} rather than kept in a buffer.
 \item Taking asks and sending answers are independent.
+\item The source of the frame coming in is held in \code{in\_from}, that
+of the last ask passed on in \code{asker}, and the address of the answer
+going out in \code{out\_to}, 48 bits each. The last is copied as the
+answer starts, so an ask that ends in the middle of an answer does not
+change the address under it.
+\item The unit serves one program at a time. If two
+ask at once, the answer to one may go to the other, whose ask ended
+later; the one that hears nothing asks again.
+\item An answer that comes in the very clock of its ask goes to the asker
+before. Behind a channel that cannot be, as a word takes a clock at the least
+to pass one. A design that joins the ports by wires needs a register on the
+way.
 \end{itemize}
 
 \subsection*{Verification}
 
 \begin{itemize}
-\item Sixteen tests in \code{lib/parts/src/remote/host.rs}, in
+\item Twenty-one tests in \code{lib/parts/src/remote/host.rs}, in
 \code{//lib/parts:parts\_test}, run \code{HostLink<5>} and
 \code{LiteMaster} with a memory on the bus. Among them:
 \code{frames\_that\_are\_not\_this\_devices\_asks\_are\_ignored} sends
@@ -117,6 +129,9 @@ short; \code{a\_long\_frame\_of\_another\_kind\_is\_ignored} hides an
 ask's header past byte 64 of another protocol's frame; and
 \code{the\_bridge\_is\_the\_two\_units\_joined} sends the same asks
 through \code{HostBridge}.
+\code{two\_devices\_on\_one\_wire\_take\_their\_own\_asks} has units
+numbered 5 and 6 hear the same frames, and
+\code{an\_answer\_goes\_to\_who\_asked} has two hosts ask in turn.
 \item \code{//lib/examples:ex\_hostlink} runs a program's asks over a
 wire, and the build simulates the three netlists against that run under
 nvc and Verilator, among them\newline
