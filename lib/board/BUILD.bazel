@@ -3,6 +3,7 @@
 # lowered from Rust because they are about clocks and pads rather than
 # about what the design computes, and that more than one area needs.
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_rust//rust:defs.bzl", "rust_test")
 load("@rules_verilator//verilator:defs.bzl", "verilator_cc_library")
 load("@rules_verilog//verilog:defs.bzl", "verilog_library")
 
@@ -61,6 +62,21 @@ filegroup(
         "gtp_ends.v",
         ":gtp_pair",
     ],
+)
+
+# The bit error test sets the same transceivers. This compares the
+# attributes and the tied pins of both, and wants a reason for each that
+# differs.
+rust_test(
+    name = "gtp_lists_test",
+    srcs = ["tests/gtp_lists.rs"],
+    compile_data = [
+        "gtp_lane.v",
+        "gtp_pair.v",
+        "//sfp:board/bit_errors_lane.v",
+        "//sfp:board/sfp_bit_errors_top.v",
+    ],
+    edition = "2021",
 )
 
 # chan_cdc's resets, released in either order and alone (issue 1325), and how
