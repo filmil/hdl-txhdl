@@ -12,10 +12,14 @@
 //!
 //! | from | what |
 //! |---|---|
-//! | `0x0000_0000` | the simulator's control space, 32 MB |
+//! | `0x0000_0000` | the simulator's control space |
 //! | `0x4000_0000` | the gate, `gate_regs` |
 //! | `0x6000_0000` | the control port's own word |
 //! | `0x8000_0000` | the board's own registers |
+//!
+//! All below `0x4000_0000` goes to the simulator, whose control space is the
+//! first 32 MB of it. An address that it does not have gets no answer, and then
+//! its side is dead until the half's next reset.
 //!
 //! Each access waits for the one before, so for one to the simulator that is
 //! not answered up to the time of the control port, `WAIT`. The host's patience
@@ -38,8 +42,12 @@ pub type Word = U<256, 2>;
 /// The two wires of the gate that go further than to a neighbour.
 ///
 /// The end of a session crosses to the link's clock in two registers. It is a
-/// level, high until the host holds the half, so no edge of it can be missed.
-/// The half's reset is a register of the gate's; it goes out as it is.
+/// level, high until the host holds the half. A host that holds it at once can
+/// take the end back before the link has seen it, so it reads the link as down
+/// first. If it does not, the gate still starts no second run in the session.
+///
+/// The half's reset comes from a register of the gate's. In the netlist it goes
+/// out as a wire, and in Rust's run a clock later.
 #[derive(Trace)]
 pub struct CutJoint<BoardClock: Clock> {
     /// The end of the session, caught once.
@@ -303,6 +311,10 @@ mod tests {
         cut: Cell<bool>,
         /// The simulators do not answer.
         stuck: Cell<bool>,
+        /// One that stands still takes the address of a write, not its word.
+        split: Cell<bool>,
+        /// The last write that a simulator took, its address and its word.
+        wrote: Cell<Option<(u32, u32)>>,
         /// The run that a half begins when it leaves its reset.
         run: Cell<u64>,
         /// The words that a half has taken in its run.
@@ -350,9 +362,15 @@ mod tests {
                     });
                 }
                 if bus.aw.peek().is_some() && bus.w.peek().is_some() {
-                    let _ = (bus.aw.recv(), bus.w.recv());
+                    let (aw, w) = (bus.aw.recv(), bus.w.recv());
+                    let wrote = aw.zip(w).map(|(aw, w)| {
+                        (aw.addr.raw() as u32, w.data.raw() as u32)
+                    });
+                    world.wrote.set(wrote);
                     bus.b.send(LiteB { resp: Resp::Okay });
                 }
+            } else if world.split.get() {
+                let _ = bus.aw.recv();
             }
             if run == 0 {
                 (run, sent) = (world.run.get(), 0);
@@ -647,6 +665,36 @@ mod tests {
         assert_eq!(b.whole(), [1; 2]);
         assert_eq!(b.read(0, 0x40), !0x40);
         assert_eq!(b.read(0, OWN), 0x1_0000, "alive again");
+    }
+
+    /// A write is on its way to the simulator when the link falls: it is
+    /// answered, or the simulator stands still, with nothing of it taken or
+    /// with its address alone. None of it is there in the next run.
+    #[test]
+    fn a_write_on_its_way_at_the_fall_is_told_and_is_gone() {
+        for (stuck, split) in [(false, false), (true, false), (true, true)] {
+            let mut b = Bench::new();
+            b.start();
+            b.runs();
+            b.world.stuck.set(stuck);
+            b.world.split.set(split);
+            b.world.asked[0].set(Some((0x44, Some(7))));
+            b.steps(6);
+            assert_eq!(b.world.said.get(), None, "it is still on its way");
+            b.world.cut.set(true);
+            b.until("an answer", |b| b.world.said.get().is_some());
+            assert_eq!(b.world.said.take(), Some((0, !stuck)));
+            b.until("both know", |b| (0..2).all(|e| b.state(e) == BROKEN));
+            assert_eq!(b.whole(), [0; 2]);
+            b.world.cut.set(false);
+            b.world.stuck.set(false);
+            b.start();
+            b.runs();
+            assert!(b.access(0, 0x48, Some(9)).1);
+            assert_eq!(b.world.wrote.get(), Some((0x48, 9)));
+            assert_eq!(b.read(0, 0x40), !0x40);
+            assert_eq!(b.whole(), [1; 2]);
+        }
     }
 
     /// The word to end the session crosses to the link's clock at one board,
