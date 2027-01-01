@@ -35,8 +35,16 @@ impl Clock for Line {
 /// the bridge takes the next when the step before is done; the program asks
 /// for a step only then. So neither the length of a step nor that of the cable
 /// is in this time. A program that asked for three steps without waiting
-/// would be held for the first. Another design's bridges need the same look.
-/// cut_boards.cc prints what the longest access took.
+/// would be held for the first. Another design's bridges need the same look,
+/// and the time is this long for them: the pair's longest access took 8 clocks
+/// in cut_boards.cc, which prints it.
+///
+/// The host has to wait for longer, or it gives up an access before the port
+/// says that it is dead. Its driver, simif_ax7a200b_eth.cc, asks again every
+/// 20 ms, 50 times, and so waits for a second: `+timeout_ms` times `+retries`
+/// must not go below a tenth of one. The copies of an ask that come while it is
+/// still under way do no harm, one to `STEP` neither: `LiteMaster` takes none
+/// then, and performs later only what has the tag after the last one.
 const WAIT: usize = 5_000_000;
 const COUNT: usize = 23;
 

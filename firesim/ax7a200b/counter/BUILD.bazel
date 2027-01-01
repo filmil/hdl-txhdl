@@ -529,8 +529,8 @@ test_suite(
 
 # The pair over two boards (issue 2387): each half with all that stands beside
 # it on its board, as Verilog, and the host's programs, which speak to the
-# boards over a socket. The cable is pulled in two runs, and the one after them
-# has to be right from its beginning to its end.
+# boards over a socket. The cable is pulled in eight runs, and the one after them
+# has to be right from its beginning to its end. It takes some 15 seconds.
 [genrule(
     name = "cut_half_" + half + "_v",
     srcs = ["//firesim/ax7a200b:cut_half.v"],
@@ -610,7 +610,7 @@ genrule(
 
 cc_test(
     name = "cut_boards_test",
-    size = "large",
+    size = "medium",
     srcs = [
         "ask.h",
         "cut_boards.cc",
@@ -628,7 +628,6 @@ cc_test(
         ":pair_base_asks",
         ":pair_half_asks",
     ],
-    tags = ["manual"],
     deps = [
         ":board_base_verilated",
         ":board_half_verilated",

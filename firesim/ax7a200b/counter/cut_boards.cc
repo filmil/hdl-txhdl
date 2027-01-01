@@ -20,10 +20,15 @@
 //     Both gates have to say that the run is broken, and a half that is broken
 //     still answers. Neither program may have ended by then: it would have
 //     seen a wrong value, and a gate is there so that none is seen.
-//  3. Hold both halves and plug the cable in. Open the next session, run the
-//     same script from its beginning, and pull the cable once more.
-//  4. Plug it in first, so that the link is in its next session before the
-//     halves are held. Then run the script to its end.
+//  3. Hold both halves and plug the cable in, or the other way round, so that
+//     the link is in its next session before the halves are held. Open the
+//     session, start again, and pull the cable once more, eight times in all,
+//     each time at another moment.
+//  4. Run the script to its end.
+//
+// Where the base waits for its program, the other half's word for the next
+// cycle has come and lies in FireSim's queue there. That is most of the time,
+// and only the half's reset takes it out.
 //
 // Every value is compared by the program, so a word left over from a run before
 // would be seen: each value after it would be a cycle late. It ends with 0 if
@@ -424,13 +429,14 @@ void hold(World &w) {
   }
 }
 
-/// Amid a run the cable is pulled, and both gates have to say so.
-void broken(World &w) {
-  // Well after the programs' own beginning, and before the script's end.
+/// Amid a run the cable is pulled, so many clocks after so many accesses of
+/// the base's program, and both gates have to say so.
+void broken(World &w, uint64_t accesses, uint64_t clocks) {
   w.until("accesses in the run", [&] {
-    w.run(100);
-    return w.host[0].count > 3000 || !w.runs(0) || !w.runs(1);
+    w.run(1);
+    return w.host[0].count > accesses || !w.runs(0) || !w.runs(1);
   });
+  w.run(clocks);
   w.cut = true;
   w.until("both broken", [&] {
     return now_of(w.read(0, STATE)) == BROKEN &&
@@ -457,17 +463,21 @@ void broken(World &w) {
 void start(World &w, const char *const *programs,
            const std::vector<std::string> &args) {
   hold(w);
-  uint32_t link[2] = {};
-  w.until("both up in one session", [&] {
+  // The session may be another one between the look and the write, and then its
+  // number has to be told anew. A number is told once, unless it is refused.
+  uint32_t link[2] = {}, told[2] = {};
+  w.until("both open in one session", [&] {
     for (int b = 0; b < 2; ++b)
       link[b] = w.read(b, LINK);
-    return up(link[0]) && up(link[1]) && session(link[0]) == session(link[1]);
+    if (!up(link[0]) || !up(link[1]) || session(link[0]) != session(link[1])) {
+      told[0] = told[1] = 0;
+      return false;
+    }
+    for (int b = 0; b < 2; ++b)
+      if (told[b] != session(link[b]) && w.write(b, OPEN, session(link[b])))
+        told[b] = session(link[b]);
+    return opened(link[0]) && opened(link[1]);
   });
-  for (int b = 0; b < 2; ++b)
-    w.until("the number is taken",
-            [&] { return w.write(b, OPEN, session(link[0])); });
-  w.until("both open",
-          [&] { return opened(w.read(0, LINK)) && opened(w.read(1, LINK)); });
   for (int b = 0; b < 2; ++b)
     if (!w.write(b, CONTROL, GO))
       fail("no start");
@@ -492,10 +502,12 @@ int main(int argc, char **argv) {
       fail("another half on board " + std::to_string(b));
 
   const char *const programs[2] = {argv[1], argv[2]};
-  // Once each way: held before the cable is back, and after.
-  for (const bool held_first : {true, false}) {
+  for (unsigned k = 0; k < 8; ++k) {
+    // Well after the programs' own beginning, and before the script's end.
     start(w, programs, args);
-    broken(w);
+    broken(w, 600 + 101 * k, 7 * k);
+    // Held before the cable is back, and after.
+    const bool held_first = k % 2 == 0;
     if (held_first)
       hold(w);
     w.cut = false;
