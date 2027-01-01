@@ -158,10 +158,8 @@ the channel clean.
 \item \code{a\_core\_draws\_a\_solid\_and\_a\_gpu\_fills\_it}, in
 \code{//soc:demo\_test}, runs \code{soc::Bridge} at 0,0 for the core
 and at 1,0 for the rasteriser.
-\item No waveform in \code{docs/BUILD.bazel} lowers the bridge, so its
-netlist has no co-simulation under nvc or Verilator.
-\code{//docs:showcase} lists the network's netlists as not yet
-simulated.
+\item Its netlists are held to a run in Rust, by hand and then with
+random requests and stalls, in \code{//lib/replay}, under nvc and Verilator.
 \end{itemize}
 
 \subsection*{Used by}

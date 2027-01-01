@@ -253,11 +253,11 @@ it is, it is refused as a long write is refused now.
    `a_write_of_two_beats_crosses_the_lattice_as_two_writes`,
    `a_fixed_write_lands_every_beat_on_one_word` and
    `a_wrapping_write_is_refused_and_the_one_after_it_is_served`, all
-   in `lib/parts/src/bus/noc.rs`. No waveform lowers the bridges, so
-   there is still no co-simulation of them. The showcase listed the
+   in `lib/parts/src/bus/noc.rs`. No waveform lowered the bridges then, so
+   there was no co-simulation of them. The showcase listed the
    network's netlists as not yet simulated when this was written; since
    9cb39d5 its row names the mesh of nodes, which `//docs:mesh`
-   co-simulates, and the bridges are still not.
+   co-simulates. The bridges are replayed in `//lib/replay` since issue 2396.
    Since issue 2404 the identifier of a split write is kept until the next
    split write, past a short write that leaves meanwhile, and every
    refused write is answered. A host has one write and one read out for

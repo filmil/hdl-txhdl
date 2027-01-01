@@ -115,7 +115,8 @@ fits a block RAM's ports (issue 1285).
 \code{1 << ROW\_ADDR}, and \code{set\_of} puts each of the first 1000 keys in
 one of its eight sets.
 \end{itemize}
-\item Its netlist is not simulated against a trace.
+\item Its netlists are held to a run in Rust, by hand and then with
+random operations and stalls, in \code{//lib/replay}, under nvc and Verilator.
 \end{itemize}
 
 \subsection*{Used by}
