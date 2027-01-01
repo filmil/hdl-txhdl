@@ -890,18 +890,16 @@ impl Gathered<'_> {
         self.earlier.retain(|e| !fresh.contains(e));
         Ok(())
     }
-    /// Whether a name is an output port of the unit.
+    /// Whether a name is an output port of the unit: a port that has its own
+    /// name for its net, which a channel has not. Of those, only an output is
+    /// driven.
     fn is_output(&self, net: &str) -> bool {
-        self.pnames.iter().any(|p| p == net)
+        matches!(super::port_net(net), Some((_, None)))
     }
-    /// Whether a name is a wire of the netlist a port owns: an output,
-    /// or a channel's data, valid or ready.
+    /// Whether a name is a net that a port owns: a wire, or a channel's data,
+    /// valid or ready. Of a name that is driven, an output or one of those.
     fn is_port_net(&self, net: &str) -> bool {
-        self.is_output(net)
-            || ["_data", "_valid", "_ready"].iter().any(|end| {
-                net.strip_suffix(end)
-                    .is_some_and(|p| self.pnames.iter().any(|q| q == p))
-            })
+        super::port_net(net).is_some()
     }
     /// Whether code that `lowered` runs drives a net of a port: `"q"`, a
     /// channel's `"tx_data"`, or one of an array, `"outs"` and an index
@@ -1330,7 +1328,7 @@ pub(crate) fn lower(
         );
     }
     let Gathered { comb, held, .. } = g;
-    let is_output = |net: &str| pnames.iter().any(|p| p == net);
+    let is_output = |net: &str| matches!(super::port_net(net), Some((_, None)));
     cx.guard = None;
     // The clock is the process's; none named is refused where a loop of
     // one wait is.
@@ -1355,7 +1353,8 @@ pub(crate) fn lower(
     for net in nets {
         let mine: Vec<&(String, usize, String, String)> =
             comb.iter().filter(|(x, _, _, _)| *x == net).collect();
-        let e = if net.ends_with("_valid") || net.ends_with("_ready") {
+        let end = super::port_net(&net).and_then(|(_, end)| end);
+        let e = if matches!(end, Some("valid" | "ready")) {
             let mut acc: Option<String> = None;
             for (_, _, cond, e) in &mine {
                 // A handshake lowered after a wait carries the guard,
