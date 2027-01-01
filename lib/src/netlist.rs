@@ -5397,11 +5397,16 @@ fn vnum(k: u128, w: usize) -> String {
     format!("{w}'h{k:x}")
 }
 
-/// A shift count in VHDL: an integer, which a literal already is and
-/// a value is converted to.
+/// An index or a shift count in VHDL: an integer, which a literal already
+/// is and a value is converted to. One bit is a `std_logic`, which
+/// `to_integer` does not take, so it goes in as a vector of that bit (issue
+/// 2408).
 fn hint(e: &Expr, l: &Lowered) -> String {
     match e {
         Expr::Num(k) => k.to_string(),
+        e if l.ewidth(e) == 1 => {
+            format!("to_integer(unsigned'(0 => {}))", hval(e, 1, l))
+        }
         e => format!("to_integer({})", hval(e, 0, l)),
     }
 }

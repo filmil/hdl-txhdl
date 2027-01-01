@@ -2,7 +2,8 @@
 # Units of the library whose netlists nothing else runs (issue 2396): each is
 # run in Rust by a program that checks what it does, and the run is replayed
 # into the unit's VHDL and Verilog. What a replay compares and what it does not
-# see is in //tools/fst2tb:replay.bzl.
+# see is in //tools/fst2tb:replay.bzl. `one_bit` is a unit of its own, for what
+# a value of one bit chooses (issue 2408).
 load("@rules_rust//rust:defs.bzl", "rust_binary")
 load("//tools/fst2tb:replay.bzl", "replay")
 
@@ -18,6 +19,7 @@ UNITS = {
         "b": 300,
         "r": 500,
     }),
+    "one_bit": ("one_bit", {}),
     "per_bridge": ("bridge", {
         "req": 1000,
         "b": 500,
@@ -45,6 +47,7 @@ UNITS = {
     ],
     crate_root = unit + ".rs",
     edition = "2021",
+    proc_macro_deps = ["//lib:txhdl_macros"],
     deps = [
         "//lib:txhdl",
         "//lib/parts:txhdl_parts",
