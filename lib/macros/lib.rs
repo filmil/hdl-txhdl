@@ -1267,6 +1267,7 @@ mod outside;
 mod pipelined;
 mod process;
 mod scope;
+mod short;
 // `#[named_type_params]`: type parameters given by name (#1899).
 mod named;
 
@@ -3708,7 +3709,8 @@ mod field_tests {
 fn find_helpers(unit: &TokenStream) -> Vec<Helper> {
     let file = file_tokens();
     HELPER_TYPES.with(|t| t.borrow_mut().clear());
-    let mut found = scan_helpers(file.clone());
+    let marked = short::marked(file.iter().cloned().collect());
+    let mut found = scan_helpers(marked.into_iter().collect());
     let scope = scope::of(&file, unit, "impl");
     found.retain(|h| scope.as_ref().is_some_and(|s| s.takes(&h.name)));
     scope::enter(scope);
@@ -4798,6 +4800,13 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
     if ts.is_empty() {
         return Err("empty expression".into());
     }
+    // A constant that is its number beside others (issue 2392).
+    if let [TokenTree::Ident(id)] = ts {
+        if let Some(n) = short::constant(id) {
+            let id = TokenTree::Ident(Ident::new(&n, id.span()));
+            return Ok(format!("NlE::short({})", tr(&[id], subst)?));
+        }
+    }
     // An `if` or a `match` that yields a value (issue 496).
     if let Some(TokenTree::Ident(kw)) = ts.first() {
         match kw.to_string().as_str() {
@@ -4884,7 +4893,18 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
                 }
                 let l = tr(&ts[..i], subst)?;
                 let r = tr(&ts[i + n..], subst)?;
-                return Ok(ebin(op, &l, &r));
+                // Beside a choice of numbers a `U::from` takes its width from
+                // the value as well, and beside one of `U::from` every number.
+                let low = ["+", "-", "*", "&", "|", "^"].contains(op);
+                let (a, b) = (&ts[..i], &ts[i + n..]);
+                let short = |x: String, own: &[TokenTree], by: &[TokenTree]| {
+                    let taken = |u| u || from_value(own);
+                    match choice(by).filter(|&u| low && taken(u)) {
+                        Some(_) => format!("NlE::short({x})"),
+                        None => x,
+                    }
+                };
+                return Ok(ebin(op, &short(l, a, b), &short(r, b, a)));
             }
         }
     }
@@ -4942,7 +4962,7 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
     }
     if let TokenTree::Punct(p) = &ts[0] {
         if p.as_char() == '!' {
-            return Ok(format!("NlE::Not(Box::new({}))", tr(&ts[1..], subst)?));
+            return Ok(negated(&ts[1..], &tr(&ts[1..], subst)?));
         }
         // Negation is the two's complement at the operand's width,
         // `~x + 1`, which is what `0 - x` wraps to in Rust. A number has
@@ -4957,11 +4977,11 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
                 );
             }
             let x = tr(&ts[1..], subst)?;
-            return Ok(ebin(
-                "+",
-                &format!("NlE::Not(Box::new({x}))"),
-                "NlE::Num(1)",
-            ));
+            let one = match choice(&ts[1..]) {
+                Some(true) => "NlE::short(NlE::Num(1))",
+                _ => "NlE::Num(1)",
+            };
+            return Ok(ebin("+", &format!("NlE::Not(Box::new({x}))"), one));
         }
     }
     let end = ts.len();
@@ -5219,10 +5239,14 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
         // where it is written. `u128::from` would not do, because a
         // literal with no suffix is then ambiguous between the
         // implementations and falls back to `i32`. See issue 166.
-        [TokenTree::Literal(l)] => Ok(format!(
-            "NlE::Num(({}) as u128)",
-            l.to_string().replace('_', "")
-        )),
+        // One that takes its width from a value is marked (issue 2392).
+        [TokenTree::Literal(l)] => Ok(match short::number(l) {
+            Some(n) => format!("NlE::short(NlE::Num(({n}) as u128))"),
+            None => format!(
+                "NlE::Num(({}) as u128)",
+                l.to_string().replace('_', "")
+            ),
+        }),
         [TokenTree::Group(g)]
             if matches!(
                 g.delimiter(),
@@ -5459,7 +5483,19 @@ fn tr(ts: &[TokenTree], subst: &[(String, String)]) -> Result<String, String> {
                         "sra" => ebin(">>>", &v[0], &v[1]),
                         "lt_signed" => ebin("<s", &v[0], &v[1]),
                         "mux" => {
-                            format!("NlE::cond({}, {}, {})", v[0], v[1], v[2])
+                            let args = split_commas(&g);
+                            if args[1..].iter().all(|a| from_value(a)) {
+                                format!(
+                                    "NlE::cond({}, NlE::short({}), \
+                                     NlE::short({}))",
+                                    v[0], v[1], v[2]
+                                )
+                            } else {
+                                format!(
+                                    "NlE::cond({}, {}, {})",
+                                    v[0], v[1], v[2]
+                                )
+                            }
                         }
                         // A function the file does not hold: its own
                         // lowering, from wherever it is (issue 504).
@@ -5727,6 +5763,84 @@ fn range_ends(ts: &[TokenTree]) -> Option<(&[TokenTree], &[TokenTree], bool)> {
         return None;
     }
     Some((&ts[..at], hi, inclusive))
+}
+
+/// Whether `ts` is `U::from(..)`, whose width Rust finds by the value that it
+/// meets, or a choice of numbers that take theirs in the same way.
+fn from_value(ts: &[TokenTree]) -> bool {
+    match ts {
+        [TokenTree::Literal(l)] => short::number(l).is_some(),
+        [TokenTree::Punct(p), x @ ..] if p.as_char() == '!' => from_value(x),
+        [m, TokenTree::Group(g)] if is_ident(m, "mux") => {
+            let args = split_commas(g);
+            args.len() == 3 && args[1..].iter().all(|a| from_value(a))
+        }
+        [u, .., TokenTree::Group(_)] => {
+            is_ident(u, "U") && text_is(&ts[..ts.len() - 1], "U::from")
+        }
+        _ => false,
+    }
+}
+
+/// Whether `ts` begins with a choice of numbers that take their width from a
+/// value, and if so, whether it is one of `U::from(..)`: then it is a `U` to
+/// Rust, and every number beside it is taken into that.
+fn choice(ts: &[TokenTree]) -> Option<bool> {
+    match ts {
+        [TokenTree::Punct(p), x @ ..] if "!-".contains(p.as_char()) => {
+            choice(x)
+        }
+        [TokenTree::Group(g), ..] => {
+            choice(&g.stream().into_iter().collect::<Vec<_>>())
+        }
+        [m, TokenTree::Group(g), ..] if is_ident(m, "mux") => {
+            let u = |a: &Vec<TokenTree>| {
+                let own = a.iter().find(|t| !matches!(t, TokenTree::Punct(_)));
+                choice(a) == Some(true) || own.is_some_and(|t| is_ident(t, "U"))
+            };
+            let args = split_commas(g);
+            from_value(&ts[..2]).then(|| args[1..].iter().any(u))
+        }
+        _ => None,
+    }
+}
+
+/// Whether the tokens `ts` are `text`, whatever is between them.
+fn text_is(ts: &[TokenTree], text: &str) -> bool {
+    ts.iter().map(|t| t.to_string()).collect::<String>() == text
+}
+
+/// The `!` of `x`, the lowering of `ts`. Of a number the netlist is told
+/// whether it takes its width from the value beside it, `!1` and
+/// `!U::from(K)`, or has a type of its own in Rust, `!1u8` and `!K`, and how
+/// many bits that has (issue 2392).
+fn negated(ts: &[TokenTree], x: &str) -> String {
+    // `!(1u8)`.
+    if let [TokenTree::Group(g)] = ts {
+        if g.delimiter() == Delimiter::Parenthesis {
+            return negated(&g.stream().into_iter().collect::<Vec<_>>(), x);
+        }
+    }
+    if from_value(ts) {
+        return format!("NlE::Not(Box::new(NlE::short({x})))");
+    }
+    // As `konst` writes a constant, which may have come by another name.
+    let of_konst = || {
+        let x = x.strip_suffix(".is_truth() })")?;
+        x.strip_prefix("NlE::Num((")?.split(") as u128)").next()
+    };
+    let bits = match ts {
+        [TokenTree::Literal(l)] => {
+            let text = l.to_string();
+            let own = INT_SUFFIXES.iter().find(|s| text.ends_with(**s));
+            own.map(|s| format!("<{s}>::BITS as usize"))
+        }
+        _ => of_konst().map(|k| format!("8 * ::std::mem::size_of_val(&({k}))")),
+    };
+    match bits {
+        Some(n) => format!("NlE::not_of({x}, {n})"),
+        None => format!("NlE::Not(Box::new({x}))"),
+    }
 }
 
 /// A constant of the build, `C::X`, `N` or `M::RANGES[i].0`: a number
@@ -8613,9 +8727,13 @@ fn find_runs(ts: &[TokenTree], out: &mut Vec<(String, Group, Span)>) {
 /// generic unit lowers once per build.
 #[proc_macro_attribute]
 pub fn lower(_attr: TokenStream, item: TokenStream) -> TokenStream {
+    short::bare(lower_in(item))
+}
+
+fn lower_in(item: TokenStream) -> TokenStream {
     let _leave = scope::Leave;
     let written = item.clone();
-    let item = groups::grouped(item);
+    let item = short::marked(groups::grouped(item));
     let toks: Vec<TokenTree> = item.clone().into_iter().collect();
     // On a function: the function is plain Rust for the simulation,
     // and the lowered units of its file inline it, see `find_helpers`.

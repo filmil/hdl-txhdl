@@ -539,6 +539,8 @@ fn of_field(e: Expr, w: usize, name: &str) -> Expr {
     fn constant(e: &Expr) -> bool {
         match e {
             Expr::Num(_) => true,
+            // One that takes its width from here (issue 2392).
+            Expr::Raw(a) => matches!(**a, Expr::Num(_)),
             Expr::Cond(_, a, b) => constant(a) && constant(b),
             _ => false,
         }
@@ -550,6 +552,7 @@ fn of_field(e: Expr, w: usize, name: &str) -> Expr {
              struct (issue 1574)"
         ),
         Expr::Num(v) => Expr::Bits(w, bits_of(v, w)),
+        Expr::Raw(a) if matches!(*a, Expr::Num(_)) => of_field(*a, w, name),
         Expr::Cond(c, a, b) if constant(&a) && constant(&b) => Expr::Cond(
             c,
             Box::new(of_field(*a, w, name)),
@@ -1136,7 +1139,8 @@ pub enum Expr {
     Cast(Box<Expr>, usize),
     /// `x.raw()`: the value cut to its own width, whatever is around it
     /// (issue 2151). Built by [`Expr::raw`]; `Lowered::checked` drops the
-    /// ones that cut nothing, and the rest become wires.
+    /// ones that cut nothing, and the rest become wires. On a number it
+    /// is the mark of [`Expr::short`].
     Raw(Box<Expr>),
 }
 
@@ -1321,6 +1325,22 @@ impl Expr {
             Expr::Num(_) | Expr::Raw(_) => a,
             a => Expr::Raw(Box::new(a)),
         }
+    }
+    /// `a`, marked if it is a number that takes its width from the value it
+    /// meets, the 1 of `x & !1` or of `x & !U::from(1u8)` (issue 2392). A
+    /// number without the mark has a type of Rust's that is not known here.
+    pub fn short(a: Expr) -> Expr {
+        match a {
+            Expr::Num(_) => Expr::Raw(Box::new(a)),
+            a => a,
+        }
+    }
+    /// `!a`, of a number that has `n` bits in Rust.
+    pub fn not_of(a: Expr, n: usize) -> Expr {
+        Expr::Not(Box::new(match a {
+            Expr::Num(_) => Expr::Cast(Box::new(a), n),
+            a => a,
+        }))
     }
     /// The value without the mark of a `.raw()` on the whole of it, for
     /// a bit or a part, which is read of the value at its own width.

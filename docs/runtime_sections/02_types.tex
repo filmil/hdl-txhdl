@@ -78,16 +78,26 @@ comes first, at the width it needs, and \code{.raw()} last:
 A choice of plain numbers, \code{mux(c, 2u8, 3u8)}, has no width of its own.
 Each of its numbers takes that of the value beside it, as \code{U::from}
 gives it one in Rust (issue~2310). Beside an integer all of them have to fit.
-What is computed from such a choice is refused, \code{mux(c, 2u8, 3u8) + 1} or
-a \code{!} or a shift of it: Rust computes it in the type of the numbers,
-which the lowering does not see. There every number of the choice needs a
-width, that of the value they meet: for 8 bits
-\code{mux(c, U::<8>::from(2u8), U::from(3u8)) + 1}. Numbers without a choice
-are computed when the netlist is written, \code{1u8 << 3} is 8, but for a
-\code{!}, which is refused too: beside 16 bits \code{y \& !1u8} clears the
-upper byte as well in Rust, and \code{y \& !U::<16>::from(1u8)} the lowest
-bit alone. A \code{let} of a choice of plain numbers is refused, since its
-wire would have no width.
+
+A plain number takes the width of the value it meets, and none is written
+(issue~2392): \code{x \& !1}, \code{x \& !U::from(K)} for a constant, and
+\code{x + (mux(c, 2, 3) + 1)}. \code{\#[lower]} gives such a literal a type of
+its own in the Rust that runs, which computes with the exact number, and the
+value it meets cuts the result. That number has to fit 127 bits, else the run
+stops. What decides is that \code{+}, \code{-}, \code{*}, \code{\&}, \code{|},
+\code{\^{}}, \code{!} and \code{<<} have their low bits from low bits alone.
+\code{>>}, \code{/} and \code{\%} do not, and are refused where the numbers
+have no width: \code{mux(c, U::<8>::from(4u8), U::from(5u8)) >> 1}. Beside an
+integer, behind \code{.raw()}, only an \code{\&} takes what is computed in
+this way, \code{x.raw() \& !1}: with any other operator the bits above the
+value's width would be seen.
+
+Beside a choice of plain numbers a constant is its number, \code{mux(c, 2, 3)
++ K}. But a choice whose numbers have a type in Rust, by a suffix or as
+constants, is not computed with, \code{mux(c, 2u8, 3u8) + 1}. And \code{y \&
+!1u8} is refused beside a value of more than 8 bits, of which Rust would clear
+the upper ones as well. A \code{let} of a choice of plain numbers is refused,
+since its wire would have no width.
 
 A number shifted by a value, \code{1 << i.raw()}, has no width either. It
 takes one from what it is driven into, or from the integer it masks,

@@ -18,6 +18,8 @@ rust_proc_macro(
         "macros/ours.rs",
         "macros/outside.rs",
         "macros/scope.rs",
+        # Numbers that take a value's width (issue 2392).
+        "macros/short.rs",
         "macros/process.rs",
         # `#[pipelined]` (issue 2252).
         "macros/pipelined.rs",
@@ -208,6 +210,8 @@ filegroup(
         "macros/ours.rs",
         "macros/outside.rs",
         "macros/scope.rs",
+        # Numbers that take a value's width (issue 2392).
+        "macros/short.rs",
         "macros/process.rs",
         # `#[pipelined]` (issue 2252).
         "macros/pipelined.rs",
@@ -309,6 +313,16 @@ rust_test(
 rust_test(
     name = "signed_raw_test",
     srcs = ["tests/signed_raw.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
+# A number with no width written takes that of the value it meets, or is
+# refused (issue 2392). `//lib/numbers` runs such netlists.
+rust_test(
+    name = "short_numbers_test",
+    srcs = ["tests/short_numbers.rs"],
     edition = "2021",
     proc_macro_deps = [":txhdl_macros"],
     deps = [":txhdl"],

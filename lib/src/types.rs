@@ -658,6 +658,140 @@ impl<const N: usize, const L: usize> From<i32> for U<N, L> {
     }
 }
 
+/// A number that takes its width from the value it meets: what `#[lower]` makes
+/// of the 1 in `x & !1` and of the 2 and the 3 in `x + (mux(c, 2, 3) + 1)`
+/// (issue 2392). It is exact, and the value's type cuts it. Where Rust says
+/// that it found one and expected an integer, the number meets no value: write
+/// its type, `1u32`, or `U::<8>::from(1u8)`.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd)]
+pub struct NumberWithoutWidth(pub i128);
+
+impl<const N: usize, const L: usize> From<NumberWithoutWidth> for U<N, L> {
+    fn from(k: NumberWithoutWidth) -> Self {
+        // The bits of a negative number go on above the 128.
+        let above = if k.0 < 0 { u128::MAX } else { 0 };
+        let limb = |i| if i == 0 { k.0 as u128 } else { above };
+        Self::masked(std::array::from_fn(limb))
+    }
+}
+impl<const N: usize, const L: usize> PartialEq<NumberWithoutWidth> for U<N, L> {
+    fn eq(&self, o: &NumberWithoutWidth) -> bool {
+        *self == Self::from(*o)
+    }
+}
+impl<const N: usize, const L: usize> PartialOrd<NumberWithoutWidth>
+    for U<N, L>
+{
+    fn partial_cmp(
+        &self,
+        o: &NumberWithoutWidth,
+    ) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(&Self::from(*o)))
+    }
+}
+impl std::ops::Not for NumberWithoutWidth {
+    type Output = Self;
+    fn not(self) -> Self {
+        Self(!self.0)
+    }
+}
+/// An exact result, which has to fit, else the run stops: cut, it would not be
+/// what the netlist has.
+fn no_width(k: Option<i128>) -> NumberWithoutWidth {
+    NumberWithoutWidth(k.expect(
+        "a number with no width written has 127 bits at most: give it the \
+         width of the value beside it, `U::<N>::from(..)` (issue 2392)",
+    ))
+}
+macro_rules! no_width_ops {
+    ($($tr:ident $f:ident |$a:ident, $b:ident| $e:expr),*) => { $(
+        impl<R: Into<NumberWithoutWidth>> std::ops::$tr<R>
+            for NumberWithoutWidth
+        {
+            type Output = Self;
+            fn $f(self, o: R) -> Self {
+                let ($a, $b) = (self.0, o.into().0);
+                no_width($e)
+            }
+        }
+    )* };
+}
+// An amount is an integer. What `>>`, `/` and `%` give depends on the width,
+// and the lowering refuses them with words of its own.
+no_width_ops!(
+    Shl shl |a, b| {
+        // The sign is not one of the 127 bits.
+        let by = u32::try_from(b).ok().filter(|b| *b < 127);
+        by.and_then(|b| a.checked_mul(1 << b))
+    },
+    Shr shr |a, b| u32::try_from(b).ok().and_then(|b| a.checked_shr(b)),
+    Div div |a, b| a.checked_div(b),
+    Rem rem |a, b| a.checked_rem(b)
+);
+macro_rules! no_width_beside {
+    ($($t:ty),*) => { $(
+        impl From<$t> for NumberWithoutWidth {
+            fn from(k: $t) -> Self {
+                Self(k as i128)
+            }
+        }
+        no_width_beside!(@ops $t: Add add, Sub sub, Mul mul, BitAnd bitand,
+            BitOr bitor, BitXor bitxor);
+    )* };
+    // Beside an integer it is one of that type, `x.raw() & !1`. No `==` here:
+    // that of two integers would not say any more which type a number has.
+    (@ops $t:ty: $($tr:ident $f:ident),*) => { $(
+        impl std::ops::$tr<NumberWithoutWidth> for $t {
+            type Output = $t;
+            fn $f(self, o: NumberWithoutWidth) -> $t {
+                std::ops::$tr::$f(self, o.0 as $t)
+            }
+        }
+        impl std::ops::$tr<$t> for NumberWithoutWidth {
+            type Output = $t;
+            fn $f(self, o: $t) -> $t {
+                std::ops::$tr::$f(self.0 as $t, o)
+            }
+        }
+    )* };
+}
+no_width_beside!(u8, u16, u32, u64, usize, i32);
+impl From<u128> for NumberWithoutWidth {
+    fn from(k: u128) -> Self {
+        no_width(i128::try_from(k).ok())
+    }
+}
+no_width_beside!(@ops u128: Add add, Sub sub, Mul mul, BitAnd bitand,
+    BitOr bitor, BitXor bitxor);
+macro_rules! no_width_low {
+    ($($tr:ident $f:ident |$a:ident, $b:ident| $e:expr),*) => { $(
+        impl std::ops::$tr for NumberWithoutWidth {
+            type Output = Self;
+            fn $f(self, o: Self) -> Self {
+                let ($a, $b) = (self.0, o.0);
+                no_width($e)
+            }
+        }
+        impl<const N: usize, const L: usize> std::ops::$tr<U<N, L>>
+            for NumberWithoutWidth
+        {
+            type Output = U<N, L>;
+            fn $f(self, o: U<N, L>) -> U<N, L> {
+                std::ops::$tr::$f(U::<N, L>::from(self), o)
+            }
+        }
+    )* };
+}
+no_width_low!(
+    Add add |a, b| a.checked_add(b),
+    Sub sub |a, b| a.checked_sub(b),
+    Mul mul |a, b| a.checked_mul(b),
+    BitAnd bitand |a, b| Some(a & b),
+    BitOr bitor |a, b| Some(a | b),
+    BitXor bitxor |a, b| Some(a ^ b)
+);
+
 // The operators of a datapath are Rust's operators. `+`, `-`, `*` and
 // unary `-` are same-width and wrapping, and `%` is the remainder,
 // which refuses zero as the netlist does; `&`, `|` and `^` are
