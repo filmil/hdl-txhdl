@@ -33,6 +33,7 @@ mod tests {
     use super::bridge::{HostBridge, PerBridge};
     use super::mesh::lattice;
     use super::node::Node;
+    use super::pkt::{Chan, Pkt};
     use crate::bus::axi::sim::Ram;
     use crate::bus::axi::{
         axi, Ar, Aw, AxiHost, AxiPer, BurstKind, Link, Rd, Resp, Wr, B, R, W,
@@ -42,7 +43,7 @@ mod tests {
     use std::rc::Rc;
     use txhdl::comp::{chan, join2, join_all, DefaultClock, Running, Unit};
     use txhdl::map::AddrMap;
-    use txhdl::types::U;
+    use txhdl::types::{Bit, U};
 
     const XB: usize = 2;
     const YB: usize = 2;
@@ -472,6 +473,119 @@ mod tests {
         );
     }
 
+    /// A write of one beat leaves while a long one waits for its answers, and
+    /// each is answered once: the long one with the error that one of its
+    /// beats had. The short one's identifier took the place of the long one's,
+    /// whose answers then reached the host one by one (issue 2404).
+    #[test]
+    fn a_short_write_does_not_take_a_long_ones_answers() {
+        type P = Pkt<XB, YB, A, D, S, I>;
+        let (aw_tx, aw) = chan::<Aw<A, I>, DefaultClock>();
+        let (_ar_tx, ar) = chan::<Ar<A, I>, DefaultClock>();
+        let (w_tx, w) = chan::<W<D, S>, DefaultClock>();
+        let (rsp_tx, rsp) = chan::<P, DefaultClock>();
+        let (req, req_rx) = chan::<P, DefaultClock>();
+        let (b, b_rx) = chan::<B<I>, DefaultClock>();
+        let (r, _r_rx) = chan::<R<D, I>, DefaultClock>();
+        let mut bridge = Bridge::default();
+        let mut sim = Running::new(bridge.run((aw, ar, w, rsp), (req, b, r)));
+        // Four beats under 2, then one under 1.
+        let mut phases = vec![(2u8, 3u8), (1, 0)];
+        let mut beats = vec![false, false, false, true, true];
+        // Each beat's packet, by its identifier, answered only once all five
+        // have left: the short write's first, and an error among the others.
+        let mut left = Vec::new();
+        let mut answers = vec![
+            (1u8, Resp::Okay),
+            (2, Resp::Okay),
+            (2, Resp::DecErr),
+            (2, Resp::Okay),
+            (2, Resp::Okay),
+        ];
+        let mut told = Vec::new();
+        for _ in 0..100 {
+            if !phases.is_empty() && aw_tx.ready().to_bool() {
+                let (id, len) = phases.remove(0);
+                aw_tx.send(Aw {
+                    id: U::from(id),
+                    addr: U::from(0x1000u32),
+                    len: U::from(len),
+                    ..Aw::default()
+                });
+            }
+            if !beats.is_empty() && w_tx.ready().to_bool() {
+                w_tx.send(W {
+                    last: Bit::from_bool(beats.remove(0)),
+                    ..W::default()
+                });
+            }
+            if let Some(p) = req_rx.recv() {
+                left.push(p.id.raw());
+            }
+            if left.len() == 5
+                && !answers.is_empty()
+                && rsp_tx.ready().to_bool()
+            {
+                let (id, resp) = answers.remove(0);
+                rsp_tx.send(P {
+                    chan: Chan::B,
+                    id: U::from(id),
+                    resp,
+                    ..P::default()
+                });
+            }
+            if let Some(b) = b_rx.recv() {
+                told.push((b.id.raw(), b.resp));
+            }
+            sim.cycle();
+        }
+        assert_eq!(left, [2, 2, 2, 2, 1], "a packet for each beat");
+        assert_eq!(told, [(1, Resp::Okay), (2, Resp::SlvErr)]);
+    }
+
+    /// Every wrapping write is answered, with the host slow to take the
+    /// answers: one that was refused while another's answer still waited took
+    /// its place, and one of the two was never answered (issue 2404).
+    #[test]
+    fn every_refused_write_is_answered() {
+        type P = Pkt<XB, YB, A, D, S, I>;
+        let (aw_tx, aw) = chan::<Aw<A, I>, DefaultClock>();
+        let (_ar_tx, ar) = chan::<Ar<A, I>, DefaultClock>();
+        let (w_tx, w) = chan::<W<D, S>, DefaultClock>();
+        let (_rsp_tx, rsp) = chan::<P, DefaultClock>();
+        let (req, req_rx) = chan::<P, DefaultClock>();
+        let (b, b_rx) = chan::<B<I>, DefaultClock>();
+        let (r, _r_rx) = chan::<R<D, I>, DefaultClock>();
+        let mut bridge = Bridge::default();
+        let mut sim = Running::new(bridge.run((aw, ar, w, rsp), (req, b, r)));
+        // Four writes of two beats each.
+        let mut phases = vec![0u8, 1, 2, 3];
+        let mut beats = [false, true].repeat(4);
+        let mut told = Vec::new();
+        for t in 0..100 {
+            if !phases.is_empty() && aw_tx.ready().to_bool() {
+                aw_tx.send(Aw {
+                    id: U::from(phases.remove(0)),
+                    len: U::from(1u8),
+                    burst: BurstKind::Wrap,
+                    ..Aw::default()
+                });
+            }
+            if !beats.is_empty() && w_tx.ready().to_bool() {
+                w_tx.send(W {
+                    last: Bit::from_bool(beats.remove(0)),
+                    ..W::default()
+                });
+            }
+            if let Some(b) = b_rx.recv_if(Bit::from_bool(t > 40)) {
+                told.push((b.id.raw(), b.resp));
+            }
+            assert!(req_rx.recv().is_none(), "a refused write left");
+            sim.cycle();
+        }
+        assert_eq!(told, [0, 1, 2, 3].map(|id| (id, Resp::SlvErr)));
+    }
+
     /// Two hosts, at two corners, on one memory at a third. Each
     /// writes its own word and reads it back, and the answers have to
     /// find their way home: nothing keeps a table of who asked, so
@@ -863,9 +977,7 @@ mod tests {
     /// bound on the wait. Under the round robin they alternate.
     #[test]
     fn a_busy_link_and_the_exit_take_turns() {
-        use super::pkt::{Chan, Pkt};
         use super::switch::Switch;
-        use txhdl::types::Bit;
         let mut sw = Switch::<XB, YB, A, D, S, I>::default();
         // Five inputs and five outputs, as the switch takes them.
         let (n_tx, n_rx) = chan::<Pkt<XB, YB, A, D, S, I>, DefaultClock>();
@@ -955,9 +1067,7 @@ mod tests {
     /// matter of who is busy.
     #[test]
     fn two_inputs_of_a_switch_contend_for_their_shared_output() {
-        use super::pkt::{Chan, Pkt};
         use super::switch::Switch;
-        use txhdl::types::Bit;
         let mut sw = Switch::<XB, YB, A, D, S, I>::default();
         let (n_tx, n_rx) = chan::<Pkt<XB, YB, A, D, S, I>, DefaultClock>();
         let (s_tx, s_rx) = chan::<Pkt<XB, YB, A, D, S, I>, DefaultClock>();

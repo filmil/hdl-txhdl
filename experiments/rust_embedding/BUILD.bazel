@@ -308,6 +308,29 @@ rust_library(
     tags = ["manual"],
 )
 
+# Expected to fail (#2390): the `.raw()` of a signed value in what is lowered.
+[
+    rust_library(
+        name = name,
+        srcs = [name + ".rs"],
+        edition = "2021",
+        proc_macro_deps = MACROS,
+        tags = ["manual"],
+        deps = DEPS,
+    )
+    for name in [
+        "probe_sign_ports",
+        "probe_sign_let",
+        "probe_sign_closure",
+        "probe_sign_fn",
+        "probe_sign_field",
+        "probe_sign_path",
+        "probe_sign_path_typed",
+        "probe_sign_raw_name",
+        "probe_sign_no_types",
+    ]
+]
+
 # Expected to fail (#2341): a function called `mux`, `sra` or `lt_signed` that
 # is not TxHDL's, in what is lowered.
 [

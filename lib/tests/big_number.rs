@@ -33,7 +33,7 @@ impl Unit for Big {
                 least: 0x8000_0000u64,
                 under: 0x7fff_ffffu64,
                 pick: mux(c, 0xffff_ffffu64, 1),
-                sum: mux(c, 0xffff_ffffu64, 1) + 1,
+                sum: mux(c, U::<40>::from(0xffff_ffffu64), U::from(1u8)) + 1,
                 wide: 0xab_cdef_0123u64,
             });
             q.set(mux(c, 0xffff_ffffu64, 0));
@@ -75,7 +75,11 @@ fn the_verilog_sizes_a_large_number() {
         "least <= 32'h80000000;",
         "under <= 2147483647;",
         "pick <= (s ? 32'hffffffff : 1);",
-        "sum <= ((s ? 32'hffffffff : 1) + 1);",
+        // Added to, the numbers have a width of their own (issue 2310).
+        &format!(
+            "sum <= ((s ? 40'b{:040b} : 40'h1) + 40'h1);",
+            0xffff_ffffu64
+        ),
         "wide <= 40'habcdef0123;",
         "assign q = (s ? 32'hffffffff : 0);",
     ] {

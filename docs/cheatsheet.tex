@@ -149,7 +149,8 @@ vocabulary.}
 
 \head{Values and state}
 \begin{vocab}
-\code{Bit}, \code{U<N>}, \code{I<N>} & scalar bits and words; operator overloads \\
+\code{Bit}, \code{U<N>} & scalar bits and words; operator overloads \\
+\code{I<N>} & a signed word: \code{+}, \code{==}, \code{!=}; no \code{.raw()} in a unit \\
 \code{\#[derive(Value)]} & custom enum/struct value, named in traces \\
 \code{\#[derive(Transaction)]} & structured type for channel transport \\
 \code{Reg<T, C>} & register on clock \code{C} (default omitted); direct read \\

@@ -45,3 +45,18 @@ fn a_field_named_as_an_earlier_let_is_not_a_use_of_it() {
     let net = FieldAfterWait::lowered("field_after_wait");
     assert!(net.verilog().contains("module field_after_wait"));
 }
+
+/// The packet of a response says which channel it is, `mux(go_b, Chan::B,
+/// Chan::R)` in a struct literal. Each of the two has the field's three bits:
+/// without, Verilog read them as thirty-two each, and the packet lost its
+/// destination (issue 2310).
+#[test]
+fn a_response_packet_has_a_channel_of_three_bits() {
+    use crate::bus::noc::bridge::PerBridge;
+    let net = PerBridge::<0, 1, 2, 2, 32, 32, 4, 2, 4>::lowered("per_bridge");
+    let v = net.verilog();
+    assert!(
+        v.contains("(go_b ? 3'b011 : 3'b100)"),
+        "not three bits: {v}"
+    );
+}

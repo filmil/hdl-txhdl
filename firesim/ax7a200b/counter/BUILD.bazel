@@ -6,6 +6,7 @@
 # copy of it is kept here.
 load("@rules_cc//cc:defs.bzl", "cc_binary", "cc_library", "cc_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_verilator//verilator:defs.bzl", "verilator_cc_library")
 load("@rules_verilog//verilog:defs.bzl", "verilog_library")
 
@@ -34,6 +35,7 @@ exports_files(
 rust_binary(
     name = "counter",
     srcs = [
+        "check.rs",
         "circuit.rs",
         "counter.rs",
         "main.rs",
@@ -50,6 +52,11 @@ rust_test(
     name = "counter_test",
     crate = ":counter",
     compile_data = [
+        "far_box.v",
+        "gcd_box.v",
+        "more_box.v",
+        "near_box.v",
+        "sum_box.v",
         "//firesim:testdata/GCD.anno.json",
         "//firesim:testdata/GCD.fir",
     ],
@@ -251,24 +258,65 @@ verilator_cc_library(
     "through_late",
 ]]
 
+# The units of each design that is cut, on both sides, with their boxes. A new
+# design has to be here, or this file does not load, with every black box of its
+# circuit, or the build stops; cut-check in main.rs has to know each unit.
+_AT_THE_CUT = {
+    "cut": [("counter", "gcd_box.v")],
+    "pair": [
+        ("near", "near_box.v"),
+        ("far", "far_box.v"),
+    ],
+    "through": [
+        ("sum", "sum_box.v"),
+        ("more", "more_box.v"),
+    ],
+}
+
+# The program that the rule below runs first, on its own: it ends well with the
+# boxes as they are, and fails with a wrong one.
+sh_test(
+    name = "cut_check_test",
+    srcs = ["cut_check_test.sh"],
+    args = [
+        "$(rootpath :counter)",
+        "$(rootpath through.fir)",
+        "$(rootpath sum_box.v)",
+        "$(rootpath more_box.v)",
+    ],
+    data = [
+        "more_box.v",
+        "sum_box.v",
+        "through.fir",
+        ":counter",
+    ],
+)
+
 # FireSim's compiler, once for each half, and for the pair in one piece. A
 # configuration is a list of names from its own jar, and the leftmost has the
 # last word: the exact mode, so that the halves do in each cycle what the whole
 # does; our platform; and FireAxe's own example of a cut at a module named
 # RocketTile over a cable, which is written for another board.
+#
+# Before it the units at the cut and the boxes around them are asked for a path
+# within a cycle, which FireAxe would not know of; one that is not listed in
+# check.rs stops the build (issue 2385).
 [genrule(
     name = side + "_goldengate",
     srcs = [
         "box.anno.json",
         circuit + ".fir",
-    ],
+    ] + [box for _, box in _AT_THE_CUT[circuit]],
     outs = [
         side + "/FireSim-generated.sv",
         side + "/FireSim-generated.const.h",
         side + "/goldengate.log",
     ],
     # FireAxe opens its logs in this directory and does not make it.
-    cmd = "mkdir -p midas/test-outputs && " +
+    cmd = "$(location :counter) cut-check $(location " + circuit + ".fir) " + " ".join([
+              unit + "=$(location " + box + ")"
+              for unit, box in _AT_THE_CUT[circuit]
+          ]) + " || exit 1; mkdir -p midas/test-outputs && " +
           "$(location @firesim_goldengate//:goldengate) " +
           "-i $(location " + circuit + ".fir) -td $(RULEDIR)/" + side + " " +
           "-faf $(location box.anno.json) " +
@@ -277,7 +325,10 @@ verilator_cc_library(
           "--allow-unrecognized-annotations --no-dedup " +
           "> $(RULEDIR)/" + side + "/goldengate.log 2>&1 " +
           "|| { tail -40 $(RULEDIR)/" + side + "/goldengate.log >&2; exit 1; }",
-    tools = ["@firesim_goldengate//:goldengate"],
+    tools = [
+        ":counter",
+        "@firesim_goldengate//:goldengate",
+    ],
 ) for side, circuit, config in [
     ("base", "cut", "ExactMode_NitefuryConfig_RocketTileQSFPBase"),
     ("half", "cut", "ExactMode_NitefuryConfig_RocketTileQSFPPartition0"),

@@ -318,6 +318,11 @@ impl<const N: usize, const L: usize> U<N, L> {
     pub const fn raw(self) -> u128 {
         self.0[0]
     }
+    /// What `.raw()` is in the body of a unit: see [`NoSign`].
+    #[doc(hidden)]
+    pub const fn raw_of_unsigned(self) -> u128 {
+        self.raw()
+    }
     /// One bit of it, counting from zero at the least significant.
     pub fn bit(self, i: usize) -> Bit {
         let (l, b) = (i / MAX_WIDTH, i % MAX_WIDTH);
@@ -814,6 +819,22 @@ impl<const N: usize, const L: usize> U<N, L> {
     }
 }
 
+/// A value whose `.raw()` is its bits as a number without a sign. A netlist
+/// takes it so, and Rust gives the `.raw()` of an [`I`] a sign: a comparison,
+/// a `>>`, a division and an `as` of it would differ (issue 2390). In the body
+/// of a unit `#[lower]` makes `.raw_of_unsigned()` of each `.raw()`. That of a
+/// [`U`] asks for nothing, and that of an `I` for this trait, which no type
+/// has.
+#[doc(hidden)]
+#[diagnostic::on_unimplemented(
+    message = "the `.raw()` of a signed value loses its sign in a netlist",
+    label = "this has a sign in Rust and none in the netlist",
+    note = "hold the value as a `U<N>`, and use `x.lt_signed(y)`, \
+            `x.sra(k)` and `x.sext::<M>()` where the sign counts; a signed \
+            division has no such form (issue 2390)"
+)]
+pub trait NoSign {}
+
 /// An N-bit signed value, two's complement, `N` at most
 /// [`MAX_WIDTH`].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -839,8 +860,16 @@ impl<const N: usize> I<N> {
         let shift = MAX_WIDTH - Self::WIDTH;
         I((v << shift) >> shift)
     }
-    /// The value as a plain signed integer.
+    /// The value as a plain signed integer. Not in a unit: see [`NoSign`].
     pub const fn raw(self) -> i128 {
+        self.0
+    }
+    /// What `.raw()` is in the body of a unit, where it is refused.
+    #[doc(hidden)]
+    pub fn raw_of_unsigned(self) -> i128
+    where
+        Self: NoSign,
+    {
         self.0
     }
 }

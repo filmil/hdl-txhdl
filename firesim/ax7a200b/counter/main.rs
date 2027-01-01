@@ -12,6 +12,9 @@
 //! * `sum`, `more`, `through-circuit <GCD.fir>` and `through-script <cycles>`:
 //!   the same for two with a path through one of them, see `through.rs`, and
 //!   `through_late-script` with the values that the two give when cut apart;
+//! * `cut-check <circuit> UNIT=BOX..`: fails if one of the units, or the box of
+//!   Verilog around it, has a path within a cycle that FireAxe would not know
+//!   of, or if the circuit has another box, see `check.rs`;
 //! * `script <most> <long steps>`: what a host does with the counter and what
 //!   it must see: a thousand steps of up to `most` cycles, and some of up to
 //!   a million. The count is that of the unit's own Rust run, `v` is worked
@@ -36,6 +39,7 @@
 //! cycle ahead of the step, so a second poke would change what is on offer;
 //! a check in the bridge's Verilog stops the simulation there, and on the
 //! board nothing would say so.
+mod check;
 mod circuit;
 mod counter;
 mod pair;
@@ -292,6 +296,33 @@ fn main() {
             let n = n.expect("a number of cycles");
             print!("{}", through::script(n, what != "through-script"));
         }
+        Some("cut-check") => {
+            let mut boxes = Vec::new();
+            for one in args.iter().skip(2) {
+                let (unit, text) = one.split_once('=').expect("UNIT=BOX");
+                let net = match unit {
+                    "counter" => Counter::lowered(unit),
+                    "near" => pair::Near::lowered(unit),
+                    "far" => pair::Far::lowered(unit),
+                    "sum" => through::Sum::lowered(unit),
+                    "more" => through::More::lowered(unit),
+                    _ => panic!("no unit `{unit}` here"),
+                };
+                let text = std::fs::read_to_string(text)
+                    .unwrap_or_else(|e| panic!("{text}: {e}"));
+                let found = check::paths(unit, &net)
+                    .and_then(|()| check::names_alone(unit, &text));
+                if let Err(e) = found {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+                boxes.push(text);
+            }
+            if let Err(e) = check::all_named(&file(&args), &boxes) {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
         Some("annotations") => {
             print!("{}", circuit::annotations(&file(&args)))
         }
@@ -309,7 +340,8 @@ fn main() {
                  | near | far | pair-circuit <fir> \
                  | pair-script <cycles> [again] \
                  | sum | more | through-circuit <fir> \
-                 | through-script <cycles> | through_late-script <cycles>"
+                 | through-script <cycles> | through_late-script <cycles> \
+                 | cut-check <fir> <unit>=<box>.."
             );
             std::process::exit(2);
         }
