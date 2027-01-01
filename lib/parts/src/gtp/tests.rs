@@ -209,7 +209,9 @@ impl Lane {
         }
         if told.enable {
             assert!(self.access.is_none(), "two accesses at once");
+            assert!(!was.enable, "an access of two clocks");
         }
+        assert!(told.enable || !told.write, "a write without an access");
         if told.restart {
             assert!(self.turned, "a restart before the line is in order");
         }
