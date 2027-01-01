@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # A choice of plain numbers takes the width of the value beside it: both
-# netlists give what Rust gives (issue 2310).
+# netlists give what Rust gives (issue 2310). So do numbers with no width
+# written, `x & !1` (issue 2392).
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_nvc//nvc:rules.bzl", "vhdl_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary")
@@ -18,6 +19,8 @@ rust_binary(
 UNITS = [
     "carry",
     "tall",
+    "short",
+    "forms",
 ]
 
 genrule(

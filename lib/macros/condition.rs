@@ -100,6 +100,11 @@ const RUST: [&str; 9] = [
     "if", "else", "while", "match", "return", "in", "break", "move", "yield",
 ];
 
+/// Whether an expression may follow the name `t`, a word of Rust's.
+pub(crate) fn is_word(t: &TokenTree) -> bool {
+    matches!(t, TokenTree::Ident(id) if RUST.contains(&id.to_string().as_str()))
+}
+
 fn braces_at(ts: &[TokenTree], k: usize) -> bool {
     matches!(ts.get(k), Some(TokenTree::Group(g))
         if g.delimiter() == Delimiter::Brace)
