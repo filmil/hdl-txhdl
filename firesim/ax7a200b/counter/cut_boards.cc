@@ -17,15 +17,19 @@
 //   before its first access, and after the last value before the gates are
 //   looked at once more;
 // - the session is another one between the look at it and the word that opens
-//   it, and the link falls between the starts of the two halves. Nothing is
+//   it, at either board, and the link falls between the starts of the two
+//   halves, where both gates hear of it before the second start. Nothing is
 //   lost then, and the run has to be right;
-// - a program ends by itself, this one is told to stop, the link never comes
-//   up, a run takes too long, and the two halves are on each other's boards.
+// - a program ends by itself, also with 0, or somebody else kills it;
+// - this program is told to stop, before the link is open and amid a run;
+// - the link never comes up, and a run takes too long;
+// - a board answers nothing, from the beginning or amid a run, or has another
+//   design, and the two halves are on each other's boards.
 //
-// Each has to end as cut_run.h says, with both halves held, and the next run
-// has to be right. Before each run the host ends the session, most often with
-// the cable in, and the gates alone have to clear what is under way. The last
-// run is long.
+// Each has to end as cut_run.h says, and with each half held, but on a board
+// that is silent or has another design. The next run has to be right. Before
+// each run the host ends the session, most often with the cable in, and the
+// gates alone have to clear what is under way. The last run is long.
 //
 // The pull at a step is the first, since it loses a word for certain: the one
 // that the base sends for that step. Its half has gone on, and the other one
@@ -223,6 +227,8 @@ public:
     h.slowest = {};
   }
   bool runs(int b) const override { return host[b].program.runs(); }
+  /// A board that is silent here still ends the access that is under way, as
+  /// the control port would within its own time.
   int ended(int b) override {
     while (host[b].busy)
       step();
@@ -403,10 +409,11 @@ struct Test {
   const std::vector<std::string> args;
   Limits limits = {0.001, 0.02};
 
-  /// One run, which has to end as it is said here, and its programs too. It
-  /// leaves each half held but one that is `left`.
+  /// One run, which has to end as it is said here, and its programs too, and
+  /// whose message has to have `why` in it. It leaves each half held but one
+  /// that is `left`.
   void ends(const char *what, End want, std::array<int, 2> programs_end = {},
-            int left = -1) {
+            int left = -1, const char *why = "") {
     if (programs_end == std::array<int, 2>{})
       programs_end = {want == End::Right ? 0 : BY_US, BY_US};
     printf("%s\n", what);
@@ -419,6 +426,8 @@ struct Test {
     printf("  ended with %d %s\n", static_cast<int>(got.end), got.why.c_str());
     if (got.end != want)
       fail("not as it should");
+    if (got.why.find(why) == std::string::npos)
+      fail(std::string("it does not say \"") + why + "\"");
     if (got.ended != programs_end)
       fail("the programs have ended with " + std::to_string(got.ended[0]) +
            " and " + std::to_string(got.ended[1]));
@@ -441,6 +450,9 @@ struct Test {
 /// and the test fails for it.
 constexpr uint32_t STEP = 76;
 
+/// In the environment of a program: what it ends with, if it is this one.
+constexpr char END_WITH[] = "CUT_BOARDS_END_WITH";
+
 /// Whether both halves' programs have made so many accesses.
 bool made(const World &w, uint64_t n) {
   return w.runs(0) && w.runs(1) && w.host[0].count >= n &&
@@ -450,10 +462,16 @@ bool made(const World &w, uint64_t n) {
 } // namespace
 
 int main(int argc, char **argv) {
-  // Started in the place of a half's program, this ends by itself.
+  // Started in the place of a half's program, this ends by itself: with 3, or
+  // as END_WITH has it, by a signal if that is less than zero.
   for (int k = 1; k < argc; ++k)
-    if (std::string(argv[k]).rfind("+ask=", 0) == 0)
-      return 3;
+    if (std::string(argv[k]).rfind("+ask=", 0) == 0) {
+      const char *const with = getenv(END_WITH);
+      const int status = with ? atoi(with) : 3;
+      if (status < 0)
+        kill(getpid(), -status);
+      return status;
+    }
   if (argc != 5) {
     fprintf(stderr, "usage: cut_boards <base driver> <half driver> "
                     "<short script> <long script>\n");
@@ -538,19 +556,23 @@ int main(int argc, char **argv) {
     w.links(false);
   };
   Test{w, {argv[0], programs[1]}, whole_script.args}.ends(
-      "the base's program ends before a break", End::Broken, {3, BY_US});
+      "the base's program ends before a break", End::Broken, {3, BY_US}, -1,
+      "the base's program has ended by itself, with 3");
   right();
 
-  w.before = [&](int, const Ask &ask) {
-    if (ask.addr != OPEN)
-      return;
-    w.before = nullptr;
-    w.cut = true;
-    w.links(false);
-    w.cut = false;
-    w.links(true);
-  };
-  brief.ends("another session before its number is told", End::Right);
+  // Before the first board is told the number, and between the two.
+  for (const int at : {0, 1}) {
+    w.before = [&w, at](int b, const Ask &ask) {
+      if (b != at || ask.addr != OPEN)
+        return;
+      w.before = nullptr;
+      w.cut = true;
+      w.links(false);
+      w.cut = false;
+      w.links(true);
+    };
+    brief.ends("another session before its number is told", End::Right);
+  }
 
   w.before = [&](int b, const Ask &ask) {
     if (b != 1 || ask.addr != CONTROL || ask.data != GO)
@@ -562,11 +584,23 @@ int main(int argc, char **argv) {
   };
   brief.ends("the link falls between the two starts", End::Right);
 
+  // Ctrl-C at a terminal goes to a whole group of processes. The programs must
+  // not hear of it, or they would seem to have ended by themselves.
+  const pid_t group = getpgrp();
+  setpgid(0, 0);
   w.each_clock = [&] {
     if (stop == 0 && made(w, 1000))
-      std::raise(SIGTERM);
+      kill(0, SIGTERM);
   };
   whole_script.ends("this program is told to stop", End::Stopped);
+  setpgid(0, group);
+  right();
+  w.before = [&](int, const Ask &ask) {
+    if (ask.addr == LINK)
+      std::raise(SIGTERM);
+  };
+  brief.ends("this program is told to stop before the run", End::Stopped,
+             {-1, -1});
   right();
 
   Test{w, {programs[0], argv[0]}, whole_script.args}.ends(
@@ -575,14 +609,28 @@ int main(int argc, char **argv) {
   Test{w, {argv[0], programs[1]}, whole_script.args}.ends(
       "the base's program ends by itself", End::Wrong, {3, BY_US});
   right();
+  // Only the base's program may end well.
+  setenv(END_WITH, "0", 1);
+  Test{w, {programs[0], argv[0]}, whole_script.args}.ends(
+      "the half's program ends well", End::Wrong, {BY_US, 0});
+  right();
+  // As a host does that is out of memory, and as cut_run.h does itself.
+  setenv(END_WITH, std::to_string(-SIGKILL).c_str(), 1);
+  Test{w, {argv[0], programs[1]}, whole_script.args}.ends(
+      "the base's program is killed by another", End::Wrong,
+      {128 + SIGKILL, BY_US});
+  right();
+  unsetenv(END_WITH);
 
   w.cut = true;
   brief.ends("the cable is not in", End::NoLink, {-1, -1});
   right();
 
-  w.alien = 1;
-  brief.ends("a board has another design", End::Misplaced, {-1, -1}, 1);
-  right();
+  for (const int b : {0, 1}) {
+    w.alien = b;
+    brief.ends("a board has another design", End::Misplaced, {-1, -1}, b);
+    right();
+  }
 
   for (const int b : {0, 1}) {
     w.each_clock = [&w, b] {
@@ -591,6 +639,15 @@ int main(int argc, char **argv) {
     };
     whole_script.ends("a board does not answer any more", End::NoAnswer,
                       {BY_US, BY_US}, b);
+    // Its half goes on, and has to be held though the other board, which is
+    // asked first, is silent now.
+    if (b == 1) {
+      if (now_of(w.look(1, STATE)) == HELD)
+        fail("the half of a silent board is held");
+      w.silent = 0;
+      brief.ends("a board is silent and the other half runs", End::NoAnswer,
+                 {-1, -1}, 0);
+    }
     right();
   }
 

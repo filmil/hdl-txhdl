@@ -581,7 +581,7 @@ test_suite(
 # The pair over two boards (issue 2387): each half with all that stands beside
 # it on its board, as Verilog, and the host's programs, which speak to the
 # boards over a socket. The host's steps are those for real boards (issue 2406).
-# Something else goes wrong in each of some twenty runs, and the next one has to
+# Something else goes wrong in each of over twenty runs, and the next one has to
 # be right from its beginning to its end.
 [genrule(
     name = "cut_half_" + half + "_v",
