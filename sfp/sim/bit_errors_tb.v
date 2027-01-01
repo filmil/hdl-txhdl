@@ -383,6 +383,10 @@ module bit_errors_tb;
     finish;
   end
 
+  // The model is slow, and a receiver waits 460 us for its clock: the time
+  // now and then, for whoever reads the log of a case that runs.
+  always #20_000 $display("%0d us", $time / 1000);
+
   // Nothing here takes this long.
   initial begin
     #12_000_000;

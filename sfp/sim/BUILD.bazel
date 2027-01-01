@@ -4,7 +4,9 @@
 # other one's receiver:
 #   bazel test //sfp/sim:bit_errors_cable_test
 #   bazel test //sfp/sim:bit_errors_test
-# The second runs the four cases. Manual, as every Vivado target is.
+# The second runs the four cases. A case takes longer than the hour that
+# Bazel gives a test at the most, so they want `--test_timeout` with it.
+# Manual, as every Vivado target is.
 load("@rules_vivado//build/vivado:rules.bzl", "vivado_library", "vivado_test")
 
 package(default_visibility = ["//visibility:public"])
