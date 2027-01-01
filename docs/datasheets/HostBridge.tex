@@ -88,7 +88,8 @@ as a single-beat write at \code{saddr}, which then moves by a beat's
 width, \code{STRB} bytes, or not at all for a fixed burst. The beats are
 routed by their own addresses.
 \item The answers to a split burst are merged: \code{pend} counts
-those still to come and \code{err} whether any was not \code{OKAY}. A
+those still to come, up to 256 (issue 2412), and \code{err} whether any
+was not \code{OKAY}. A
 \code{B} packet under the burst's identifier is counted rather than
 passed on, and the one that completes the count is answered to
 \code{b} in its place, \code{SLVERR} if \code{err} was set and
@@ -147,6 +148,8 @@ next word untouched.
 \item \code{a\_short\_write\_does\_not\_take\_a\_long\_ones\_answers} and
 \code{every\_refused\_write\_is\_answered} are beside those eight, and
 have the bridge alone, with several writes out at once (issue 2404).
+\item So is \code{a\_write\_of\_256\_beats\_is\_answered\_once}, whose next
+long write waits for that answer (issue 2412).
 \item \code{two\_hosts\_write\_sixteen\_beats\_at\_once\_and\_every\_word\_lands}
 has hosts at 0,0 and 1,0 each writing sixteen words to one memory
 at once and reading them back: every word in its place and in order,

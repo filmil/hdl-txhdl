@@ -543,6 +543,73 @@ mod tests {
         assert_eq!(told, [(1, Resp::Okay), (2, Resp::SlvErr)]);
     }
 
+    /// A write of 256 beats, the most that AXI4 has, is answered once, with
+    /// the error of its last beat, and the next long write waits for that.
+    /// The count of its answers had 8 bits and began at 0, so each of them
+    /// reached the host by itself (issue 2412).
+    #[test]
+    fn a_write_of_256_beats_is_answered_once() {
+        type P = Pkt<XB, YB, A, D, S, I>;
+        let (aw_tx, aw) = chan::<Aw<A, I>, DefaultClock>();
+        let (_ar_tx, ar) = chan::<Ar<A, I>, DefaultClock>();
+        let (w_tx, w) = chan::<W<D, S>, DefaultClock>();
+        let (rsp_tx, rsp) = chan::<P, DefaultClock>();
+        let (req, req_rx) = chan::<P, DefaultClock>();
+        let (b, b_rx) = chan::<B<I>, DefaultClock>();
+        let (r, _r_rx) = chan::<R<D, I>, DefaultClock>();
+        let mut bridge = Bridge::default();
+        let mut sim = Running::new(bridge.run((aw, ar, w, rsp), (req, b, r)));
+        // 256 beats under 2, then two under 1.
+        let mut phases = vec![(2u8, 255u8), (1, 1)];
+        let mut beat = 0;
+        // The packets that left, by identifier, and how many are answered.
+        // None is before the first write has long left.
+        let mut left = Vec::new();
+        let mut answered = 0;
+        let mut told = Vec::new();
+        for t in 0..1500 {
+            if !phases.is_empty() && aw_tx.ready().to_bool() {
+                let (id, len) = phases.remove(0);
+                aw_tx.send(Aw {
+                    id: U::from(id),
+                    addr: U::from(0x1000u32),
+                    len: U::from(len),
+                    ..Aw::default()
+                });
+            }
+            if beat < 258 && w_tx.ready().to_bool() {
+                beat += 1;
+                w_tx.send(W {
+                    last: Bit::from_bool(beat == 256 || beat == 258),
+                    ..W::default()
+                });
+            }
+            if let Some(p) = req_rx.recv() {
+                left.push(p.id.raw());
+            }
+            if t == 700 {
+                assert_eq!(left, [2; 256], "the second write waits");
+            }
+            if t >= 700 && answered < left.len() && rsp_tx.ready().to_bool() {
+                let id = left[answered];
+                answered += 1;
+                rsp_tx.send(P {
+                    chan: Chan::B,
+                    id: U::from(id),
+                    resp: [Resp::Okay, Resp::SlvErr]
+                        [usize::from(answered == 256)],
+                    ..P::default()
+                });
+            }
+            if let Some(b) = b_rx.recv() {
+                told.push((b.id.raw(), b.resp));
+            }
+            sim.cycle();
+        }
+        assert_eq!(left.len(), 258, "a packet for each beat");
+        assert_eq!(told, [(2, Resp::SlvErr), (1, Resp::Okay)]);
+    }
+
     /// Every wrapping write is answered, with the host slow to take the
     /// answers: one that was refused while another's answer still waited took
     /// its place, and one of the two was never answered (issue 2404).

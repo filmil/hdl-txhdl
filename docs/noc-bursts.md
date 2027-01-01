@@ -229,7 +229,7 @@ it is, it is refused as a long write is refused now.
    once, with the worst response it saw. **Done.** The phase is held
    in registers, 8 for the beats left, `A` for the address, `I` for
    the identifier, one for fixed, and 18 for the size and hints sent
-   again with each beat; the merge is 8 for the answers still to come
+   again with each beat; the merge is 9 for the answers still to come
    and one for whether any was an error. One burst is split at a time
    and the next long write waits for its answer; single-beat writes
    and reads do not. The answer is `SlvErr` if any beat's was not
@@ -239,12 +239,13 @@ it is, it is refused as a long write is refused now.
    simulation client leaves it at zero, which is its own issue.
 3. The cap `L` as a parameter, with `SlvErr` above it. **Not built,
    on purpose.** Under D there is no buffer for a cap to size: the
-   counter is 8 bits whichever cap is chosen, since `len` is, and a
-   burst of 256 beats costs the bridge nothing a burst of two does
-   not. A parameter would be policy without a mechanism behind it,
-   and `HostBridge` has twenty parameters already. The 4 KiB rule is
-   the host's, as it is on any AXI link. If a cap is wanted later it
-   is one comparison in `refuse`.
+   counter of the beats is 8 bits whichever cap is chosen, since `len` is,
+   and that of the answers 9, so a burst of 256 beats costs the bridge
+   nothing a burst of two does not. It had 8 until issue 2412, and each of
+   the 256 answers went to the host by itself. A parameter would be policy
+   without a mechanism behind it, and `HostBridge` has twenty parameters
+   already. The 4 KiB rule is the host's, as it is on any AXI link. If a
+   cap is wanted later it is one comparison in `refuse`.
 4. `FIXED`, which is the same address each time: **done**, the
    address does not move. `WRAP` is **still refused**, as every long
    write was, since the wrap is not computed at the bridge.

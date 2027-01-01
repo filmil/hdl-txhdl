@@ -56,7 +56,7 @@ type Phase = Addr<16, 2>;
 /// Clocks of random inputs, after the cases by hand and before the end, where
 /// what is still owed is answered.
 const RANDOM: usize = 8000;
-const HAND: usize = 160;
+const HAND: usize = 800;
 const END: usize = 500;
 
 /// The node an address is for.
@@ -165,7 +165,8 @@ fn main() {
     use BurstKind::{Fixed, Incr, Wrap};
     // By hand: one beat to each range of the map, four beats that are split
     // and cross from the first range into the second, a fixed write, a
-    // wrapping one, one beat after it, and twenty beats.
+    // wrapping one, one beat after it, twenty beats, and 256, which is the
+    // most that there is (issue 2412), with a long write behind them.
     let mut hand: VecDeque<(u16, usize, BurstKind)> = [
         (0x1004, 1, Incr),
         (0x2008, 1, Incr),
@@ -175,6 +176,8 @@ fn main() {
         (0x1020, 4, Wrap),
         (0x1040, 1, Incr),
         (0x2fe0, 20, Incr),
+        (0x1400, 256, Incr),
+        (0x2400, 2, Incr),
     ]
     .into();
     let mut hand_reads: VecDeque<(u16, usize, BurstKind)> =
