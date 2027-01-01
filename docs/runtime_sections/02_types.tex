@@ -20,7 +20,13 @@ remainder bit by bit. The narrow forms of \code{slice}, \code{resize},
 bits; their \code{\_wide} forms, \code{slice\_wide}, \code{resize\_wide},
 \code{zext\_wide}, \code{sext\_wide}, \code{concat\_wide} and
 \code{mul\_wide}, take the result's limb count and work across limbs. A
-wide \code{I<N>} is not written yet. A width
+wide \code{I<N>} is not written yet. An \code{I<N>} has \code{+},
+\code{==} and \code{!=}, which are the same with a sign and without, and a
+unit may hold one and choose it. Its \code{.raw()} has a sign in Rust
+and would have none in a netlist, so \code{\#[lower]} refuses that
+(issue~2390). Where the sign counts, a unit holds a \code{U<N>} and uses
+\code{lt\_signed}, \code{sra} and \code{sext}; for a signed division there
+is nothing. A width
 that is an
 expression of other widths, \code{U<\{A + B\}>}, needs nightly Rust,
 which is the largest constraint the embedding found, and the

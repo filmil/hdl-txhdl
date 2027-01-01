@@ -7,9 +7,13 @@
 //! other one fits, however its name came to stand there (issue 2341). The
 //! call is the one that was written, and the netlist is read from the code
 //! before this.
+//!
+//! And `x.raw()` is `x.raw_of_unsigned()` there, which is the same for a `U<N>`
+//! and which an `I<N>` refuses: the netlist takes the bits as a value without
+//! a sign, and the `i128` that an `I<N>` gives in Rust has one (issue 2390).
 use crate::condition::kept;
 use crate::{is_ident, punct_at};
-use proc_macro::{Delimiter, Group, Span, TokenStream, TokenTree};
+use proc_macro::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 
 /// Each name with the path of TxHDL's function and with its arguments.
 const OURS: [(&str, &str, usize); 3] = [
@@ -83,6 +87,10 @@ fn calls(
                         let own = inlined.contains(&name);
                         out.extend(same(&ts[k], (!own).then_some(path)));
                     }
+                    None if name == "raw" && read(&ts, k) => {
+                        let id = Ident::new("raw_of_unsigned", id.span());
+                        out.extend([TokenTree::Ident(id)]);
+                    }
                     _ => out.extend([ts[k].clone()]),
                 }
             }
@@ -126,6 +134,17 @@ fn called(ts: &[TokenTree], k: usize) -> bool {
     let args = matches!(ts.get(k + 1), Some(TokenTree::Group(g))
         if g.delimiter() == Delimiter::Parenthesis);
     args && !(method || twice(':') || written)
+}
+
+/// Whether `x.raw()` is read here, with `raw` at `ts[k]`, and not the end of a
+/// range, `0..raw()`, or the rest of a struct, `S { ..raw() }`.
+fn read(ts: &[TokenTree], k: usize) -> bool {
+    k > 0
+        && punct_at(ts, k - 1, '.')
+        && !(k > 1 && punct_at(ts, k - 2, '.'))
+        && matches!(ts.get(k + 1), Some(TokenTree::Group(g))
+            if g.delimiter() == Delimiter::Parenthesis
+                && g.stream().is_empty())
 }
 
 /// The function that the call at `name` goes to: `name`, held to be the one

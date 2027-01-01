@@ -304,6 +304,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# The `.raw()` of a signed value is refused in a unit (issue 2390): what
+# `#[lower]` makes of a `.raw()`, and that no signed value has it.
+rust_test(
+    name = "signed_raw_test",
+    srcs = ["tests/signed_raw.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # An array of memories, indexed like an array of registers (issue 1845).
 rust_test(
     name = "mems_test",
