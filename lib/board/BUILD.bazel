@@ -42,6 +42,27 @@ filegroup(
 
 exports_files(["bscan_user4.xdc"])
 
+# The two lanes of a serial link through the SFP cages (issue 2333):
+# `gtp_pair` is the transceivers and their clocks, and `gtp_ends` that pair
+# with its reset units and the order of the characters. A design with
+# `gtp_ends` brings the netlists of those units itself.
+filegroup(
+    name = "gtp_pair",
+    srcs = [
+        "gtp_lane.v",
+        "gtp_pair.v",
+        ":line_clock_gate",
+    ],
+)
+
+filegroup(
+    name = "gtp_ends",
+    srcs = [
+        "gtp_ends.v",
+        ":gtp_pair",
+    ],
+)
+
 # chan_cdc's resets, released in either order and alone (issue 1325), and how
 # long reset_hold holds one (issue 2281), under the hermetic Verilator, as
 # //tools/vlcheck runs a testbench.
