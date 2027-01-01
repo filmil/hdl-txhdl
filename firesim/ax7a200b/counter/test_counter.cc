@@ -176,8 +176,10 @@ public:
           }
           if (!to_be_wrong)
             expect(false, nullptr);
+          // At once, with no access more: who looks at this run from outside
+          // could else end it on its way to its end.
           if (strict)
-            return;
+            std::_Exit(1);
         }
       }
     }

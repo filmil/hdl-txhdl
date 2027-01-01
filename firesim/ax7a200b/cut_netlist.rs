@@ -29,15 +29,16 @@ impl Clock for Line {
 /// How long the simulator may take for an answer: a tenth of a second of the
 /// host's 50 MHz, in 23 bits.
 ///
-/// An access of the pair's program waits for no target cycle and so for
-/// nothing that comes over the cable. Its registers answer at once. `STEP`, the
-/// one that could be held, is a queue of two words in front of the bridge, and
-/// the bridge takes the next when the step before is done; the program asks
-/// for a step only then. So neither the length of a step nor that of the cable
-/// is in this time. A program that asked for three steps without waiting
-/// would be held for the first. Another design's bridges need the same look,
-/// and the time is this long for them: the pair's longest access took 8 clocks
-/// in cut_boards.cc, which prints it.
+/// An access of the pair's program waits for no target cycle and so for nothing
+/// that comes over the cable. Its registers answer at once. `STEP`, the one
+/// that could be held, is a queue of two words in front of the bridge, and the
+/// bridge takes the next when the step before is done; the program asks for a
+/// step only then. So neither the length of a step nor that of the cable is in
+/// this time. A program that asked for three steps without waiting would be
+/// held for the first. The program of the other half asks for one step of
+/// `0xffff_ffff` cycles and then only reads whether that is done. Another
+/// design's bridges need the same look, and the time is this long for them: the
+/// pair's longest access took 8 clocks in cut_boards.cc, which prints it.
 ///
 /// The host has to wait for longer, or it gives up an access before the port
 /// says that it is dead. Its driver, simif_ax7a200b_eth.cc, asks again every

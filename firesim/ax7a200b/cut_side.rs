@@ -18,6 +18,9 @@
 //! | `0x6000_0000` | the control port's own word |
 //! | `0x8000_0000` | the board's own registers |
 //!
+//! An address in the simulator's 32 MB that none of its registers has gets no
+//! answer, and then its side is dead until the half's next reset.
+//!
 //! Each access waits for the one before, so for one to the simulator that is
 //! not answered up to the time of the control port, `WAIT`. The host's patience
 //! has to be longer than that, whatever it asks for.

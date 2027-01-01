@@ -28,8 +28,9 @@
 //! way. The design's registers keep their values, and its memories too. So each
 //! run but the first since the board was loaded begins with the design's own
 //! reset, which the host's program gives it as it gives any input. A memory
-//! keeps its words over that as well. A design that has one, a processor's
-//! caches or its RAM, needs them written again, or the board loaded anew.
+//! keeps its words over that as well, and so does a register that the design
+//! does not reset. A design that has such, a processor with its caches and its
+//! RAM, needs them written again, or the board loaded anew.
 use txhdl::comp::{mux, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, regmap, with, Trace};

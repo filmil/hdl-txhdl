@@ -159,7 +159,9 @@ impl Both {
 /// the middle of an exchange, and resets both sides twice.
 ///
 /// With `again` it is for a design that has run before, and begins with a
-/// reset: FireSim's own empties the simulator and not the design.
+/// reset: FireSim's own empties the simulator and not the design. That puts
+/// this design back whole, since it resets each of its registers and has no
+/// memory.
 pub fn script(cycles: u64, again: bool) -> String {
     let mut random = Random(0x5eed_2245);
     let (mut both, mut out) = (Both::default(), String::new());

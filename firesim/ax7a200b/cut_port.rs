@@ -23,9 +23,10 @@ pub const SIMULATOR: u32 = 0;
 pub const GATE: u32 = 1;
 /// This unit's own word, from `0x6000_0000` to `0x7fff_ffff`.
 pub const OWN: u32 = 2;
-/// Nowhere, from `0x0200_0000` to `0x3fff_ffff`. The simulator's port has 25
-/// bits of an address, so each of these would be one of its registers again,
-/// and a write would change that. It gets an error here.
+/// Nowhere: from `0x0200_0000` to `0x3fff_ffff`, and all from `0x8000_0000` up
+/// that still comes here. The simulator's port has 25 bits of an address, so
+/// each of these would be one of its registers again, and a write would change
+/// that. It gets an error here.
 pub const NOWHERE: u32 = 3;
 
 // begin{state}
@@ -185,7 +186,7 @@ impl<const WAIT: usize, const COUNT: usize> Unit for CutPort<WAIT, COUNT> {
             let _ = bus.w.recv_if(take_w);
             let _ = bus.ar.recv_if(take_r);
             let new = mux(take_w, awh.addr, arh.addr);
-            let beyond = new.slice::<25, 5>() != 0;
+            let beyond = new.slice::<25, 7>() != 0;
             let place = select!(new.slice::<29, 3>().raw() => {
                 2 => U::<2>::from(GATE),
                 3 => U::<2>::from(OWN),
@@ -613,14 +614,12 @@ mod tests {
     fn each_access_goes_to_its_place_and_its_answer_back() {
         let mut b = Bench::new(Some(3));
         b.right(0x40);
-        // Nothing else decodes an address up there.
-        b.right(0x8000_0004);
         assert!(b.access(true, 0x44).1);
         b.gate_answers();
         assert!(b.access(true, 0x4000_0004).1);
         assert_eq!(b.own(), (0, 0));
         assert!(!b.access(true, 0x6000_0000).1, "read only");
-        let sim = [(false, 0x40), (false, 0x8000_0004), (true, 0x44)];
+        let sim = [(false, 0x40), (true, 0x44)];
         assert_eq!(*b.world.sim.borrow(), sim);
         let gate = [(false, 0x4000_0008), (true, 0x4000_0004)];
         assert_eq!(*b.world.gate.borrow(), gate);
@@ -635,7 +634,8 @@ mod tests {
         let mut b = Bench::new(Some(0));
         b.right(0x01ff_fffc);
         b.world.sim.borrow_mut().clear();
-        for addr in [0x0200_0000, 0x0400_0040, 0x2000_0040, 0x3fff_fffc] {
+        let past = [0x0200_0000, 0x0400_0040, 0x2000_0040, 0x3fff_fffc];
+        for addr in past.into_iter().chain([0x8000_0000, 0xffff_fffc]) {
             b.refused(false, addr, true);
             b.refused(true, addr, true);
         }

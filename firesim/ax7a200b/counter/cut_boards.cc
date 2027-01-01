@@ -24,7 +24,10 @@
 //     the link is in its next session before the halves are held. Open the
 //     session, start again, and pull the cable once more, eight times in all,
 //     each time at another moment.
-//  4. Run the script to its end.
+//  4. Amid them comes a run that the host ends by itself, with the cable in:
+//     it ends the session at one board, and the gates have to clear what is
+//     under way.
+//  5. Run the script to its end.
 //
 // Where the base waits for its program, the other half's word for the next
 // cycle has come and lies in FireSim's queue there. That is most of the time,
@@ -71,7 +74,7 @@ namespace {
 // The gate's registers, `gate_regs` in cut_gate.rs.
 constexpr uint32_t GATE = 0x40000000, ID = GATE, CONTROL = GATE + 4,
                    STATE = GATE + 8, LINK = GATE + 12, OPEN = GATE + 20;
-constexpr uint32_t HOLD = 0, GO = 1;
+constexpr uint32_t HOLD = 0, GO = 1, END = 2;
 constexpr uint32_t HELD = 0, RUNNING = 1, BROKEN = 2;
 uint32_t now_of(uint32_t state) { return state & 3; }
 bool whole(uint32_t state) { return state >> 2 & 1; }
@@ -210,7 +213,7 @@ public:
     h.wanted = true;
     h.done = false;
     for (const uint64_t from = clocks; !h.done; step())
-      if (clocks - from > MOST)
+      if (clocks - from > PATIENCE)
         fail("board " + std::to_string(b) + " does not answer");
     return h.said;
   }
@@ -260,9 +263,18 @@ public:
     h.slowest = {};
   }
   bool runs(int b) const { return host[b].fd >= 0; }
-  /// Ends a program that has not ended, and gives what it ended with.
+  /// Ends a program that has not ended, and gives what it ended with. One that
+  /// has just had an answer may be on its way to its end: so it has to ask
+  /// again first, or close its socket.
   int ended(int b) {
     Host &h = host[b];
+    while (h.busy)
+      step();
+    char any;
+    if (h.fd >= 0 && recv(h.fd, &any, 1, MSG_PEEK) <= 0) {
+      close(h.fd);
+      h.fd = -1;
+    }
     if (h.fd >= 0) {
       kill(h.pid, SIGKILL);
       close(h.fd);
@@ -283,7 +295,9 @@ private:
   /// The beats that the longest way takes, `LinkConfig::WAY`, less what of it
   /// is in the link's own registers.
   static constexpr size_t WAY = 40;
-  static constexpr uint64_t MOST = 2'000'000;
+  /// The clocks that something may take to happen, and an access: that is more
+  /// than the control port's own time, 5,000,000, so its error comes first.
+  static constexpr uint64_t MOST = 2'000'000, PATIENCE = 6'000'000;
 
   /// The next edge of any clock. A board's own clock is the other one's line
   /// clock.
@@ -329,14 +343,21 @@ private:
     clocks += b == 0;
     bool aw, w, ar;
     board_b.taken(aw, w, ar);
-    Answer a = {};
+    Answer a = {}, other;
     const bool answered = h.busy && board_b.answer(h.ask.write, a);
+    if (board_b.answer(!h.ask.write, other) ||
+        (!h.busy && board_b.answer(h.ask.write, other)))
+      fail("an answer that nobody has asked for, at board " +
+           std::to_string(b));
     board_b.clk(true);
     board_b.eval();
     ++ticks[b];
     h.aw &= !aw;
     h.w &= !w;
     h.ar &= !ar;
+    if (answered && (h.aw || h.w || h.ar))
+      fail("an answer before the whole of its access has gone, at board " +
+           std::to_string(b));
     if (answered)
       answer(h, a, ticks[b]);
     if (!h.busy)
@@ -421,40 +442,70 @@ void hold(World &w) {
   for (int b = 0; b < 2; ++b) {
     if (!w.write(b, CONTROL, HOLD))
       fail("no hold");
-    if (now_of(w.read(b, STATE)) != HELD)
-      fail("not held");
+    if (const uint32_t s = w.read(b, STATE); now_of(s) != HELD || whole(s))
+      fail("not held, or called whole");
     // A half in reset has no control port.
     if (w.access(b, {0, 0, 0}).resp == 0)
       fail("a half that is held has answered");
   }
 }
 
-/// Amid a run the cable is pulled, so many clocks after so many accesses of
-/// the base's program, and both gates have to say so.
-void broken(World &w, uint64_t accesses, uint64_t clocks) {
-  w.until("accesses in the run", [&] {
-    w.run(1);
-    return w.host[0].count > accesses || !w.runs(0) || !w.runs(1);
-  });
-  w.run(clocks);
-  w.cut = true;
-  w.until("both broken", [&] {
-    return now_of(w.read(0, STATE)) == BROKEN &&
-           now_of(w.read(1, STATE)) == BROKEN;
-  });
-  // The gates know it some clocks before the links' own status.
-  w.until("both links down",
-          [&] { return !up(w.read(0, LINK)) && !up(w.read(1, LINK)); });
-  for (int b = 0; b < 2; ++b) {
-    if (whole(w.read(b, STATE)))
-      fail("a broken run is called whole");
-    w.read(b, 0);
-  }
-  // One that has ended has seen a wrong value, or its script is too short.
+/// Whether a gate says that its run is broken, and then not `whole` any more.
+bool is_broken(World &w, int b) {
+  const uint32_t s = w.read(b, STATE);
+  if (now_of(s) == BROKEN && whole(s))
+    fail("a broken run is called whole");
+  return now_of(s) == BROKEN;
+}
+
+/// Ends both programs amid their run. One that has ended by itself has seen a
+/// wrong value, or its script is too short.
+void end_programs(World &w) {
   for (int b = 0; b < 2; ++b)
     if (const int got = w.ended(b); got != 128 + SIGKILL)
       fail("the program of half " + std::to_string(b) +
-           " has ended before its run was broken, with " + std::to_string(got));
+           " has ended amid its run, with " + std::to_string(got));
+}
+
+/// Waits for so many accesses of the base's program.
+void accesses(World &w, uint64_t n) {
+  w.until("accesses in the run", [&] {
+    w.run(1);
+    return (w.host[0].count > n && w.host[1].count > 0) || !w.runs(0) ||
+           !w.runs(1);
+  });
+}
+
+/// Amid a run the host ends the session at one board. The other board's link
+/// hears of it, and its gate calls that a break.
+void ends(World &w) {
+  accesses(w, 1000);
+  for (int b = 0; b < 2; ++b)
+    if (const uint32_t s = w.read(b, STATE); now_of(s) != RUNNING || !whole(s))
+      fail("a run is not whole: " + gates(w));
+  end_programs(w);
+  if (!w.write(0, CONTROL, END))
+    fail("the session is not ended");
+  w.until("the other gate hears of the end", [&] { return is_broken(w, 1); });
+  // The ended link stays down until its half is held.
+  w.until("both links down",
+          [&] { return !up(w.read(0, LINK)) && !up(w.read(1, LINK)); });
+  printf("the host has ended the session\n");
+}
+
+/// Amid a run the cable is pulled, so many clocks after so many accesses of
+/// the base's program, and both gates have to say so.
+void broken(World &w, uint64_t n, uint64_t clocks) {
+  accesses(w, n);
+  w.run(clocks);
+  w.cut = true;
+  w.until("both broken", [&] { return is_broken(w, 0) && is_broken(w, 1); });
+  // The gates know it some clocks before the links' own status.
+  w.until("both links down",
+          [&] { return !up(w.read(0, LINK)) && !up(w.read(1, LINK)); });
+  for (int b = 0; b < 2; ++b)
+    w.read(b, 0);
+  end_programs(w);
   printf("the cable is pulled and both gates say so\n");
   longest(w);
 }
@@ -478,9 +529,12 @@ void start(World &w, const char *const *programs,
         told[b] = session(link[b]);
     return opened(link[0]) && opened(link[1]);
   });
-  for (int b = 0; b < 2; ++b)
+  for (int b = 0; b < 2; ++b) {
     if (!w.write(b, CONTROL, GO))
       fail("no start");
+    if (const uint32_t s = w.read(b, STATE); now_of(s) != RUNNING || !whole(s))
+      fail("started, and not running whole: " + gates(w));
+  }
   printf("session %u is open and both halves run\n", session(link[0]));
   for (int b = 0; b < 2; ++b)
     w.start(b, programs[b], args);
@@ -503,6 +557,10 @@ int main(int argc, char **argv) {
 
   const char *const programs[2] = {argv[1], argv[2]};
   for (unsigned k = 0; k < 8; ++k) {
+    if (k == 4) {
+      start(w, programs, args);
+      ends(w);
+    }
     // Well after the programs' own beginning, and before the script's end.
     start(w, programs, args);
     broken(w, 600 + 101 * k, 7 * k);
@@ -515,7 +573,7 @@ int main(int argc, char **argv) {
       w.until("the link's next session",
               [&] { return up(w.read(0, LINK)) && up(w.read(1, LINK)); });
       for (int b = 0; b < 2; ++b)
-        if (now_of(w.read(b, STATE)) != BROKEN)
+        if (!is_broken(w, b))
           fail("a run has left its break by itself");
     }
   }
@@ -533,7 +591,8 @@ int main(int argc, char **argv) {
     if (const uint32_t s = w.read(b, STATE); now_of(s) != RUNNING || !whole(s))
       fail("the last run is not whole: " + gates(w));
   const int got = w.ended(0);
-  w.ended(1);
+  if (const int half = w.ended(1); half != 128 + SIGKILL)
+    fail("the half's program has ended too, with " + std::to_string(half));
   longest(w);
   printf("the last run took %" PRIu64 " host clocks\n", w.clocks - from);
   if (got != 0)
