@@ -469,8 +469,9 @@ mod tests {
     }
 
     /// Prints how long a test took when it ends, passed or failed, so
-    /// that a slower test shows in the log: parts_test is one target, and
-    /// a CI host is about three times slower than a quiet one.
+    /// that a slower test shows in the log: parts_ledcam_test has one
+    /// limit for them all, and a CI host is about three times slower than
+    /// a quiet one.
     struct Timed(&'static str, std::time::Instant);
 
     impl Timed {
