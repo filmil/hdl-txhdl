@@ -367,7 +367,12 @@ module bit_errors_lane (
       .RXCDRLOCK(),
 
       // The buffers are in use, so the ways around them are off (p. 94 and
-      // 173).
+      // 173). The two power downs, `RXPHDLYPD` and `TXPHDLYPD`, are where the
+      // vendor's two sources differ: the guide has them high without a way
+      // around a buffer (p. 96 and 175), the vendor's wizard has them low for
+      // the same buffers. They are low here, as the vendor's model of the
+      // transceiver gives words with both low and only x with both high. The
+      // model doesn't say what a device does with them high.
       .RXBUFRESET(1'b0),
       .RXBUFSTATUS(),
       .TXBUFSTATUS(),
@@ -380,7 +385,7 @@ module bit_errors_lane (
       .RXPHALIGN(1'b0),
       .RXPHALIGNDONE(),
       .RXPHALIGNEN(1'b0),
-      .RXPHDLYPD(1'b1),
+      .RXPHDLYPD(1'b0),
       .RXPHDLYRESET(1'b0),
       .RXPHMONITOR(),
       .RXPHOVRDEN(1'b0),
@@ -400,7 +405,7 @@ module bit_errors_lane (
       .TXPHALIGN(1'b0),
       .TXPHALIGNDONE(),
       .TXPHALIGNEN(1'b0),
-      .TXPHDLYPD(1'b1),
+      .TXPHDLYPD(1'b0),
       .TXPHDLYRESET(1'b0),
       .TXPHDLYTSTCLK(1'b0),
       .TXPHINIT(1'b0),
