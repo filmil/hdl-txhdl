@@ -9,8 +9,10 @@
 //! zeros (issue 2307).
 //!
 //! The numbers are here alone, as the arms of a choice, in a sum and on
-//! an output. Each result is on an output port, so that all are traced
-//! and replayed under nvc and Verilator.
+//! an output. What is added to a choice of numbers depends on their width,
+//! so there they have one, `U::<40>::from(..)` (issue 2310). Each result
+//! is on an output port, so that all are traced and replayed under nvc and
+//! Verilator.
 use txhdl::comp::trace::{stop, Wave};
 use txhdl::comp::{
     mux, signal, Clock, DefaultClock, In, Out, Reg, Running, Unit,
@@ -53,7 +55,7 @@ impl Unit for BigConst {
                 was: c,
                 c ? plain: 0xffff_ffffu64,
                 pick: mux(c, 0xffff_ffffu64, 1),
-                sum: mux(c, 0xffff_ffffu64, 1) + 1,
+                sum: mux(c, U::<40>::from(0xffff_ffffu64), U::from(1u8)) + 1,
                 wide: mux(c, 0xab_cdef_0123u64, 0xffff_ffff),
             });
             q_plain.set(self.plain.get());

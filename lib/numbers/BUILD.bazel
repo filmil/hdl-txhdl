@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: Apache-2.0
+# A choice of plain numbers takes the width of the value beside it: both
+# netlists give what Rust gives (issue 2310).
+load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_nvc//nvc:rules.bzl", "vhdl_test")
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("@rules_verilator//verilator:defs.bzl", "verilator_cc_library")
+load("@rules_verilog//verilog:defs.bzl", "verilog_library")
+
+rust_binary(
+    name = "gen",
+    srcs = ["gen.rs"],
+    edition = "2021",
+    proc_macro_deps = ["//lib:txhdl_macros"],
+    deps = ["//lib:txhdl"],
+)
+
+UNITS = [
+    "carry",
+    "tall",
+]
+
+genrule(
+    name = "netlists",
+    outs = [
+        unit + end
+        for unit in UNITS
+        for end in [
+            ".v",
+            ".vhd",
+            "_tb.v",
+            "_tb.vhd",
+        ]
+    ],
+    cmd = "$(location :gen) $(OUTS)",
+    tools = [":gen"],
+)
+
+[verilog_library(
+    name = unit + "_vl",
+    srcs = [
+        unit + ".v",
+        unit + "_tb.v",
+    ],
+    top_module = unit + "_tb",
+) for unit in UNITS]
+
+[verilator_cc_library(
+    name = unit + "_verilated",
+    copts = ["-Wno-sign-compare"],
+    module = ":%s_vl" % unit,
+    timing = True,
+    vopts = ["--main"],
+) for unit in UNITS]
+
+[cc_test(
+    name = unit + "_vsim_test",
+    srcs = ["//tools/vlcheck:main.cc"],
+    deps = [":%s_verilated" % unit],
+) for unit in UNITS]
+
+[vhdl_test(
+    name = unit + "_sim_test",
+    srcs = [
+        unit + ".vhd",
+        unit + "_tb.vhd",
+    ],
+    entities = [unit + "_tb"],
+    deps = [],
+) for unit in UNITS]

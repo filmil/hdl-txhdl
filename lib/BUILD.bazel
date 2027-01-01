@@ -294,6 +294,16 @@ rust_test(
     deps = [":txhdl"],
 )
 
+# A choice of plain numbers takes a width, and what is computed from one is
+# refused (issue 2310). `//lib/numbers` runs such netlists.
+rust_test(
+    name = "numbers_test",
+    srcs = ["tests/numbers.rs"],
+    edition = "2021",
+    proc_macro_deps = [":txhdl_macros"],
+    deps = [":txhdl"],
+)
+
 # An array of memories, indexed like an array of registers (issue 1845).
 rust_test(
     name = "mems_test",

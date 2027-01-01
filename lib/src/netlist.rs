@@ -524,23 +524,39 @@ pub fn literal(
             .unwrap_or_else(|| panic!("a struct literal leaves out {want}"));
         // A constant is sized to its field: unsized, it would be a
         // 32-bit integer inside the concatenation (issue 1574).
-        let e = match e {
-            Expr::Num(v) => match order.1[k] {
-                0 => panic!(
-                    "the constant {v} in field `{want}` of a struct \
-                     literal has no width: the field's type names \
-                     a generic parameter of the struct (issue 1574)"
-                ),
-                w => Expr::Bits(w, bits_of(v, w)),
-            },
-            e => e,
-        };
+        let e = of_field(e, order.1[k], want);
         acc = Some(match acc {
             None => e,
             Some(a) => Expr::Cat(Box::new(a), Box::new(e)),
         });
     }
     acc.expect("a struct with no fields")
+}
+
+/// `e` for the field `name` of `w` bits: a constant, and each one of a choice
+/// that has no other arms, is written with these (issue 2310).
+fn of_field(e: Expr, w: usize, name: &str) -> Expr {
+    fn constant(e: &Expr) -> bool {
+        match e {
+            Expr::Num(_) => true,
+            Expr::Cond(_, a, b) => constant(a) && constant(b),
+            _ => false,
+        }
+    }
+    match e {
+        Expr::Num(v) if w == 0 => panic!(
+            "the constant {v} in field `{name}` of a struct literal has no \
+             width: the field's type names a generic parameter of the \
+             struct (issue 1574)"
+        ),
+        Expr::Num(v) => Expr::Bits(w, bits_of(v, w)),
+        Expr::Cond(c, a, b) if constant(&a) && constant(&b) => Expr::Cond(
+            c,
+            Box::new(of_field(*a, w, name)),
+            Box::new(of_field(*b, w, name)),
+        ),
+        e => e,
+    }
 }
 
 /// `v` as `w` binary digits, the highest first; a value wider than `w`
@@ -5334,10 +5350,8 @@ fn names_nothing(e: &Expr) -> bool {
 
 /// A number as bits, most significant first, in `w` of them.
 fn numbits(k: u128, w: usize) -> String {
-    (0..w)
-        .rev()
-        .map(|i| if (k >> i) & 1 == 1 { '1' } else { '0' })
-        .collect()
+    // Above its 128 bits it has zeros: a shift by 128 would begin again.
+    bits_of(k, w)
 }
 
 /// A number as a VHDL value of width `w`. `to_unsigned` reads well and

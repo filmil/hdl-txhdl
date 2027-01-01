@@ -19,6 +19,7 @@ into a register or an output is written at its width, large or small.
 
 The registers here have forty bits. \code{plain} takes the number alone,
 \code{pick} takes it as an arm of a choice, \code{sum} has one added to that,
+for which the numbers of the choice need a width of their own (issue 2310),
 and \code{wide} has one number that needs all forty bits. \code{q\_top} is an
 output that is assigned a choice of two numbers and not a register's value.
 
@@ -33,4 +34,4 @@ its upper bits it would be zero.}
 
 \lstinputlisting[caption={\code{ex\_big\_const.rs}. Run with \code{bazel run //lib/examples:ex\_big\_const}.},label={lst:x-big-const}]{lib/examples/ex_big_const.rs}
 
-\lstinputlisting[style=ascii,caption={What \code{ex\_big\_const} printed when the build ran it: the outputs for each input, then the Verilog, where only the large numbers have a width.},label={lst:x-big-const-out}]{out_big_const.txt}
+\lstinputlisting[style=ascii,caption={What \code{ex\_big\_const} printed when the build ran it: the outputs for each input, then the Verilog, where the large numbers have a width.},label={lst:x-big-const-out}]{out_big_const.txt}
