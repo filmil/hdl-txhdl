@@ -64,6 +64,12 @@ use crate::bus::axi::{Addr, BurstKind, Resp, B, R, W};
 /// write of one beat and a read do not wait. A wrapping burst is not
 /// split, since the wrap is not computed here: it is eaten whole and
 /// answered `SlvErr`, as every long write was before the split.
+///
+/// A host has one write and one read out for each identifier at the
+/// most. AXI4 allows more and has them answered in their order, but the
+/// network keeps no order between two nodes, and the bridge tells an
+/// answer by its identifier alone. [`AxiHost`](crate::bus::axi::AxiHost) never
+/// gives one out twice.
 #[named_type_params(path = crate::bus::noc::bridge)]
 #[derive(Trace, Default)]
 pub struct HostBridge<
@@ -93,12 +99,13 @@ pub struct HostBridge<
     left: Reg<U<8>>,
     /// The address the next beat of that burst goes to.
     saddr: Reg<U<ADDR>>,
-    /// The address phase held for the beats after the first: its
-    /// identifier, which the merged answer also carries; whether it
-    /// is fixed, in which case the address does not move; and its
-    /// size and the hints AXI carries and nothing here acts on, sent
-    /// again with every beat so that the far side sees the same phase
-    /// each time.
+    /// The address phase held for the beats after the first: its identifier,
+    /// which the merged answer also carries, and which is kept until the
+    /// next split burst, past a write of one beat that leaves before that
+    /// answer (issue 2404); whether it is fixed, in which case the address
+    /// does not move; and its size and the hints AXI carries and nothing
+    /// here acts on, sent again with every beat so that the far side sees
+    /// the same phase each time.
     sid: Reg<U<ID>>,
     ssize: Reg<U<3>>,
     sfix: Reg<Bit>,
@@ -237,8 +244,10 @@ impl<
             // one of its beats are taken and dropped, and its host is
             // answered `SlvErr`, because a peripheral that never sees
             // the burst never answers it and the host would wait for
-            // ever.
-            let refuse = !eating & !splitting & offered & wrapping;
+            // ever. One refusal is answered at a time, so the next one
+            // waits until it is (issue 2404).
+            let owing = self.owe.get();
+            let refuse = !eating & !splitting & !owing & offered & wrapping;
             // A write's first beat goes when its address phase and
             // its beat are both there, as one packet; a long write's
             // first beat waits too until the last long write has been
@@ -247,7 +256,7 @@ impl<
             // read goes on its own.
             let first = !eating
                 & !splitting
-                & !refuse
+                & !wrapping
                 & offered
                 & w.peek().is_some()
                 & room
@@ -294,13 +303,12 @@ impl<
             let err_now = self.err.get() | (merge & bad_resp);
             // The refusal's own answer, which waits behind whatever
             // the network is answering rather than racing it.
-            let owing = self.owe.get();
             let say = owing & !to_b & !done_b & b.ready();
             with!(self <= {
                 eat: mux(ate_last, Bit::Zero, mux(refuse, Bit::One, eating)),
                 bad: mux(refuse, ah.id, self.bad.get()),
                 owe: mux(say, Bit::Zero, mux(ate_last, Bit::One, owing)),
-                first ? {
+                start ? {
                     left: ah.len,
                     sid: ah.id,
                     ssize: ah.size,
