@@ -37,8 +37,11 @@ module bit_errors_tb;
   // How long a receiver may take to run, in ns.
   localparam PATIENCE = 3_000_000;
 
-  // Set at the end of a case that went well; the script reads it.
+  // Set at the end of a case that went well, and told to the script in a
+  // file: the simulator shows its Tcl no signal without `--debug`, which
+  // makes it slower.
   reg ok = 1'b0;
+  integer told;
   integer faults = 0;
   reg [8*16-1:0] name;
 
@@ -193,6 +196,9 @@ module bit_errors_tb;
     begin
       ok = faults == 0;
       $display("%0d ns %0s: %0d faults", $time, name, faults);
+      told = $fopen("verdict.txt", "w");
+      $fdisplay(told, "%0d", ok);
+      $fclose(told);
       $finish;
       // `$finish` lets the rest of this instant run, and no more.
       #1;
@@ -385,7 +391,10 @@ module bit_errors_tb;
 
   // The model is slow, and a receiver waits 460 us for its clock: the time
   // now and then, for whoever reads the log of a case that runs.
-  always #20_000 $display("%0d us", $time / 1000);
+  always #5_000 begin
+    $display("%0d us", $time / 1000);
+    $fflush;
+  end
 
   // Nothing here takes this long.
   initial begin

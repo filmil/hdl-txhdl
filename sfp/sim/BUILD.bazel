@@ -54,8 +54,6 @@ CASES = [
         timeout = "eternal",
         top = "bit_errors_tb",
         xelab_args = [
-            "--debug",
-            "typical",
             "-L",
             "unisims_ver",
             "-L",
