@@ -96,7 +96,8 @@ from a fixed seed, most valid but for one field, against a reference
 filter in Rust, with the output taken on two cycles in three;
 \item \code{it\_lowers}, which writes its Verilog.
 \end{itemize}
-\item Its netlist is not simulated against a trace.
+\item Its netlists are held to a run in Rust, by hand and then with
+random frames and stalls, in \code{//lib/replay}, under nvc and Verilator.
 \end{itemize}
 
 \subsection*{Used by}

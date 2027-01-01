@@ -84,10 +84,14 @@
 //! megabyte of them is over the limit too, so they are spread.
 //!
 //! Usage: fst2tb FILE.fst FILE.vhd.ports ENTITY UNIT
-//!          [--verilog VECTORS PATH] > tb
+//!          [--verilog VECTORS PATH] [--least CHANNEL=WORDS,..] > tb
 //! where UNIT is the name the Rust testbench gave the unit in the trace;
 //! `--verilog` writes the same testbench in Verilog, for Verilator, with
 //! its frames in the file VECTORS, which the testbench opens as PATH.
+//! `--least CHANNEL=WORDS,..` refuses a trace in which a channel of the unit
+//! passes fewer words than that, in which one is not named, or in which
+//! another output never changes; for a unit without channels it is given
+//! empty. The testbench then says at its top what it compares (issue 2396).
 use std::collections::BTreeMap;
 
 // The netlist's reserved words, from the file the runtime and the
@@ -272,8 +276,64 @@ fn push_expected(f: &mut String, w: usize, v: Option<String>) {
     }
 }
 
+/// The numbers of `--least`, `a=1,b=2` or nothing, if it is among the
+/// arguments. It is taken out of them, and what is around it stays.
+fn least_of(a: &mut Vec<String>) -> Option<BTreeMap<String, usize>> {
+    let at = a.iter().position(|s| s == "--least")?;
+    assert!(a.len() > at + 1, "--least CHANNEL=WORDS,..");
+    let given = a.remove(at + 1);
+    a.remove(at);
+    let mut all = BTreeMap::new();
+    for s in given.split(',').filter(|_| !given.is_empty()) {
+        let one = s.split_once('=');
+        let one = one.and_then(|(c, n)| Some((c, n.parse::<usize>().ok()?)));
+        let (c, n) = one.expect("--least CHANNEL=WORDS,..");
+        let twice = all.insert(c.to_string(), n).is_some();
+        assert!(!twice, "--least names `{c}` twice");
+    }
+    Some(all)
+}
+
+/// Whether a signal changes, given its values at its own edges: from one that
+/// is known to another. One that is unknown at first and then stands still
+/// does not.
+fn moves(values: impl Iterator<Item = String>) -> bool {
+    let known = |v: &String| v.chars().all(|c| c == '0' || c == '1');
+    let mut v = values.filter(known);
+    v.next().is_some_and(|first| v.any(|x| x != first))
+}
+
+/// What a trace falls short of, given the words that each channel of the unit
+/// passed, whether each other output changed, and the least of each channel.
+fn short_of(
+    words: &[(String, usize)],
+    changed: &[(String, bool)],
+    least: &BTreeMap<String, usize>,
+) -> Vec<String> {
+    let mut v = Vec::new();
+    for (c, n) in words {
+        match least.get(c) {
+            None => v.push(format!("no least number is given for `{c}`")),
+            Some(l) if n < l => {
+                v.push(format!("`{c}` passes {n} words, not {l}"));
+            }
+            _ => {}
+        }
+    }
+    for c in least.keys() {
+        if !words.iter().any(|(w, _)| w == c) {
+            v.push(format!("the unit has no channel `{c}`"));
+        }
+    }
+    for (o, _) in changed.iter().filter(|(_, c)| !c) {
+        v.push(format!("the output `{o}` never changes"));
+    }
+    v
+}
+
 fn main() {
-    let a: Vec<String> = std::env::args().collect();
+    let mut a: Vec<String> = std::env::args().collect();
+    let least = least_of(&mut a);
     let (fst, ports, entity, unit) = (&a[1], &a[2], &a[3], &a[4]);
     // The entity as the netlist names it: escaped where VHDL or
     // SystemVerilog reserves its name, as the netlist writer escapes
@@ -673,6 +733,60 @@ fn main() {
         );
         std::process::exit(1);
     }
+    // What the testbench compares, when the run has to have a least of it. A
+    // word passes at an edge where the unit's side of the handshake, which
+    // pulses there, meets the channel's, which is as the edge before left it.
+    let mut compares = Vec::new();
+    if let Some(least) = &least {
+        let high = |n: &str, d: &str, t: usize| {
+            val(&trace_name(n, d), t).as_deref() == Some("1")
+        };
+        let (mut words, mut changed) = (Vec::new(), Vec::new());
+        for (n, d, _) in &ports {
+            let other = match d.as_str() {
+                "txout" => n.strip_suffix("_valid").map(|c| (c, "ready")),
+                "rxout" => n.strip_suffix("_ready").map(|c| (c, "valid")),
+                _ => None,
+            };
+            let period = port_period(n);
+            if let Some((c, end)) = other {
+                let passed = visited.clone().filter(|t| {
+                    port_edge(n, t + period)
+                        && high(n, d, t + period)
+                        && high(
+                            &format!("{c}_{end}"),
+                            &d.replace("out", "in"),
+                            *t,
+                        )
+                });
+                words.push((c.to_string(), passed.count()));
+            } else if d == "out" {
+                let edges = visited.clone().map(|t| t + period);
+                let edges = edges.filter(|t| port_edge(n, *t));
+                let seen = edges.filter_map(|t| val(&trace_name(n, d), t));
+                changed.push((n.clone(), moves(seen)));
+            }
+        }
+        let short = short_of(&words, &changed, least);
+        if !short.is_empty() {
+            eprintln!(
+                "fst2tb: the run of {entity} is too little to hold its \
+                 netlist to: {}",
+                short.join("; ")
+            );
+            std::process::exit(1);
+        }
+        compares.push(format!("Cycles compared: {}.", visited.clone().count()));
+        for (c, n) in &words {
+            compares.push(format!("Words of channel {c}: {n}."));
+        }
+        for (o, _) in &changed {
+            compares.push(format!("Output {o}: each cycle, and it changes."));
+        }
+    }
+    let said = |mark: &str| -> String {
+        compares.iter().map(|l| format!("{mark} {l}\n")).collect()
+    };
     let build_frames = |ready_high: bool| -> Vec<String> {
         let mut frames: Vec<String> = Vec::new();
         let mut last_in: Vec<String> = ports
@@ -914,7 +1028,7 @@ fn main() {
              else $fatal(1, \"the lowering differs from the trace\");\n    \
              $finish;\n  end\nendmodule\n",
         );
-        print!("{o}");
+        print!("{}{o}", said("//"));
         return;
     }
     let names: Vec<String> = ports
@@ -1175,7 +1289,7 @@ fn main() {
          report \"the lowering differs from the trace\" severity failure;\n\
          end if;\n    std.env.finish;\n  end process;\nend architecture;\n",
     );
-    print!("{packages}{o}");
+    print!("{}{packages}{o}", said("--"));
 }
 
 /// A clock's first rising tick and the ticks between its first two
@@ -1241,6 +1355,72 @@ fn halves(period: usize) -> (usize, usize) {
 #[cfg(test)]
 mod tests {
     use super::{halves, made, scopes_of, step_of, unseen, visited, BTreeMap};
+    use super::{least_of, moves, short_of};
+
+    /// `--least` and its numbers are taken from the arguments, before the
+    /// Verilog's or after them.
+    #[test]
+    fn the_least_numbers_are_taken_from_the_arguments() {
+        let args = |s: &str| -> Vec<String> {
+            s.split(' ').map(String::from).collect()
+        };
+        for given in [
+            "fst2tb f p e u --verilog v w --least b=2,req=30",
+            "fst2tb f p e u --least b=2,req=30 --verilog v w",
+        ] {
+            let mut a = args(given);
+            let least = least_of(&mut a).expect("given");
+            assert_eq!(a, args("fst2tb f p e u --verilog v w"));
+            assert_eq!((least["b"], least["req"], least.len()), (2, 30, 2));
+            assert_eq!(least_of(&mut a), None);
+            assert_eq!(a.len(), 8);
+        }
+        let mut none = vec!["--least".to_string(), String::new()];
+        assert!(least_of(&mut none).expect("given").is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "--least names `b` twice")]
+    fn a_channel_has_one_least_number() {
+        let _ = least_of(&mut ["--least", "b=2,b=0"].map(String::from).into());
+    }
+
+    /// From one known value to another, and not out of an unknown one.
+    #[test]
+    fn an_output_moves_between_known_values() {
+        let of = |v: &[&str]| moves(v.iter().map(|s| s.to_string()));
+        assert!(of(&["00", "00", "01"]));
+        assert!(of(&["xx", "1", "x", "0"]));
+        assert!(!of(&["xx", "x0", "00", "00"]));
+        assert!(!of(&[]));
+    }
+
+    /// A channel that passes too little, one that nobody named, a name that is
+    /// no channel's, and an output that stands still are each said.
+    #[test]
+    fn a_trace_with_too_little_in_it_is_refused() {
+        let words = [("b".to_string(), 9), ("req".to_string(), 30)];
+        let least = |v: &[(&str, usize)]| -> BTreeMap<String, usize> {
+            v.iter().map(|(c, n)| (c.to_string(), *n)).collect()
+        };
+        let moves = |c| [("count".to_string(), c)];
+        let full = least(&[("b", 9), ("req", 30)]);
+        assert!(short_of(&words, &moves(true), &full).is_empty());
+        let still = short_of(&words, &moves(false), &full);
+        assert_eq!(still, ["the output `count` never changes"]);
+        let more = least(&[("b", 10), ("req", 30)]);
+        let short = short_of(&words, &[], &more);
+        assert_eq!(short, ["`b` passes 9 words, not 10"]);
+        let other = least(&[("b", 9), ("rsp", 1)]);
+        let wrong = short_of(&words, &[], &other);
+        assert_eq!(
+            wrong,
+            [
+                "no least number is given for `req`",
+                "the unit has no channel `rsp`"
+            ]
+        );
+    }
 
     /// Clocks that rise at even ticks are visited every second tick, as
     /// they always were, and one that does not makes it every tick.

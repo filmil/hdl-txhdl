@@ -101,7 +101,7 @@ The resets of a serial transceiver, 3; the link's own & parts & all four \\
 Memory engines, 3; tie-offs, 2 & parts & the engines \\
 A scanout from memory: two lines, each asked one or two rows ahead, their fetch, and the video peripheral it joins & parts & all three \\
 Stations of 2 to 10 inputs & parts & 2 and 3 \\
-A set-associative table in block RAM & parts & not yet \\
+A set-associative table in block RAM & parts & yes \\
 An AXI router, one unit for N peripherals, also as two halves & parts & 3; halves \\
 An AXI arbiter, one unit for 2 to 8 hosts, also as two halves & parts & 2; halves \\
 AXI host and peripheral trackers, the peripheral's also as two halves & parts & both \\
@@ -111,9 +111,9 @@ AXI host pins to the link's channels & parts & yes \\
 The link's channels to a peripheral's AXI pins & parts & yes \\
 An interrupt controller, one unit for 1 to 31 sources & parts & 3 \\
 Sv32 translation: fetch and data TLBs, a walker that never writes & parts & yes \\
-Network node, switch, 2 bridges; a mesh of nodes & parts & the mesh \\
+Network node, switch, 2 bridges; a mesh of nodes & parts & mesh, bridges \\
 Pins; SPI; I2C; MDIO; SD; Ethernet's five; HDMI's two & parts & all twelve \\
-A UDP/IPv4 receive filter & parts & not yet \\
+A UDP/IPv4 receive filter & parts & yes \\
 The RISC-V debug transport, behind \code{BSCANE2}, and its bridge & parts & the transport \\
 Words to frames and back; a frame's length & parts & all three \\
 System control: identity, cause, reset & parts & yes \\

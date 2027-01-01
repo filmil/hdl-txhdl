@@ -1,0 +1,59 @@
+# SPDX-License-Identifier: Apache-2.0
+# Units of the library whose netlists nothing else runs (issue 2396): each is
+# run in Rust by a program that checks what it does, and the run is replayed
+# into the unit's VHDL and Verilog. What a replay compares and what it does not
+# see is in //tools/fst2tb:replay.bzl.
+load("@rules_rust//rust:defs.bzl", "rust_binary")
+load("//tools/fst2tb:replay.bzl", "replay")
+
+# Each unit's name in its program's trace, and the words that each of its
+# channels has to pass at the least, some way under what the run has.
+UNITS = {
+    "host_bridge": ("bridge", {
+        "aw": 300,
+        "ar": 300,
+        "w": 1000,
+        "rsp": 1000,
+        "req": 1000,
+        "b": 300,
+        "r": 500,
+    }),
+    "per_bridge": ("bridge", {
+        "req": 1000,
+        "b": 500,
+        "r": 1000,
+        "aw": 500,
+        "ar": 500,
+        "w": 500,
+        "rsp": 1500,
+    }),
+    "set_table": ("table", {
+        "ops": 2000,
+        "results": 2000,
+    }),
+    "udp_rx": ("filter", {
+        "rx": 4000,
+        "tx": 800,
+    }),
+}
+
+[rust_binary(
+    name = unit + "_run_rs",
+    srcs = [
+        "common.rs",
+        unit + ".rs",
+    ],
+    crate_root = unit + ".rs",
+    edition = "2021",
+    deps = [
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+) for unit in UNITS]
+
+[replay(
+    name = unit,
+    example = ":%s_run_rs" % unit,
+    least = least,
+    lowered = (unit, traced),
+) for unit, (traced, least) in UNITS.items()]

@@ -96,10 +96,8 @@ one of sixteen beats from each of two hosts at once.
 \item \code{a\_core\_draws\_a\_solid\_and\_a\_gpu\_fills\_it}, in
 \code{//soc:demo\_test}, runs a bridge at 0,1 for the memory and one at
 1,1 for the serial port.
-\item No waveform in \code{docs/BUILD.bazel} lowers the bridge, so its
-netlist has no co-simulation under nvc or Verilator.
-\code{//docs:showcase} lists the network's netlists as not yet
-simulated.
+\item Its netlists are held to a run in Rust, by hand and then with
+random requests and stalls, in \code{//lib/replay}, under nvc and Verilator.
 \end{itemize}
 
 \subsection*{Used by}
