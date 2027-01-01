@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Choices of plain numbers beside a value and inside a comparison, where a
 //! carry that Rust drops would be seen (issue 2310), and the ways to write
-//! what is computed from one. `gen V VHD TB_V TB_VHD`: the netlists, and for
-//! each a bench that holds it to what Rust gives for every `x` and `c` and
-//! some `y`.
-use txhdl::comp::{mux, Clock, DefaultClock, In, Out, Unit};
+//! what is computed from one. And numbers beside 130 bits, which are more than
+//! a number of Rust's has. `gen V VHD TB_V TB_VHD ..`, four files for each of
+//! the two units: the netlists, and for each a bench that holds it to what Rust
+//! gives for every `x` and `c` and some `y`.
+use txhdl::comp::{mux, Clock, DefaultClock, In, Out, Reg, Unit};
+use txhdl::netlist::Lowered;
 use txhdl::types::{Bit, U};
-use txhdl::{lower, Trace};
+use txhdl::{lower, with, Trace};
 
 #[derive(Trace, Default)]
 pub struct Carry {}
@@ -91,12 +93,58 @@ fn rust(x: U<2>, y: U<16>, c: Bit) -> [bool; 11] {
     ]
 }
 
+#[derive(Trace, Default)]
+pub struct Tall {
+    pub kept: Reg<U<130, 2>>,
+}
+
+#[lower]
+impl Unit for Tall {
+    async fn run(
+        &mut self,
+        (x, y, c): (In<U<2>>, In<U<16>>, In<Bit>),
+        (pick, drop, big, moved): (Out<Bit>, Out<Bit>, Out<Bit>, Out<Bit>),
+    ) {
+        loop {
+            DefaultClock::rising().await;
+            let w = y.get().zext_wide::<130, 2>();
+            pick.set(Bit::from(w + mux(c.get(), 1u8, 2u8) < 300u16));
+            drop.set(Bit::from(w - mux(c.get(), 1u8, 2u8) > w));
+            // One of more than 31 bits, which VHDL has as a string of bits.
+            big.set(Bit::from(w + 0x8000_0001u64 < 0x1_0000_0000u64));
+            // What is computed from a number shifted has the register's width.
+            with!(self <= { kept: (1u128 << (x.get().raw() as usize)) | 4 });
+            moved.set(Bit::from(self.kept.get() < 300u16));
+        }
+    }
+}
+
+const TALL: [&str; 4] = ["pick", "drop", "big", "moved"];
+
+/// What these are, in numbers that have room for them.
+fn tall(_x: U<2>, y: U<16>, c: Bit) -> [bool; 4] {
+    let y = y.raw();
+    let less = if c.to_bool() { 1 } else { 2 };
+    [y + less < 300, y < less, y + 0x8000_0001 < 1 << 32, true]
+}
+
 /// The values of `y`, those among them that carry out of 16 bits.
 const YS: [u16; 6] = [0, 1, 255, 300, 65400, 65535];
 
 fn main() {
     let to: Vec<String> = std::env::args().skip(1).collect();
-    let l = Carry::lowered("carry");
+    bench("carry", Carry::lowered("carry"), NAMES, rust, &to[..4]);
+    bench("tall", Tall::lowered("tall"), TALL, tall, &to[4..]);
+}
+
+/// The two netlists of `l` and their benches.
+fn bench<const M: usize>(
+    unit: &str,
+    l: Lowered,
+    names: [&str; M],
+    rust: fn(U<2>, U<16>, Bit) -> [bool; M],
+    to: &[String],
+) {
     std::fs::write(&to[0], l.verilog()).expect("written");
     std::fs::write(&to[1], l.vhdl()).expect("written");
     let (mut v, mut h) = (String::new(), String::new());
@@ -112,7 +160,7 @@ fn main() {
                  c <= '{c}'; wait for 1 ns;\n    \
                  clk <= '1'; wait for 1 ns; clk <= '0'; wait for 1 ns;\n"
             );
-            for (n, want) in NAMES.iter().zip(rust(x.into(), y.into(), bit)) {
+            for (n, want) in names.iter().zip(rust(x.into(), y.into(), bit)) {
                 all += 1;
                 let want = u8::from(want);
                 let said = format!("DIFFERS: {n}, x {x}, y {y}, c {c}");
@@ -127,14 +175,14 @@ fn main() {
             }
         }
     }
-    let names = NAMES.join(", ");
+    let all_names = names.join(", ");
     let v: String = [
-        "// Written by gen.rs.\nmodule carry_tb;\n",
+        &format!("// Written by gen.rs.\nmodule {unit}_tb;\n"),
         "  reg clk = 0, rst = 0, c = 0;\n",
         "  reg [1:0] x = 0;\n  reg [15:0] y = 0;\n",
-        &format!("  wire {names};\n  integer bad = 0;\n"),
-        "  carry u(.clk(clk), .rst(rst), .x(x), .y(y), .c(c)",
-        &NAMES.map(|n| format!(", .{n}({n})")).concat(),
+        &format!("  wire {all_names};\n  integer bad = 0;\n"),
+        &format!("  {unit} u(.clk(clk), .rst(rst), .x(x), .y(y), .c(c)"),
+        &names.map(|n| format!(", .{n}({n})")).concat(),
         ");\n  initial begin\n",
         &v,
         &format!("    $display(\"%0d of {all} differ\", bad);\n"),
@@ -144,15 +192,15 @@ fn main() {
     let h: String = [
         "-- Written by gen.rs.\nlibrary ieee;\n",
         "use ieee.std_logic_1164.all;\nuse ieee.numeric_std.all;\n",
-        "entity carry_tb is\nend entity;\n",
-        "architecture sim of carry_tb is\n",
+        &format!("entity {unit}_tb is\nend entity;\n"),
+        &format!("architecture sim of {unit}_tb is\n"),
         "  signal clk, rst, c : std_logic := '0';\n",
         "  signal x : unsigned(1 downto 0) := \"00\";\n",
         "  signal y : unsigned(15 downto 0) := (others => '0');\n",
-        &format!("  signal {names} : std_logic;\nbegin\n"),
-        "  u : entity work.carry\n",
+        &format!("  signal {all_names} : std_logic;\nbegin\n"),
+        &format!("  u : entity work.{unit}\n"),
         "    port map (clk => clk, rst => rst, x => x, y => y, c => c",
-        &NAMES.map(|n| format!(", {n} => {n}")).concat(),
+        &names.map(|n| format!(", {n} => {n}")).concat(),
         ");\n  process\n    variable bad : natural := 0;\n  begin\n",
         &h,
         &format!("    assert bad = 0 report \"of {all} differ: \""),

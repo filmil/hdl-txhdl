@@ -5350,10 +5350,8 @@ fn names_nothing(e: &Expr) -> bool {
 
 /// A number as bits, most significant first, in `w` of them.
 fn numbits(k: u128, w: usize) -> String {
-    (0..w)
-        .rev()
-        .map(|i| if (k >> i) & 1 == 1 { '1' } else { '0' })
-        .collect()
+    // Above its 128 bits it has zeros: a shift by 128 would begin again.
+    bits_of(k, w)
 }
 
 /// A number as a VHDL value of width `w`. `to_unsigned` reads well and

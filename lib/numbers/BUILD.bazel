@@ -15,36 +15,56 @@ rust_binary(
     deps = ["//lib:txhdl"],
 )
 
+UNITS = [
+    "carry",
+    "tall",
+]
+
 genrule(
     name = "netlists",
-    outs = ["carry.v", "carry.vhd", "carry_tb.v", "carry_tb.vhd"],
+    outs = [
+        unit + end
+        for unit in UNITS
+        for end in [
+            ".v",
+            ".vhd",
+            "_tb.v",
+            "_tb.vhd",
+        ]
+    ],
     cmd = "$(location :gen) $(OUTS)",
     tools = [":gen"],
 )
 
-verilog_library(
-    name = "carry_vl",
-    srcs = ["carry.v", "carry_tb.v"],
-    top_module = "carry_tb",
-)
+[verilog_library(
+    name = unit + "_vl",
+    srcs = [
+        unit + ".v",
+        unit + "_tb.v",
+    ],
+    top_module = unit + "_tb",
+) for unit in UNITS]
 
-verilator_cc_library(
-    name = "carry_verilated",
+[verilator_cc_library(
+    name = unit + "_verilated",
     copts = ["-Wno-sign-compare"],
-    module = ":carry_vl",
+    module = ":%s_vl" % unit,
     timing = True,
     vopts = ["--main"],
-)
+) for unit in UNITS]
 
-cc_test(
-    name = "carry_vsim_test",
+[cc_test(
+    name = unit + "_vsim_test",
     srcs = ["//tools/vlcheck:main.cc"],
-    deps = [":carry_verilated"],
-)
+    deps = [":%s_verilated" % unit],
+) for unit in UNITS]
 
-vhdl_test(
-    name = "carry_sim_test",
-    srcs = ["carry.vhd", "carry_tb.vhd"],
-    entities = ["carry_tb"],
+[vhdl_test(
+    name = unit + "_sim_test",
+    srcs = [
+        unit + ".vhd",
+        unit + "_tb.vhd",
+    ],
+    entities = [unit + "_tb"],
     deps = [],
-)
+) for unit in UNITS]
