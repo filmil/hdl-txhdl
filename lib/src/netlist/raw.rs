@@ -32,6 +32,11 @@
 //! the value beside it, as `U::from` gives it in Rust. What is computed from
 //! such a choice is refused: Rust does it in the type of the numbers, a `u8`
 //! or an `i32`, which the lowering does not see (issue 2310).
+//!
+//! Not so if the numbers have no type of their own, in `mux(c, 2, 3) + 1` or
+//! in `!1`: the macro marks those, `Expr::short`, and what is computed from
+//! them with `+`, `-`, `*`, `&`, `|`, `^`, `!` and `<<` has the width of the
+//! value it meets, since its low bits come from low bits alone (issue 2392).
 use super::{numbits, vexpr, Expr, Lowered, Stmt, Target};
 
 /// What Rust holds a value as.
@@ -167,7 +172,12 @@ impl Settler<'_> {
         };
         // A target of the value's own width is the cut by itself.
         let alone = to > 0 && self.l.ewidth(e) == to;
-        if self.settle(e, alone) == Held::Raw {
+        let held = self.settle_open(e, alone);
+        if self.known && Self::leaves(e).is_none() {
+            self.give(e, to, true, false);
+        }
+        Self::unmark(e);
+        if held == Held::Raw {
             self.extend(e, to);
         } else if self.shifted(e) && !Self::bare(e) {
             // The target gives the numbers their width, so that no writer
@@ -225,19 +235,39 @@ impl Settler<'_> {
     /// an index, which both languages size by themselves, all of a named
     /// wire's value, and all of what is driven into its own width.
     fn settle(&self, e: &mut Expr, alone: bool) -> Held {
+        let held = self.settle_open(e, alone);
+        self.refuse_open(e);
+        Self::unmark(e);
+        held
+    }
+
+    /// Settles `e`, which may stay without a width if the value that it meets
+    /// can give it one.
+    fn settle_open(&self, e: &mut Expr, alone: bool) -> Held {
         let held = self.settle_parts(e, alone);
-        let plain = Self::leaves(e).is_some();
-        if !plain && Self::numbers(e) && self.l.ewidth(e) == 0 {
-            self.refuse_unsized(e);
+        if !Self::short(e) && Self::own_not(e).is_none() {
+            self.refuse_open(e);
         }
         held
     }
 
+    /// Refuses `e` if it is computed from numbers alone and has no width.
+    fn refuse_open(&self, e: &Expr) {
+        let plain = Self::leaves(e).is_some();
+        if !plain && Self::numbers(e) && self.l.ewidth(e) == 0 {
+            self.refuse_unsized(e);
+        }
+    }
+
     fn settle_parts(&self, e: &mut Expr, alone: bool) -> Held {
+        if Self::own_not(e).is_some() {
+            return Held::Num;
+        }
         match e {
             Expr::Name(n) if self.raw.contains(n) => Held::Raw,
             Expr::Name(_) | Expr::Bits(..) => Held::Own,
             Expr::Num(_) => Held::Num,
+            Expr::Raw(a) if matches!(**a, Expr::Num(_)) => Held::Num,
             Expr::Raw(a) => {
                 match &mut **a {
                     // The last value of a loop, `n - 1` of a bound that is
@@ -277,7 +307,7 @@ impl Settler<'_> {
             }
             Expr::Bin("<<" | ">>" | ">>>", a, b) => {
                 self.settle_place(b);
-                let held = self.settle(a, false);
+                let held = self.settle_open(a, false);
                 let left = matches!(e, Expr::Bin("<<", ..));
                 if held == Held::Raw && left {
                     self.refuse_arithmetic(e);
@@ -294,7 +324,8 @@ impl Settler<'_> {
             }
             Expr::Bin(op, a, b) => {
                 let op = *op;
-                let (ha, hb) = (self.settle(a, false), self.settle(b, false));
+                let ha = self.settle_open(a, false);
+                let hb = self.settle_open(b, false);
                 let held = ha.with(hb);
                 if matches!(op, "&&" | "||") {
                     return Held::Own;
@@ -339,13 +370,15 @@ impl Settler<'_> {
                 let compares =
                     matches!(op, "==" | "!=" | "<" | ">" | "<=" | ">=");
                 match (self.l.ewidth(a), self.l.ewidth(b)) {
-                    (0, w @ 1..) => self.give(a, w, and || hb == Held::Own),
-                    (w @ 1.., 0) => self.give(b, w, and || ha == Held::Own),
+                    (0, w @ 1..) => self.give(a, w, hb == Held::Own, and),
+                    (w @ 1.., 0) => self.give(b, w, ha == Held::Own, and),
                     // Which bit is the sign, nothing says. An integer has no
                     // `lt_signed`, so none is beside a choice there.
                     (0, 0) if op == "<s" => self.refuse_unsized(e),
                     // Two numbers compared, of which each is exact.
                     (0, 0) if compares => {
+                        self.refuse_open(a);
+                        self.refuse_open(b);
                         let need = Self::leaves(a).max(Self::leaves(b));
                         self.give_own(a, need);
                         self.give_own(b, need);
@@ -392,7 +425,7 @@ impl Settler<'_> {
             }
             Expr::Not(a) => {
                 let truth = a.is_bool();
-                let held = self.settle(a, false);
+                let held = self.settle_open(a, false);
                 if held == Held::Raw {
                     self.refuse_arithmetic(e);
                 } else if let (true, Expr::Bits(1, b)) = (truth, &**a) {
@@ -412,11 +445,12 @@ impl Settler<'_> {
                 let w = self.l.ewidth(a).max(self.l.ewidth(b));
                 let of = |x: &Expr| alone && self.l.ewidth(x) == w;
                 let (la, lb) = (of(a), of(b));
-                let (ha, hb) = (self.settle(a, la), self.settle(b, lb));
+                let ha = self.settle_open(a, la);
+                let hb = self.settle_open(b, lb);
                 let held = ha.with(hb);
                 match (self.l.ewidth(a), self.l.ewidth(b)) {
-                    (0, w @ 1..) => self.give(a, w, hb == Held::Own),
-                    (w @ 1.., 0) => self.give(b, w, ha == Held::Own),
+                    (0, w @ 1..) => self.give(a, w, hb == Held::Own, false),
+                    (w @ 1.., 0) => self.give(b, w, ha == Held::Own, false),
                     _ => {}
                 }
                 // Beside a typed value, as in an operator.
@@ -496,6 +530,11 @@ impl Settler<'_> {
     fn size(e: &mut Expr, w: usize) {
         match e {
             Expr::Num(k) if w > 0 => *e = Expr::Bits(w, numbits(*k, w)),
+            // Of a marked number.
+            Expr::Raw(a) if matches!(**a, Expr::Num(_)) => {
+                *e = std::mem::replace(&mut **a, Expr::Num(0));
+                Self::size(e, w);
+            }
             Expr::Bin("<<", a, _) | Expr::Not(a) | Expr::Cast(a, _) => {
                 Self::size(a, w)
             }
@@ -512,6 +551,7 @@ impl Settler<'_> {
     fn numbers(e: &Expr) -> bool {
         match e {
             Expr::Num(_) => true,
+            Expr::Raw(a) => matches!(**a, Expr::Num(_)),
             Expr::Not(a)
             | Expr::Cast(a, _)
             | Expr::Bin("<<" | ">>" | ">>>", a, _) => Self::numbers(a),
@@ -527,13 +567,55 @@ impl Settler<'_> {
     fn leaves(e: &Expr) -> Option<u128> {
         match e {
             Expr::Num(k) => Some(*k),
+            Expr::Raw(a) if matches!(**a, Expr::Num(_)) => Self::leaves(a),
             Expr::Cond(_, a, b) => Some(Self::leaves(a)?.max(Self::leaves(b)?)),
             _ => None,
         }
     }
 
+    /// Whether `e` is computed from marked numbers, so that it takes the width
+    /// of the value it meets. One without the mark has a type of Rust's, in
+    /// which Rust computes.
+    fn short(e: &Expr) -> bool {
+        match e {
+            Expr::Raw(a) => matches!(**a, Expr::Num(_)),
+            Expr::Not(a) | Expr::Bin("<<", a, _) => Self::short(a),
+            Expr::Cond(_, a, b) => Self::short(a) && Self::short(b),
+            Expr::Bin("+" | "-" | "*" | "&" | "|" | "^", a, b) => {
+                Self::short(a) && Self::short(b)
+            }
+            _ => false,
+        }
+    }
+
+    /// Of `!1u8`, how many bits the number has in Rust.
+    fn own_not(e: &Expr) -> Option<usize> {
+        match e {
+            Expr::Not(a) => match &**a {
+                Expr::Cast(k, n) if matches!(**k, Expr::Num(_)) => Some(*n),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// Takes the marks off a number, or off those of a choice.
+    fn unmark(e: &mut Expr) {
+        match e {
+            Expr::Raw(a) if matches!(**a, Expr::Num(_)) => {
+                *e = std::mem::replace(&mut **a, Expr::Num(0));
+            }
+            Expr::Cond(_, a, b) if Self::numbers(a) && Self::numbers(b) => {
+                Self::unmark(a);
+                Self::unmark(b);
+            }
+            _ => {}
+        }
+    }
+
     /// The low `w` bits of each number of a choice.
     fn cut_leaves(e: &mut Expr, w: usize) {
+        Self::unmark(e);
         match e {
             Expr::Cond(_, a, b) => {
                 Self::cut_leaves(a, w);
@@ -543,16 +625,42 @@ impl Settler<'_> {
         }
     }
 
-    /// Gives each number of `e`, a choice of numbers, the `w` bits of the
-    /// value beside it. `cuts` says that Rust takes the low bits of a number
-    /// there, as `U::from` does; an integer beside it has all of them. A
-    /// number by itself is sized where it is written, and `number` looks at
-    /// it.
-    fn give(&self, e: &mut Expr, w: usize, cuts: bool) {
+    /// Gives `e`, a choice of numbers or what is computed from marked ones, the
+    /// `w` bits of the value it meets. `own` says that Rust takes the low bits
+    /// of a number there, as `U::from` does; an integer beside it has all of
+    /// them, and only under an `&`, `and`, does it lose nothing. A number by
+    /// itself is sized where it is written, and `number` looks at it.
+    fn give(&self, e: &mut Expr, w: usize, own: bool, and: bool) {
+        if !self.known {
+            return;
+        }
+        let cuts = own || and;
+        // `!1u8` has the low bits of `!1` beside a value that is no wider,
+        // and beside an integer, whose type is that of the number.
+        if let Some(n) = Self::own_not(e) {
+            if !cuts || w == 0 {
+                self.refuse_unsized(e);
+            }
+            if own && n < w {
+                self.refuse_own(e, n, w);
+            }
+            Self::size(e, w);
+            if let Expr::Not(a) = e {
+                Self::uncast(a);
+            }
+            return;
+        }
         let Some(most) = Self::leaves(e) else {
+            if Self::short(e) {
+                if !cuts || w == 0 {
+                    self.refuse_unsized(e);
+                }
+                Self::size(e, w);
+            }
             return;
         };
-        if !self.known || matches!(e, Expr::Num(_)) {
+        Self::unmark(e);
+        if matches!(e, Expr::Num(_)) {
             return;
         }
         let need = bits_of(most);
@@ -573,7 +681,7 @@ impl Settler<'_> {
     /// Two at least, since one bit is no vector there.
     fn give_own(&self, e: &mut Expr, most: Option<u128>) {
         if let Some(most) = most {
-            self.give(e, bits_of(most).max(2), true);
+            self.give(e, bits_of(most).max(2), true, false);
         }
     }
 
@@ -590,8 +698,28 @@ impl Settler<'_> {
         if !self.known {
             return;
         }
-        let one = matches!(e, Expr::Not(a) if matches!(**a, Expr::Num(_)));
-        let give = if one {
+        // What is computed with, `>>`, `/` and `%` looked for.
+        fn low(e: &Expr) -> bool {
+            match e {
+                Expr::Bin(">>" | ">>>" | "/" | "%", ..) => false,
+                Expr::Bin(_, a, b) | Expr::Cond(_, a, b) => low(a) && low(b),
+                Expr::Not(a) | Expr::Cast(a, _) => low(a),
+                _ => true,
+            }
+        }
+        fn number(a: &Expr) -> bool {
+            match a {
+                Expr::Cast(a, _) | Expr::Raw(a) => number(a),
+                a => matches!(a, Expr::Num(_)),
+            }
+        }
+        let one = matches!(e, Expr::Not(a) if number(a));
+        let choice = !matches!(e, Expr::Cond(..)) && low(e);
+        let give = if choice && !one && !Self::short(e) {
+            "Leave out the suffixes, `mux(c, 2, 3) + 1`, or write \
+             `U::from(K)` for a constant, and the numbers take that of the \
+             value they meet (issue 2392)"
+        } else if one {
             "Give the number that of the value it meets, for 8 bits \
              `x & !U::<8>::from(1u8)`, in a generic unit \
              `x & !U::<N>::from(1u8)`, and take `.raw()` last, \
@@ -606,6 +734,25 @@ impl Settler<'_> {
             vexpr(e, self.l),
             self.l.name
         );
+    }
+
+    /// Refuses `e`, `!1u8` with its `n` bits beside a value of `w`.
+    fn refuse_own(&self, e: &Expr, n: usize, w: usize) {
+        panic!(
+            "`{}` in `{}`: the number has {n} bits in Rust, and the value \
+             beside it has {w}, so Rust clears the upper ones as well. Write \
+             it without a type, `!1`, and `!U::from(K)` for a constant \
+             (issue 2392)",
+            vexpr(e, self.l),
+            self.l.name
+        );
+    }
+
+    /// The number of a cast, without the cast.
+    fn uncast(e: &mut Expr) {
+        if let Expr::Cast(a, _) = e {
+            *e = std::mem::replace(&mut **a, Expr::Num(0));
+        }
     }
 
     /// The number of an `&` with an integer, cut to the integer's width:

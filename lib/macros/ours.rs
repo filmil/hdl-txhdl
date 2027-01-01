@@ -12,7 +12,7 @@
 //! and which an `I<N>` refuses: the netlist takes the bits as a value without
 //! a sign, and the `i128` that an `I<N>` gives in Rust has one (issue 2390).
 use crate::condition::kept;
-use crate::{is_ident, punct_at};
+use crate::{is_ident, punct_at, short};
 use proc_macro::{Delimiter, Group, Ident, Span, TokenStream, TokenTree};
 
 /// Each name with the path of TxHDL's function and with its arguments.
@@ -74,6 +74,11 @@ fn calls(
                 ng.set_span(g.span());
                 out.extend([TokenTree::Group(ng)]);
             }
+            // A number that takes its width from a value (issue 2392).
+            TokenTree::Ident(id) if short::constant(id).is_some() => {
+                let name = short::constant(id).unwrap_or_default();
+                out.extend(short::typed_constant(id, &name));
+            }
             TokenTree::Ident(id) => {
                 let name = id.to_string();
                 match OURS.iter().find(|(n, _, _)| *n == name) {
@@ -94,6 +99,10 @@ fn calls(
                     _ => out.extend([ts[k].clone()]),
                 }
             }
+            TokenTree::Literal(l) => match short::number(l) {
+                Some(n) => out.extend(short::typed(l, &n)),
+                None => out.extend([ts[k].clone()]),
+            },
             t => {
                 if punct_at(&ts, k, ';') {
                     closures.extend(coming.take());
@@ -109,7 +118,7 @@ fn calls(
 
 /// Whether one of the runtime's checks stands at `ts[k]`, whose condition the
 /// lowering reads.
-fn checks(ts: &[TokenTree], k: usize) -> bool {
+pub(crate) fn checks(ts: &[TokenTree], k: usize) -> bool {
     let named = ["check", "assume", "cover"];
     named.iter().any(|n| is_ident(&ts[k], n)) && punct_at(ts, k + 1, '!')
 }
@@ -127,7 +136,7 @@ fn binds_closure(ts: &[TokenTree], k: usize) -> bool {
 /// method, `x.mux(..)`, the end of a path, `other::mux(..)`, or a function
 /// being written, `fn mux(..)`. A field's value, `f: mux(..)`, and the end
 /// of a range, `0..mux(..)`, are calls.
-fn called(ts: &[TokenTree], k: usize) -> bool {
+pub(crate) fn called(ts: &[TokenTree], k: usize) -> bool {
     let twice = |c| k > 1 && punct_at(ts, k - 1, c) && punct_at(ts, k - 2, c);
     let method = k > 0 && punct_at(ts, k - 1, '.') && !twice('.');
     let written = k > 0 && is_ident(&ts[k - 1], "fn");
