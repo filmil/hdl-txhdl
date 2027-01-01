@@ -131,6 +131,7 @@ impl Transceiver {
         }
         // The register behind its port.
         self.answered = false;
+        assert!(told.enable || !told.write, "a write without an access");
         if told.enable {
             self.access = Some((ACCESS, told.write.then_some(told.written)));
         }

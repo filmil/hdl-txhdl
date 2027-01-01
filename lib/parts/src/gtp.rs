@@ -349,8 +349,9 @@ pub const RUN: u32 = 9;
 ///   look at while its clock runs.
 /// - `restart`, high for one clock, for the lane's link.
 /// - `late`, that the bit was not back in time once since the last `ask`.
-/// - `enable`, `write` and `written`, `DRPEN`, `DRPWE` and `DRPDI`. The
-///   address is always [`WIDTH_ADDRESS`].
+/// - `enable`, `write` and `written`, `DRPEN`, `DRPWE` and `DRPDI`, the
+///   first two for one clock at each access, `write` never without
+///   `enable`. The address is always [`WIDTH_ADDRESS`].
 ///
 /// `RECOVERY` is the time the receiver gets to recover its clock. Each
 /// step has `LATEST` clocks, and so has each change of `turn` after the
@@ -420,7 +421,8 @@ pub struct RxReset<const RECOVERY: usize, const LATEST: usize, Domain: Clock> {
     pub access: Reg<Bit, Domain>,
     /// An access is under way.
     pub under_way: Reg<Bit, Domain>,
-    /// It is a write.
+    /// It is a write. High for that one clock only, as the guide has it
+    /// (p. 68); the vendor's model stops at a longer one.
     pub writes: Reg<Bit, Domain>,
     /// What it writes.
     pub word: Reg<U<16>, Domain>,
@@ -547,6 +549,7 @@ impl<const RECOVERY: usize, const LATEST: usize, C: Clock>
                 count: self.count + 1,
                 was_up: up,
                 access: false,
+                writes: false,
                 again: false,
             });
             if !self.running.get() {
@@ -583,7 +586,6 @@ impl<const RECOVERY: usize, const LATEST: usize, C: Clock>
                     self.in_reset.set(true);
                     self.access.set(true);
                     self.under_way.set(true);
-                    self.writes.set(false);
                 }
             } else if state == READ {
                 if answered.get() {
@@ -618,6 +620,7 @@ impl<const RECOVERY: usize, const LATEST: usize, C: Clock>
                     self.word.set(self.word.get() | WIDTH_BIT);
                     self.access.set(true);
                     self.under_way.set(true);
+                    self.writes.set(true);
                 }
             } else if state == RESTORE {
                 if answered.get() {
