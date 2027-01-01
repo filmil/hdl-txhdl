@@ -13,8 +13,9 @@
 // two real boards (issue 2406). Here it is run many times over on the same two
 // boards, and each time something else goes wrong in the middle of it:
 //
-// - the cable is pulled, at eight moments of a run, before its first access,
-//   and after the last value before the gates are looked at once more;
+// - the cable is pulled, as the base makes a step, at eight moments of a run,
+//   before its first access, and after the last value before the gates are
+//   looked at once more;
 // - the session is another one between the look at it and the word that opens
 //   it, and the link falls between the starts of the two halves. Nothing is
 //   lost then, and the run has to be right;
@@ -24,12 +25,14 @@
 // Each has to end as cut_run.h says, with both halves held, and the next run
 // has to be right. Before each run the host ends the session, most often with
 // the cable in, and the gates alone have to clear what is under way. The last
-// run is long. A program compares every value, so a word left over from a run
-// before would be seen: each value after it would be a cycle late.
+// run is long.
 //
-// Where the base waits for its program, the other half's word for the next
-// cycle has come and lies in FireSim's queue there. That is most of the time,
-// and only the half's reset takes it out.
+// The pull at a step is the first, since it loses a word for certain: the one
+// that the base sends for that step. Its half has gone on, and the other one
+// has not. If the two were not put back before the next run, by the reset of
+// their simulators, the other half would wait for that word and never go on.
+// A program that waits goes on asking, so only a run that has to come to its
+// end shows that, and there is one behind each fault.
 //
 // Holding a half resets its simulator, and not the design in it: the design's
 // registers keep what the run before has left there. So the script begins with
@@ -433,6 +436,11 @@ struct Test {
   }
 };
 
+/// Where the base's program writes how many cycles to go on, in FireSim's own
+/// map, FireSim-generated.const.h. If that moves, no cable is pulled at a step,
+/// and the test fails for it.
+constexpr uint32_t STEP = 76;
+
 /// Whether both halves' programs have made so many accesses.
 bool made(const World &w, uint64_t n) {
   return w.runs(0) && w.runs(1) && w.host[0].count >= n &&
@@ -468,6 +476,15 @@ int main(int argc, char **argv) {
   Test brief{w, programs, args(argv[3])},
       whole_script{w, programs, args(argv[4])};
   const auto right = [&] { brief.ends("a run", End::Right); };
+  right();
+
+  w.each_clock = [&] {
+    const Host &h = w.host[0];
+    if (!w.cut && made(w, 500) && h.busy && !h.ours && h.ask.write &&
+        h.ask.addr == STEP)
+      w.cut = true;
+  };
+  whole_script.ends("the cable is pulled at a step", End::Broken);
   right();
 
   for (unsigned k = 0; k < 9; ++k) {
