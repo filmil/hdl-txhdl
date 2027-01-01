@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Parts: units the language provides as hardware, written in the
 # language's own lowerable subset. The channel buffer is the first.
+load("@bazel_skylib//rules:native_binary.bzl", "native_test")
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_verilator//verilator:defs.bzl", "verilator_cc_library")
 load("@rules_verilog//verilog:defs.bzl", "verilog_library")
 load(
@@ -96,11 +98,53 @@ rust_library(
     proc_macro_deps = ["//lib:txhdl_macros"],
 )
 
-# The crate's own tests: a unit in a plain #[test].
+# The long tests of the crate, by the target that runs them (issue 2416).
+# Each string is a part of a test's name: the target runs the tests that
+# have it, and `parts_test` skips them.
+_LONG_TESTS = {
+    "parts_dtm_test": ["dtm::bridge_tests::"],
+    "parts_ledcam_test": [
+        "ledcam::pictures::",
+        "ledcam::round::",
+    ],
+    "parts_scanout_test": ["scanout::"],
+}
+
+# The crate's own tests: a unit in a plain #[test]. All but the long ones.
 rust_test(
     name = "parts_test",
+    args = [
+        "--skip=" + part
+        for parts in _LONG_TESTS.values()
+        for part in parts
+    ],
     crate = ":txhdl_parts",
     edition = "2021",
+)
+
+# The long ones: the same binary, which is not compiled again.
+[
+    native_test(
+        name = name,
+        size = "large",
+        src = ":parts_test",
+        args = parts,
+    )
+    for name, parts in _LONG_TESTS.items()
+]
+
+# Each test is in exactly one of these targets, and each string above finds
+# one. A module that gets a new name would otherwise move its tests back
+# into `parts_test`, and nobody would see it.
+sh_test(
+    name = "parts_split_test",
+    size = "small",
+    srcs = ["split_test.sh"],
+    args = ["$(rootpath :parts_test)"] + [
+        ",".join(parts)
+        for parts in _LONG_TESTS.values()
+    ],
+    data = [":parts_test"],
 )
 
 # The AXI link's fuzzing alone, over many more seeds than the 24 that
