@@ -171,7 +171,10 @@ module sfp_bit_errors_top (
       .PLL0_FBDIV(4),
       .PLL0_FBDIV_45(5),
       .PLL0_REFCLK_DIV(1),
-      .SIM_RESET_SPEEDUP("FALSE")
+      // From the vendor's wizard; the guide has no page for it.
+      .BIAS_CFG(64'h0000_0000_0005_0001),
+      .SIM_RESET_SPEEDUP("FALSE"),
+      .SIM_VERSION("2.0")
   ) common (
       .GTREFCLK0(refclk),
       .GTREFCLK1(1'b0),

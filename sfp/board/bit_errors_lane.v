@@ -155,8 +155,10 @@ module bit_errors_lane (
       .state(state)
   );
 
-  // The attributes that are not named here keep the primitive's own values;
-  // they are the ones that the guide leaves to the vendor's wizard.
+  // The guide leaves many attributes to the vendor's wizard. Where the wizard
+  // has another value than the primitive, for 5 Gb/s from 125 MHz, its value
+  // is here; those that are not named are the same in both, or belong to what
+  // is off: commas, clock correction's characters, bonded lanes and SATA.
   GTPE2_CHANNEL #(
       // 5 Gb/s from a PLL at 2.5 GHz, which gives two bits a period (p. 37).
       .RXOUT_DIV(1),
@@ -174,6 +176,14 @@ module bit_errors_lane (
       .RX_XCLK_SEL("RXREC"),
       .TX_XCLK_SEL("TXOUT"),
       .CLK_CORRECT_USE("FALSE"),
+      // No clock correction in the receiver's buffer (p. 188), whose first
+      // filling is the smaller one of these two even so (p. 190 and 193).
+      .RXBUF_ADDR_MODE("FAST"),
+      .CLK_COR_MIN_LAT(7),
+      .CLK_COR_MAX_LAT(9),
+      // The only source that there is without 8b/10b (p. 192).
+      .CBCC_DATA_SOURCE_SEL("ENCODED"),
+      .TXBUF_RESET_ON_RATE_CHANGE("TRUE"),
       // The clock recovery for a scrambled line at this divider, without a
       // spread spectrum (p. 144, table 4-13).
       .RXCDR_CFG(83'h0_0011_07FE_2060_2104_1010),
@@ -183,6 +193,24 @@ module bit_errors_lane (
       .RX_CM_TRIM(4'b1010),
       .RXLPM_INCM_CFG(1'b1),
       .RXLPM_IPCM_CFG(1'b0),
+      // The analog part's, all from the wizard; the guide has a page for the
+      // receiver's offset (p. 144) and for the transmitter's interpolator,
+      // where 0 is not valid (p. 112).
+      .PMA_RSV2(32'h0000_2040),
+      .RX_OS_CFG(13'h0080),
+      .RXPI_CFG1(1'b1),
+      .RXPI_CFG2(1'b1),
+      .TXPI_SYNFREQ_PPM(3'b001),
+      // For a lane without the buffers and for the power states of PCIe, and
+      // from the wizard too (p. 62, 97 and 177).
+      .RXDLY_CFG(16'h001F),
+      .RXDLY_LCFG(9'h030),
+      .RXPHDLY_CFG(24'h084020),
+      .TXDLY_CFG(16'h001F),
+      .TXDLY_LCFG(9'h030),
+      .TXPHDLY_CFG(24'h084020),
+      .TXPH_CFG(16'h0780),
+      .PD_TRANS_TIME_NONE_P2(8'h3C),
       // How long the receiver's analog part stays in reset, which the write
       // of register 0x011 has to fit into (p. 55).
       .RXPMARESET_TIME(5'h03),
@@ -190,7 +218,8 @@ module bit_errors_lane (
       .RXPRBS_ERR_LOOPBACK(1'b0),
       .PCS_PCIE_EN("FALSE"),
       // The simulator takes the resets at their full length.
-      .SIM_RESET_SPEEDUP("FALSE")
+      .SIM_RESET_SPEEDUP("FALSE"),
+      .SIM_VERSION("2.0")
   ) gtp (
       // The line.
       .GTPRXP(rx_p),
