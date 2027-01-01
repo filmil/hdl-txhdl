@@ -8,7 +8,8 @@
 #   sfp_status                both lanes, whatever they do
 #   sfp_wait SECONDS          until both lanes are good, or fail
 #   sfp_set CAGE NAME VALUE.. a lane's settings; both receivers start anew
-#   sfp_clear                 begin the counts of both lanes again
+#   sfp_clear                 begin the counts of both lanes again; fail if
+#                             the design doesn't say that it did
 #   sfp_restart               start both receivers anew
 #   sfp_spoil                 send one wrong word from each cage
 #   sfp_spoilt                fail unless one came to each cage; clear
@@ -32,6 +33,11 @@
 # blocks before. A rate of errors from a lane that is not good is not exact.
 # sfp_measure takes no such rate, and it fails when the receiver has started
 # anew.
+#
+# The design resets itself when its clock generator loses its lock, and then
+# its settings are the defaults again and its counts begin at zero. A clear
+# leaves a mark that a reset takes away, so sfp_measure, which clears first,
+# looks for that mark after it has read each lane.
 
 # Lane 0 is SFP1, lane 1 is SFP2.
 set sfp_lanes {0 1}
@@ -90,6 +96,11 @@ proc sfp_wrong_with {lane} {
     return [join $all ", "]
 }
 
+# Whether the counts were cleared since the design's last reset.
+proc sfp_marked {} {
+    return [expr {[sfp_read 1] >> 33 & 1}]
+}
+
 proc sfp_open {} {
     init
     set identity [sfp_read 0]
@@ -124,6 +135,8 @@ proc sfp_status {} {
               near [expr {$s >> 5 & 1}], swing [expr {$s >> 6 & 15}],\
               hold [expr {$s >> 10 & 1}]"
     }
+    echo "sfp: the counts were [expr {[sfp_marked] ? {} : {not }}]cleared\
+          since the design's last reset"
 }
 
 proc sfp_set {cage args} {
@@ -171,7 +184,15 @@ proc sfp_set {cage args} {
     echo "sfp: the settings are [format %08x $settings]"
 }
 
-proc sfp_clear {} { sfp_write 3 [expr {3 << 8}] }
+proc sfp_clear {} {
+    sfp_write 3 [expr {3 << 8}]
+    if {![sfp_marked]} {
+        error "sfp: no mark of the clear: the design was reset just now, and\
+               its settings are the defaults again, or it has no such mark:\
+               BAD"
+    }
+}
+
 proc sfp_restart {} { sfp_write 3 [expr {3 << 4}] }
 
 proc sfp_spoil {} {
@@ -246,6 +267,11 @@ proc sfp_measure {seconds} {
         set most [expr {([clock milliseconds] - $before + 1) * $sfp_rate}]
         set what [sfp_wrong_with $all]
         set bad [expr {$what eq "" ? {} : [list $what]}]
+        # After the lane was read, so that it holds for what was read.
+        if {![sfp_marked]} {
+            lappend bad "the design was reset, and its settings are the\
+                         defaults again"
+        }
         if {$l(starts) != $starts($lane)} {
             lappend bad "the receiver started anew"
         }

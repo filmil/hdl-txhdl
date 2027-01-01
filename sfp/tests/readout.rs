@@ -183,6 +183,35 @@ fn each_setting_goes_to_its_pin() {
     }
 }
 
+/// The mark says that the counts were cleared, and nothing else sets it.
+#[test]
+fn only_a_clear_leaves_the_mark() {
+    const MARK: u64 = 1 << 33;
+    for clear in [1 << 8, 1 << 9, 3 << 8] {
+        let (host, pins, mut run) = readout();
+        let mut each = || pins.count();
+        for request in [
+            read(1),
+            write(2, SETTINGS),
+            write(2, 3 << 8),
+            write(2, SETTINGS),
+            write(3, !(3 << 8)),
+            write(4, 3 << 8),
+            read(3) | 3 << 8,
+        ] {
+            host.scan(&mut run, &mut each, request);
+            let word = host.read(&mut run, &mut each, 1);
+            assert_eq!(word & MARK, 0, "after {request:#x}");
+        }
+        host.scan(&mut run, &mut each, write(3, clear));
+        for request in [read(0), write(3, 3), write(2, SETTINGS)] {
+            let word = host.read(&mut run, &mut each, 1);
+            assert_eq!(word, MARK | u64::from(SETTINGS), "{clear:#x}");
+            host.scan(&mut run, &mut each, request);
+        }
+    }
+}
+
 #[test]
 fn a_pulse_lasts_one_clock() {
     let (host, pins, mut run) = readout();

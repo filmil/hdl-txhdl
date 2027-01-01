@@ -213,6 +213,8 @@ module bit_errors_tb;
       report("runs");
       check((state_0[1:0] & state_1[1:0]) === 2'b11, "a lane doesn't run");
       store(4'd3, 32'h300);
+      fetch(4'd1);
+      check(answer[33] === 1'b1, "the mark of the clear");
     end
   endtask
 
@@ -349,6 +351,8 @@ module bit_errors_tb;
     fetch(4'd0);
     while (answer !== IDENTITY && $time - since < PATIENCE) fetch(4'd0);
     check(answer === IDENTITY, "the identity");
+    fetch(4'd1);
+    check(answer[33] === 1'b0, "no mark before the first clear");
     case (name)
       "cable": cable_case;
       "near": begin

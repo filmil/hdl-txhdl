@@ -12,7 +12,7 @@
 //! | address | read                                          | written     |
 //! |---------|-----------------------------------------------|-------------|
 //! | 0       | [`IDENTITY`]                                  |             |
-//! | 1       | the settings, and bit 32 that the PLL is up   |             |
+//! | 1       | the settings, and bits 32 and 33 as below     |             |
 //! | 2       |                                               | settings    |
 //! | 3       |                                               | pulses      |
 //! | 4, 8    | blocks of 64 words checked, lane 0 and lane 1 |             |
@@ -25,6 +25,11 @@
 //! transmitter's swing (p. 115), and 10 for no new start by itself. They are
 //! [`SETTINGS`] after the configuration. A write of them starts both
 //! receivers anew, as the loopback needs that (p. 65).
+//!
+//! Bit 32 beside them says that the PLL is up, and bit 33 that the counts
+//! have been cleared since the last reset. Only a pulse that clears them sets
+//! it. A reset takes it back, as it does the settings and the counts, and a
+//! host that finds it at zero after its own clear knows that there was one.
 //!
 //! The pulses act once: bits 0 and 1 have lane 0 and lane 1 send a wrong
 //! word, 4 and 5 start the receiver anew, 8 and 9 clear the counts.
@@ -92,6 +97,8 @@ pub struct Readout {
     pub starts: Reg<U<2>, Board>,
     /// Which lane's counts begin again.
     pub clears: Reg<U<2>, Board>,
+    /// The counts have been cleared since the last reset.
+    pub marked: Reg<Bit, Board>,
 }
 // end{readout}
 
@@ -110,6 +117,7 @@ impl Default for Readout {
             spoils: Reg::default(),
             starts: Reg::default(),
             clears: Reg::default(),
+            marked: Reg::default(),
         }
     }
 }
@@ -183,10 +191,12 @@ impl Unit for Readout {
                     let writes = acts & command.bit(36);
                     let sets = writes & (place == 2);
                     let pulses = writes & (place == 3);
+                    let cleared = pulses & (value.bit(8) | value.bit(9));
                     let settings = self.settings.get();
+                    let mark = self.marked.get();
                     let word = select!(place.raw() => {
                         0 => U::<64>::from(IDENTITY),
-                        1 => cat!(U::<31>::from(0u8), up.get(), settings),
+                        1 => cat!(U::<30>::from(0u8), mark, up.get(), settings),
                         4 => blocks[0].get().zext::<64>(),
                         5 => wrongs[0].get().zext::<64>(),
                         6 => states[0].get().zext::<64>(),
@@ -210,6 +220,7 @@ impl Unit for Readout {
                             starts: value.slice::<4, 2>(),
                             clears: value.slice::<8, 2>(),
                         },
+                        cleared ? marked: true,
                     });
                     pattern[0].set(settings.slice::<0, 3>());
                     pattern[1].set(settings.slice::<16, 3>());

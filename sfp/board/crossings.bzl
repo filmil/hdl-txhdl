@@ -90,6 +90,7 @@ _READOUT = [
     (["readout/command_reg*"], "readout/spoils_reg*", 1),
     (["readout/command_reg*"], "readout/starts_reg*", 1),
     (["readout/command_reg*"], "readout/clears_reg*", 1),
+    (["readout/command_reg*"], "readout/marked_reg*", 1),
     (["readout/command_reg*"], "readout/answer_reg*", 1),
     (["readout/answer_reg*"], "readout/sr_reg*", 0),
     (["rst_sync_reg*"], "readout/sr_reg*", 1),

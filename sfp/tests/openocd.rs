@@ -90,8 +90,11 @@ struct Lanes {
     restarts: [bool; 2],
     /// The blocks in a millisecond.
     rate: [f64; 2],
-    /// A clear counts only when the host moves the cable again.
-    late: bool,
+    /// The milliseconds from a clear to the start of the counts.
+    late: u64,
+    /// The milliseconds from a clear to a reset of the readout. The counts
+    /// go on over it here, so that they don't tell of it.
+    reset: Option<u64>,
 }
 
 const FINE: Lanes = Lanes {
@@ -102,13 +105,18 @@ const FINE: Lanes = Lanes {
     wrong: [0; 2],
     restarts: [false; 2],
     rate: [3906.25; 2],
-    late: false,
+    late: 0,
+    reset: None,
 };
 
 struct Fpga<F: Future<Output = ()>> {
     host: Host,
     pins: Pins,
     run: Running<F>,
+    /// Makes the three above, as they are after a reset.
+    fresh: fn() -> (Host, Pins, Running<F>),
+    /// When the next reset comes.
+    reset: Option<Instant>,
     lanes: Lanes,
     /// When the last request came.
     asked: Instant,
@@ -135,6 +143,14 @@ impl<F: Future<Output = ()>> Fpga<F> {
     fn rise(&mut self) {
         use State::*;
         let user = self.ir == IR_USER4 && !self.lanes.other_design;
+        // Between two scans, or the model's own register would lose its
+        // place in one. The design's would too, and the host would see that.
+        if self.state == SelectDr
+            && self.reset.is_some_and(|at| at <= Instant::now())
+        {
+            self.reset = None;
+            (self.host, self.pins, self.run) = (self.fresh)();
+        }
         self.host.sel.set(user);
         self.host.capture.set(self.state == CaptureDr);
         self.host.shift.set(self.state == ShiftDr);
@@ -183,11 +199,9 @@ impl<F: Future<Output = ()>> Fpga<F> {
                 self.seen[lane] |= self.lanes.spoilt[lane] > 0;
             }
             if taken[4 + lane] > 0 {
-                self.began[lane] = if self.lanes.late {
-                    Instant::now()
-                } else {
-                    self.asked
-                };
+                let ms = Duration::from_millis;
+                self.began[lane] = self.asked + ms(self.lanes.late);
+                self.reset = self.lanes.reset.map(|at| self.asked + ms(at));
                 self.wrongs[lane] = self.lanes.wrong[lane];
                 self.seen[lane] = self.lanes.wrong[lane] > 0;
                 self.starts[lane] += u16::from(self.lanes.restarts[lane]);
@@ -287,6 +301,8 @@ fn openocd(name: &str, lanes: Lanes, commands: &str) -> Done {
         host,
         pins,
         run,
+        fresh: readout,
+        reset: None,
         lanes,
         asked: Instant::now(),
         began: [Instant::now(); 2],
@@ -334,8 +350,11 @@ fn the_status_names_the_cages() {
          not checked, not good, the cage says: no signal\n",
         "sfp: SFP2: pattern 31, invert_tx 0, invert_rx 0, near 0, swing 8, \
          hold 0\n",
+        "sfp: the counts were not cleared since the design's last reset\n",
     ]);
     assert_eq!(done.pulses, [0; 6], "it only looks");
+    let done = openocd("cleared", FINE, "sfp_open; sfp_clear; sfp_status");
+    done.good(&["sfp: the counts were cleared since the design's last reset"]);
 }
 
 #[test]
@@ -484,11 +503,21 @@ fn a_measurement_fails_for_each_reason() {
             "not what the time makes at 5 Gb/s: BAD",
             1,
         ),
-        // A clear that comes to both lanes when the time is over.
+        // A clear that comes to both lanes when half of the time is over.
         (
             "late",
-            Lanes { late: true, ..FINE },
+            Lanes { late: 500, ..FINE },
             "not what the time makes at 5 Gb/s: BAD",
+            0,
+        ),
+        (
+            "reset",
+            Lanes {
+                reset: Some(500),
+                ..FINE
+            },
+            "the design was reset, and its settings are the defaults again: \
+             BAD",
             0,
         ),
     ] {
@@ -498,6 +527,18 @@ fn a_measurement_fails_for_each_reason() {
         let good = done.log.matches(" a bit: ok\n").count();
         assert_eq!(good, others, "{name}: {}", done.log);
     }
+}
+
+/// A reset right after the clear is told at once, and not at the end.
+#[test]
+fn a_reset_at_the_clear_ends_the_measurement() {
+    let lanes = Lanes {
+        reset: Some(0),
+        ..FINE
+    };
+    let done = openocd("gone", lanes, "sfp_open; sfp_measure 1");
+    done.bad(&["no mark of the clear: the design was reset just now"]);
+    assert!(!done.log.contains(" bits, "), "{}", done.log);
 }
 
 /// A checker that sees no error when one was made can't vouch for none.
