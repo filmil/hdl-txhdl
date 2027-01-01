@@ -157,8 +157,9 @@ module bit_errors_lane (
 
   // The guide leaves many attributes to the vendor's wizard. Where the wizard
   // has another value than the primitive, for 5 Gb/s from 125 MHz, its value
-  // is here; those that are not named are the same in both, or belong to what
-  // is off: commas, clock correction's characters, bonded lanes and SATA.
+  // is here, also for some parts that are off. Those that are not named are
+  // the same in both, or are only the characters and the lengths of commas,
+  // clock correction, bonded lanes and SATA, all of which are off.
   GTPE2_CHANNEL #(
       // 5 Gb/s from a PLL at 2.5 GHz, which gives two bits a period (p. 37).
       .RXOUT_DIV(1),
