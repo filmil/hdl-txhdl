@@ -258,6 +258,12 @@ it is, it is refused as a long write is refused now.
    network's netlists as not yet simulated when this was written; since
    9cb39d5 its row names the mesh of nodes, which `//docs:mesh`
    co-simulates, and the bridges are still not.
+   Since issue 2404 the identifier of a split write is kept until the next
+   split write, past a short write that leaves meanwhile, and every
+   refused write is answered. A host has one write and one read out for
+   each identifier at the most: the network keeps no order between two
+   nodes, and the bridge tells an answer by its identifier alone.
+   `AxiHost` never gives one out twice.
 6. `docs/noc.tex` loses its line about multi-beat writes not crossing,
    and says what happens instead. **Done**, with the `HostBridge`
    sheet.

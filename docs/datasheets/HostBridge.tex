@@ -94,16 +94,23 @@ passed on, and the one that completes the count is answered to
 \code{b} in its place, \code{SLVERR} if \code{err} was set and
 \code{OKAY} otherwise, when \code{b} is ready. A long write whose
 first beat is offered while another is still being merged waits;
-writes of one beat and reads do not.
+writes of one beat and reads do not. \code{sid} stays the long write's
+until the next long write (issue 2404).
 \item A wrapping burst is refused rather than split, since the wrap is
 not computed here: \code{eat}, whether its beats are still arriving;
 \code{owe}, whether it is waiting to be answered; and \code{bad}, the
 identifier to answer it under. The bridge takes its address phase,
 sends no packet for it, drops every beat until the one marked
 \code{last}, and answers \code{b} with \code{SLVERR} in the first
-cycle \code{b} is ready and nothing else is being answered. Before
-the split every long write was refused so, which was issue 280, and
-before the refusal it hung.
+cycle \code{b} is ready and nothing else is being answered. So it waits
+behind the network's answers, in each cycle that one comes. Another
+wrapping burst is taken from the cycle after that answer (issue 2404).
+Before the split every long write was refused so, which was issue 280,
+and before the refusal it hung.
+\item A host has one write and one read out for each identifier at the
+most. AXI4 allows more and has them answered in their order, but the
+network keeps no order between two nodes, and the bridge tells an answer
+by its identifier alone. \code{AxiHost} never gives one out twice.
 \item A read goes when no write goes in that cycle, \code{ar} offers an
 address phase, and \code{req} has room. The bridge takes it and sends
 one packet with \code{chan} \code{Ar}.
@@ -137,6 +144,9 @@ word, and \code{OKAY}.
 \item \code{a\_fixed\_write\_lands\_every\_beat\_on\_one\_word} sends
 three beats fixed and finds the last of them at the one word and the
 next word untouched.
+\item \code{a\_short\_write\_does\_not\_take\_a\_long\_ones\_answers} and
+\code{every\_refused\_write\_is\_answered} are beside those eight, and
+have the bridge alone, with several writes out at once (issue 2404).
 \item \code{two\_hosts\_write\_sixteen\_beats\_at\_once\_and\_every\_word\_lands}
 has hosts at 0,0 and 1,0 each writing sixteen words to one memory
 at once and reading them back: every word in its place and in order,
