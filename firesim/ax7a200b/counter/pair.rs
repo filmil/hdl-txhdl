@@ -157,9 +157,15 @@ impl Both {
 /// What a host does with the two, by the lines that `main.rs` explains: every
 /// one of `cycles` cycles is looked at. It starts over now and then, also in
 /// the middle of an exchange, and resets both sides twice.
-pub fn script(cycles: u64) -> String {
+///
+/// With `again` it is for a design that has run before, and begins with a
+/// reset: FireSim's own empties the simulator and not the design.
+pub fn script(cycles: u64, again: bool) -> String {
     let mut random = Random(0x5eed_2245);
     let (mut both, mut out) = (Both::default(), String::new());
+    if again {
+        out += "reset 1\nstep 1\nreset 0\n";
+    }
     let (mut a, mut b, mut start, mut reset) = (0, 0, false, false);
     for k in 0..cycles {
         let again = k == 0 || random.below(97) == 0;
@@ -183,6 +189,15 @@ pub fn script(cycles: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A design that has run before is put back first, and then all is as for
+    /// one that was just loaded.
+    #[test]
+    fn a_script_for_another_run_begins_with_a_reset() {
+        let again = script(50, true);
+        let rest = again.strip_prefix("reset 1\nstep 1\nreset 0\n");
+        assert_eq!(rest, Some(script(50, false).as_str()));
+    }
 
     /// The loop does go round: many words are answered, after different
     /// waits, and the number of the word is in the answer.

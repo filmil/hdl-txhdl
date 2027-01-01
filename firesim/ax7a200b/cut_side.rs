@@ -12,14 +12,11 @@
 //!
 //! | from | what |
 //! |---|---|
-//! | `0x0000_0000` | the simulator's control space |
+//! | `0x0000_0000` | the simulator's control space, 32 MB |
+//! | `0x0200_0000` | nothing: an error |
 //! | `0x4000_0000` | the gate, `gate_regs` |
 //! | `0x6000_0000` | the control port's own word |
 //! | `0x8000_0000` | the board's own registers |
-//!
-//! All below `0x4000_0000` goes to the simulator, whose control space is the
-//! first 32 MB of it. An address that it does not have gets no answer, and then
-//! its side is dead until the half's next reset.
 //!
 //! Each access waits for the one before, so for one to the simulator that is
 //! not answered up to the time of the control port, `WAIT`. The host's patience
@@ -633,6 +630,8 @@ mod tests {
         assert!(!b.access(0, 0x40, None).1);
         b.start();
         for end in 0..2 {
+            let past = b.access(end, 0x0200_0040, None);
+            assert!(!past.1, "past the simulator's space");
             assert_eq!(b.read(end, 0x40), !0x40);
             assert!(b.access(end, 0x44, Some(7)).1);
             assert_eq!(b.read(end, BOARD), board_regs::MAGIC);

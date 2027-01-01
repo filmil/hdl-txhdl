@@ -22,6 +22,14 @@
 //! board, which holds the half there too, reads until the link is down, and
 //! begins at step 1. After the last value it reads `whole` at both boards
 //! before it holds either.
+//!
+//! **Holding a half does not put the design in it back to its beginning.** It
+//! empties the simulator: FireSim's queues, its control, and the words on their
+//! way. The design's registers keep their values, and its memories too. So each
+//! run but the first since the board was loaded begins with the design's own
+//! reset, which the host's program gives it as it gives any input. A memory
+//! keeps its words over that as well. A design that has one, a processor's
+//! caches or its RAM, needs them written again, or the board loaded anew.
 use txhdl::comp::{mux, Clock, DefaultClock, In, Out, Reg, Rx, Tx, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{lower, regmap, with, Trace};
@@ -75,7 +83,8 @@ regmap! { gate_regs (gate_read, gate_we), 3: [
 /// Stands between a half's two streams and the host's side of the link,
 /// holds the half's reset, and has the registers above on AXI-Lite.
 ///
-/// * **Held**, from power-on or by the host. The half is in reset.
+/// * **Held**, from power-on or by the host. The half is in reset, which is
+///   the simulator's and not the design's.
 /// * **Running**. Words pass both ways, and `whole` is high.
 /// * **Broken**, from the clock after `channel_up` was low in a run. The
 ///   half stands still, and is not in reset, so its registers can be read.

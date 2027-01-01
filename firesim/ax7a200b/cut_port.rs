@@ -16,13 +16,17 @@ use txhdl_parts::bus::axi_lite::{
 };
 
 /// Where an access goes, by the highest bits of its address: the simulator,
-/// with all addresses but those below. `BoardRegs`, in front of this unit,
-/// answers those from `0x8000_0000` up and does not hand them on.
+/// with the first 32 MB. `BoardRegs`, in front of this unit, answers those
+/// from `0x8000_0000` up and does not hand them on.
 pub const SIMULATOR: u32 = 0;
 /// The gate, from `0x4000_0000` to `0x5fff_ffff`.
 pub const GATE: u32 = 1;
 /// This unit's own word, from `0x6000_0000` to `0x7fff_ffff`.
 pub const OWN: u32 = 2;
+/// Nowhere, from `0x0200_0000` to `0x3fff_ffff`. The simulator's port has 25
+/// bits of an address, so each of these would be one of its registers again,
+/// and a write would change that. It gets an error here.
+pub const NOWHERE: u32 = 3;
 
 // begin{state}
 /// Hands each access of the host on, and its answer back. The host has to
@@ -68,7 +72,7 @@ pub struct CutPort<const WAIT: usize, const COUNT: usize> {
     pub busy: Reg<Bit>,
     /// It is a write.
     pub writing: Reg<Bit>,
-    /// [`SIMULATOR`], [`GATE`] or [`OWN`].
+    /// [`SIMULATOR`], [`GATE`], [`OWN`] or [`NOWHERE`].
     pub to: Reg<U<2>>,
     /// Its address has still to go.
     pub addr_due: Reg<Bit>,
@@ -166,7 +170,8 @@ impl<const WAIT: usize, const COUNT: usize> Unit for CutPort<WAIT, COUNT> {
             let shut = dead | reset | self.aborted.get();
             let sim = busy & (to == SIMULATOR);
             let gate = busy & (to == GATE);
-            let own = busy & (to == OWN);
+            // Its answer comes from here.
+            let here = busy & to.bit(1);
 
             // An access is taken when none is in progress, a write with its
             // word, and a read when no write is there.
@@ -180,10 +185,15 @@ impl<const WAIT: usize, const COUNT: usize> Unit for CutPort<WAIT, COUNT> {
             let _ = bus.w.recv_if(take_w);
             let _ = bus.ar.recv_if(take_r);
             let new = mux(take_w, awh.addr, arh.addr);
+            let beyond = new.slice::<25, 5>() != 0;
             let place = select!(new.slice::<29, 3>().raw() => {
                 2 => U::<2>::from(GATE),
                 3 => U::<2>::from(OWN),
-                _ => U::<2>::from(SIMULATOR),
+                _ => mux(
+                    beyond,
+                    U::<2>::from(NOWHERE),
+                    U::<2>::from(SIMULATOR),
+                ),
             });
 
             // The time runs while there is no answer. One that is there and
@@ -262,11 +272,11 @@ impl<const WAIT: usize, const COUNT: usize> Unit for CutPort<WAIT, COUNT> {
 
             // Or it is answered here: this unit's word, or the error of a side
             // that is shut, from the clock after the time was up.
-            let own_said = own & room;
+            let own_said = here & room;
             let refused = sim & shut & room;
             let done = sim_said | gate_said | own_said | refused;
             let state = self.deaths.get().concat::<_, 32>(dead.zext::<16>());
-            let good = own_said & !writing;
+            let good = own_said & !writing & (to == OWN);
             if (done & writing).to_bool() {
                 bus.b.send(LiteB {
                     resp: mux(
@@ -284,7 +294,7 @@ impl<const WAIT: usize, const COUNT: usize> Unit for CutPort<WAIT, COUNT> {
                         mux(
                             gate_said,
                             grh.data,
-                            mux(own_said, state, U::<32>::from(0u32)),
+                            mux(good, state, U::<32>::from(0u32)),
                         ),
                     ),
                     resp: mux(
@@ -303,8 +313,8 @@ impl<const WAIT: usize, const COUNT: usize> Unit for CutPort<WAIT, COUNT> {
                                     to: place, addr: new, waited: 0 },
                 take_w ? { prot: awh.prot, data: wh.data, strb: wh.strb },
                 take_r ? prot: arh.prot,
-                (take_w | take_r) & (place != OWN) ? addr_due: Bit::One,
-                take_w & (place != OWN) ? data_due: Bit::One,
+                (take_w | take_r) & !place.bit(1) ? addr_due: Bit::One,
+                take_w & !place.bit(1) ? data_due: Bit::One,
                 to_sim_aw | to_sim_ar | to_gate_aw | to_gate_ar ?
                     addr_due: Bit::Zero,
                 to_sim_w | to_gate_w ? data_due: Bit::Zero,
@@ -616,6 +626,23 @@ mod tests {
         assert_eq!(*b.world.gate.borrow(), gate);
         assert_eq!(*b.world.sim_words.borrow(), [word_for(0x44)]);
         assert_eq!(*b.world.gate_words.borrow(), [word_for(0x4000_0004)]);
+    }
+
+    /// The simulator's port would take the lower bits of such an address for
+    /// one of its registers.
+    #[test]
+    fn an_address_past_the_simulators_gets_an_error() {
+        let mut b = Bench::new(Some(0));
+        b.right(0x01ff_fffc);
+        b.world.sim.borrow_mut().clear();
+        for addr in [0x0200_0000, 0x0400_0040, 0x2000_0040, 0x3fff_fffc] {
+            b.refused(false, addr, true);
+            b.refused(true, addr, true);
+        }
+        assert!(b.world.sim.borrow().is_empty(), "handed on");
+        assert!(b.world.gate.borrow().is_empty(), "handed on to the gate");
+        assert_eq!(b.own(), (0, 0));
+        b.right(0x40);
     }
 
     /// The gate is reached after it, and nothing more goes to the simulator

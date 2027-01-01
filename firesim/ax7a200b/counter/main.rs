@@ -7,7 +7,8 @@
 //! * `circuit-to-cut <GCD.fir>`: the same with the black box in a module of
 //!   its own, where FireAxe cuts the design in two (issue 2245);
 //! * `near`, `far`, `pair-circuit <GCD.fir>` and `pair-script <cycles>`: the
-//!   same things for two units with a loop between them, see `pair.rs`;
+//!   same things for two units with a loop between them, see `pair.rs`. With
+//!   `again` behind it the script is for a design that has run before;
 //! * `sum`, `more`, `through-circuit <GCD.fir>` and `through-script <cycles>`:
 //!   the same for two with a path through one of them, see `through.rs`, and
 //!   `through_late-script` with the values that the two give when cut apart;
@@ -273,7 +274,13 @@ fn main() {
         Some("far") => print!("{}", pair::Far::verilog("far")),
         Some("pair-script") => {
             let n = args.get(1).and_then(|n| n.parse().ok());
-            print!("{}", pair::script(n.expect("a number of cycles")));
+            let n = n.expect("a number of cycles");
+            let again = match args.get(2).map(String::as_str) {
+                None => false,
+                Some("again") => true,
+                other => panic!("`again` or nothing, not {other:?}"),
+            };
+            print!("{}", pair::script(n, again));
         }
         Some("through-circuit") => {
             print!("{}", circuit::through_circuit(&file(&args)))
@@ -299,7 +306,8 @@ fn main() {
             eprintln!(
                 "usage: counter verilog | circuit <fir> | circuit-to-cut <fir> \
                  | annotations <json> | script <most> <long steps> \
-                 | near | far | pair-circuit <fir> | pair-script <cycles> \
+                 | near | far | pair-circuit <fir> \
+                 | pair-script <cycles> [again] \
                  | sum | more | through-circuit <fir> \
                  | through-script <cycles> | through_late-script <cycles>"
             );
