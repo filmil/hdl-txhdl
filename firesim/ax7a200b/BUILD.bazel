@@ -66,6 +66,25 @@ rust_test(
     edition = "2021",
 )
 
+# The host's control port on a board with half of a cut design, which a
+# simulator that stands still cannot block (issue 2389).
+rust_library(
+    name = "cut_port",
+    srcs = ["cut_port.rs"],
+    edition = "2021",
+    proc_macro_deps = ["//lib:txhdl_macros"],
+    deps = [
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
+
+rust_test(
+    name = "cut_port_test",
+    crate = ":cut_port",
+    edition = "2021",
+)
+
 # The Verilog of `board_led` and `bus_watch`, at the board's numbers.
 rust_binary(
     name = "status_netlist",
