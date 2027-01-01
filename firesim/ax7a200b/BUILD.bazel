@@ -149,6 +149,18 @@ rust_binary(
     "half",
 ]]
 
+# The host's steps for a design that is cut over two boards (issue 2406), for
+# the two boards of the simulation too.
+cc_library(
+    name = "cut_run",
+    hdrs = [
+        "ask.h",
+        "cut_run.h",
+    ],
+    includes = ["."],
+    visibility = ["//firesim/ax7a200b/counter:__pkg__"],
+)
+
 exports_files(
     ["cut_half.v"],
     visibility = ["//firesim/ax7a200b/counter:__pkg__"],
