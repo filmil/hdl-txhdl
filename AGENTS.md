@@ -9,8 +9,7 @@ The coding standard is the `ai-coding-sop` repository at
 Its `AGENTS.md`, its `prose-readability` skill and its
 `git-commit-rules` skill apply here in full.
 In particular: no em-dashes or en-dashes anywhere, one sentence per line
-in Markdown, conventional-commit titles, and the exact prompt appended to
-every commit message.
+in Markdown, and conventional-commit titles.
 No commit message, pull request, issue or comment says that an assistant
 made it, also where `git-commit-rules` asks for such a note.
 
