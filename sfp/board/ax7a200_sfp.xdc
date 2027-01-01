@@ -46,10 +46,10 @@ set_false_path -to [get_ports {led*}]
 create_clock -name sfp_refclk -period 8.000 [get_ports {refclk_p}]
 
 # The board's 200 MHz only watches the MMCM's lock, which goes through two
-# registers, and resets it, which waits for no clock.
+# registers, and resets it. That reset waits for no clock, and for Vivado it
+# is not the end of a path, so it has no constraint here.
 create_clock -name sys_clk -period 5.000 [get_ports {sys_clk_p}]
 set_false_path -to [get_pins {locked_sync_reg[0]/D}]
-set_false_path -to [get_pins mmcm/RST]
 
 # Each receiver's recovered clock, a word of 20 bits at 5 Gb/s.
 create_clock -name clk_recovered_0 -period 4.000 [get_pins lane0/gtp/RXOUTCLK]
