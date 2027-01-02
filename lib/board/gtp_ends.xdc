@@ -38,9 +38,11 @@ create_generated_clock -name line_1 -source [get_pins ends/pair/lane1/line_gate/
 # for the three clocks until the pointer behind it has come over. A pointer
 # moves by one in a clock of its own at the most, so bits that arrive within one
 # period of 8 ns are never torn. The host's clock has the same way to a line's
-# for what it is told of the line.
+# for what it is told of the line. The recovered clock has it too: `beat` is
+# on it, and at 20 bits the receiver says on it that its reset is done. Both are
+# single bits, and more than one would need its period of 4 ns here.
 set board_clocks [get_clocks -of_objects [get_pins {ends/pair/mmcm/CLKOUT0 ends/pair/mmcm/CLKOUT2}]]
-set line_clocks [get_clocks {line_0 line_1}]
+set line_clocks [get_clocks {line_0 line_1 recovered_0 recovered_1}]
 set_max_delay -datapath_only -from $board_clocks -to $line_clocks 8.000
 set_max_delay -datapath_only -from $line_clocks -to $board_clocks 8.000
 

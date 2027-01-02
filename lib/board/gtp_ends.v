@@ -29,12 +29,15 @@
 // `restart` is high when the link has to begin anew: the lock was lost, or the
 // receiver does not run. The second is there to be safe; no test shows a need.
 //
-// `late` of `RxReset` is open in both lanes. It says that the register of the
-// width was written back after the receiver had looked at it, which may leave
-// the receiver with the wrong width. Then it finds no order in the line, `turn`
-// stands still, and the watchdog begins the whole reset again within 1 ms. So
-// it costs a start, and if it came each time, the lane would never come up. The
+// `rx_late` is `late` of `RxReset`. It says that the register of the width was
+// written back after the receiver had looked at it, which may leave it with the
+// wrong width. Then it finds no order in the line, `turn` stands still, and the
+// watchdog begins the whole reset again after the `LATEST` of the unit. So it
+// costs a start, and if it came each time, the lane would never come up. The
 // bit error test shows the same output to its host.
+//
+// The ports of a lane from `rx_gate` to `beat` are for a look at a line that
+// does not come. A design that wants none leaves them open.
 //
 // `gtp_ends.xdc` has the constraints that this needs: the pins, the clocks,
 // among them the line's with its pulse of 2 ns, and the ways between them.
@@ -42,6 +45,10 @@
 `timescale 1ps / 1ps
 
 module gtp_ends #(
+    // `WIDTH` of each lane, and a bit for each lane's `GATE_OTHER`.
+    parameter integer WIDTH0 = 20,
+    parameter integer WIDTH1 = 20,
+    parameter [1:0] GATE_OTHER = 2'b11,
     parameter [3:0] SWING = 4'b1000,
     parameter [1:0] INVERT_RX = 2'b00,
     parameter [1:0] INVERT_TX = 2'b00
@@ -66,6 +73,24 @@ module gtp_ends #(
     output wire [ 3:0] line_k0,
     output wire        line_bad0,
     output wire        line_valid0,
+    // The receiver's reset as its unit has it, on `clk_board`.
+    output wire        rx_gate0,
+    output wire        rx_hold0,
+    output wire        rx_ready0,
+    output wire        rx_runs0,
+    output wire        rx_late0,
+    // What the transceiver gives, before the order, on `clk_line0`; and
+    // `search`, with which the order has it look for commas.
+    output wire [31:0] rx_data0,
+    output wire [ 3:0] rx_k0,
+    output wire [ 3:0] rx_table0,
+    output wire [ 3:0] rx_disparity0,
+    output wire        rx_comma0,
+    output wire        rx_aligned0,
+    output wire [ 2:0] rx_buffer0,
+    output wire        search0,
+    // The recovered clock over 32, on no clock.
+    output wire        beat0,
     // What is sent, on `clk_board`.
     input  wire [31:0] sent_data0,
     input  wire [ 3:0] sent_k0,
@@ -85,6 +110,24 @@ module gtp_ends #(
     output wire [ 3:0] line_k1,
     output wire        line_bad1,
     output wire        line_valid1,
+    // The receiver's reset as its unit has it, on `clk_board`.
+    output wire        rx_gate1,
+    output wire        rx_hold1,
+    output wire        rx_ready1,
+    output wire        rx_runs1,
+    output wire        rx_late1,
+    // What the transceiver gives, before the order, on `clk_line1`; and
+    // `search`, with which the order has it look for commas.
+    output wire [31:0] rx_data1,
+    output wire [ 3:0] rx_k1,
+    output wire [ 3:0] rx_table1,
+    output wire [ 3:0] rx_disparity1,
+    output wire        rx_comma1,
+    output wire        rx_aligned1,
+    output wire [ 2:0] rx_buffer1,
+    output wire        search1,
+    // The recovered clock over 32, on no clock.
+    output wire        beat1,
     // What is sent, on `clk_board`.
     input  wire [31:0] sent_data1,
     input  wire [ 3:0] sent_k1,
@@ -125,7 +168,7 @@ module gtp_ends #(
   );
 
   // Lane 0: the receiver's reset, and the register it writes.
-  wire rx_pma0, rx_done0, rx_gate0, rx_hold0, rx_ready0, rx_runs0;
+  wire rx_pma0, rx_done0;
   wire drp_enable0, drp_write0, drp_answered0;
   wire [15:0] drp_written0, drp_read0;
   wire lost0, turn0;
@@ -145,7 +188,7 @@ module gtp_ends #(
       .ready(rx_ready0),
       .runs(rx_runs0),
       .restart(lost0),
-      .late(),
+      .late(rx_late0),
       .enable(drp_enable0),
       .write(drp_write0),
       .written(drp_written0)
@@ -171,9 +214,7 @@ module gtp_ends #(
     if (rx_off0) line_on0 <= 1'b0;
     else line_on0 <= 1'b1;
   always @(posedge clk_line0) line_runs0 <= {line_runs0[0], line_on0};
-  wire [31:0] rx_data0;
-  wire [3:0] rx_k0, rx_bad0;
-  wire search0;
+  wire [3:0] rx_bad0;
   line_order order0 (
       .clk(clk_line0),
       .rst(1'b0),
@@ -204,7 +245,7 @@ module gtp_ends #(
   );
 
   // Lane 1: the receiver's reset, and the register it writes.
-  wire rx_pma1, rx_done1, rx_gate1, rx_hold1, rx_ready1, rx_runs1;
+  wire rx_pma1, rx_done1;
   wire drp_enable1, drp_write1, drp_answered1;
   wire [15:0] drp_written1, drp_read1;
   wire lost1, turn1;
@@ -224,7 +265,7 @@ module gtp_ends #(
       .ready(rx_ready1),
       .runs(rx_runs1),
       .restart(lost1),
-      .late(),
+      .late(rx_late1),
       .enable(drp_enable1),
       .write(drp_write1),
       .written(drp_written1)
@@ -245,9 +286,7 @@ module gtp_ends #(
     if (rx_off1) line_on1 <= 1'b0;
     else line_on1 <= 1'b1;
   always @(posedge clk_line1) line_runs1 <= {line_runs1[0], line_on1};
-  wire [31:0] rx_data1;
-  wire [3:0] rx_k1, rx_bad1;
-  wire search1;
+  wire [3:0] rx_bad1;
   line_order order1 (
       .clk(clk_line1),
       .rst(1'b0),
@@ -264,6 +303,9 @@ module gtp_ends #(
   );
 
   gtp_pair #(
+      .WIDTH0(WIDTH0),
+      .WIDTH1(WIDTH1),
+      .GATE_OTHER(GATE_OTHER),
       .SWING(SWING),
       .INVERT_RX(INVERT_RX),
       .INVERT_TX(INVERT_TX)
@@ -295,6 +337,12 @@ module gtp_ends #(
       .rx_k0(rx_k0),
       .rx_bad0(rx_bad0),
       .search0(search0),
+      .rx_table0(rx_table0),
+      .rx_disparity0(rx_disparity0),
+      .rx_comma0(rx_comma0),
+      .rx_aligned0(rx_aligned0),
+      .rx_buffer0(rx_buffer0),
+      .beat0(beat0),
       .sent_data0(sent_data0),
       .sent_k0(sent_k0),
       .rx_p0(rx_p0),
@@ -319,6 +367,12 @@ module gtp_ends #(
       .rx_k1(rx_k1),
       .rx_bad1(rx_bad1),
       .search1(search1),
+      .rx_table1(rx_table1),
+      .rx_disparity1(rx_disparity1),
+      .rx_comma1(rx_comma1),
+      .rx_aligned1(rx_aligned1),
+      .rx_buffer1(rx_buffer1),
+      .beat1(beat1),
       .sent_data1(sent_data1),
       .sent_k1(sent_k1),
       .rx_p1(rx_p1),

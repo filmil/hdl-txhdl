@@ -15,6 +15,7 @@ use std::collections::BTreeMap;
 
 const LINK_LANE: &str = include_str!("../gtp_lane.v");
 const LINK_PAIR: &str = include_str!("../gtp_pair.v");
+const LINK_ENDS: &str = include_str!("../gtp_ends.v");
 const TEST_LANE: &str = include_str!("../../../sfp/board/bit_errors_lane.v");
 const TEST_TOP: &str = include_str!("../../../sfp/board/sfp_bit_errors_top.v");
 
@@ -24,8 +25,8 @@ const TEST_TOP: &str = include_str!("../../../sfp/board/sfp_bit_errors_top.v");
 type Entry = (&'static str, &'static str, &'static str, &'static str);
 
 const DIFFERENT: &[Entry] = &[
-    ("RX_DATA_WIDTH", "40", "20", "four characters a clock"),
-    ("TX_DATA_WIDTH", "40", "20", "four characters a clock"),
+    ("RX_DATA_WIDTH", "WIDTH", "20", WIDTH),
+    ("TX_DATA_WIDTH", "WIDTH", "20", WIDTH),
     (
         "RX8B10BEN",
         "1'b1",
@@ -44,12 +45,6 @@ const DIFFERENT: &[Entry] = &[
         "\"ENCODED\"",
         "goes with 8b/10b or without it",
     ),
-    (
-        "RXCDR_CFG",
-        "83'h0_0001_07FE_4060_0104_1010",
-        "83'h0_0011_07FE_2060_2104_1010",
-        "the guide's for 8b/10b, and for a scrambled line",
-    ),
     ("ALIGN_COMMA_DOUBLE", "\"FALSE\"", "-", COMMA),
     ("ALIGN_COMMA_ENABLE", "10'b1111111111", "-", COMMA),
     ("ALIGN_COMMA_WORD", "2", "-", COMMA),
@@ -59,13 +54,13 @@ const DIFFERENT: &[Entry] = &[
     ("ALIGN_PCOMMA_VALUE", "10'b0101111100", "-", COMMA),
     ("SHOW_REALIGN_COMMA", "\"TRUE\"", "-", COMMA),
     ("DEC_VALID_COMMA_ONLY", "\"TRUE\"", "-", COMMA),
-    ("CLK_COR_MIN_LAT", "8", "7", WIZARD),
-    ("CLK_COR_MAX_LAT", "10", "9", WIZARD),
+    ("CLK_COR_MIN_LAT", "WIDTH == 20 ? 7 : 8", "7", WIDTH),
+    ("CLK_COR_MAX_LAT", "WIDTH == 20 ? 9 : 10", "9", WIDTH),
     ("RXCOMMADETEN", "1'b1", "1'b0", COMMA),
     ("RXMCOMMAALIGNEN", "search", "1'b0", COMMA),
     ("RXPCOMMAALIGNEN", "search", "1'b0", COMMA),
-    ("TXDATA", "sent_data", "32'h0000_0000", SENT),
-    ("TXCHARISK", "sent_k", "4'b0000", SENT),
+    ("TXDATA", "give_data", "32'h0000_0000", SENT),
+    ("TXCHARISK", "give_k", "4'b0000", SENT),
     ("TXPRBSSEL", "3'b000", "tx_prbs", PATTERN),
     ("TXPRBSFORCEERR", "1'b0", "tx_spoil", PATTERN),
     ("RXPRBSSEL", "3'b000", "rx_prbs", PATTERN),
@@ -75,9 +70,13 @@ const DIFFERENT: &[Entry] = &[
         "{1'b0, near, 1'b0}",
         "only the test turns back",
     ),
-    ("RXCHARISK", "rx_k", "", DECODED),
-    ("RXDISPERR", "disparity", "", DECODED),
-    ("RXNOTINTABLE", "not_in_table", "", DECODED),
+    ("RXDATA", "got_data", "rx_data", NAME),
+    ("RXCHARISK", "got_k", "", DECODED),
+    ("RXDISPERR", "got_disparity", "", DECODED),
+    ("RXNOTINTABLE", "got_table", "", DECODED),
+    ("RXCOMMADET", "got_comma", "", COMMA),
+    ("RXBYTEISALIGNED", "got_aligned", "", COMMA),
+    ("RXBUFSTATUS", "got_buffer", "", "only the link shows it"),
     ("RXPRBSERR", "", "rx_error", PATTERN),
     (
         "TXDIFFCTRL",
@@ -87,8 +86,8 @@ const DIFFERENT: &[Entry] = &[
     ),
     ("RXPOLARITY", "INVERT_RX", "rx_polarity", POLARITY),
     ("TXPOLARITY", "INVERT_TX", "tx_polarity", POLARITY),
-    ("RXUSRCLK2", "clk_line", "clk_recovered", HALF),
-    ("TXUSRCLK2", "clk_board", "clk_line", HALF),
+    ("RXUSRCLK2", "clk_got", "clk_recovered", WIDTH),
+    ("TXUSRCLK2", "clk_give", "clk_line", WIDTH),
     ("TXUSRCLK", "clk_250", "clk_line", NAME),
     ("GTRXRESET", "rx_reset", "rx_gtreset", NAME),
     ("GTTXRESET", "tx_reset", "tx_gtreset", NAME),
@@ -97,12 +96,11 @@ const DIFFERENT: &[Entry] = &[
 /// The same for the PLL that both lanes share.
 const PLL: &[Entry] = &[("PLL0RESET", "pll_reset", "pll_reset_out", NAME)];
 const COMMA: &str = "the test's line has no commas";
-const WIZARD: &str = "the vendor's wizard has it so for each width";
+const WIDTH: &str = "the same at 20 bits, and a lane can have 40";
 const DECODED: &str = "only the link's characters are decoded";
 const SENT: &str = "the test sends the transceiver's own pattern";
 const PATTERN: &str = "the link sends no pattern";
 const POLARITY: &str = "fixed in the link, and the host's in the test";
-const HALF: &str = "four characters a clock take it at half the rate";
 const NAME: &str = "the same signal by another name";
 
 /// Low in both, as the vendor's wizard has them: the model of the
@@ -198,6 +196,53 @@ fn differs_only_by(list: &[Entry], of: &str, link: &str, test: &str) {
 #[test]
 fn a_lane_differs_only_where_it_says_so() {
     differs_only_by(DIFFERENT, "GTPE2_CHANNEL", LINK_LANE, TEST_LANE);
+}
+
+/// What is called `WIDTH` above is the same in both unless a design asks for
+/// 40 bits, and so are the swing and the polarity. Each of the three files has
+/// its own defaults, and a design gets those of the outermost.
+#[test]
+fn a_lane_has_the_defaults_of_the_test() {
+    let lane = [
+        "parameter integer WIDTH = 20,",
+        "parameter [3:0] SWING = 4'b1000,",
+        "parameter INVERT_RX = 1'b0,",
+        "parameter INVERT_TX = 1'b0\n",
+    ];
+    let both = [
+        "parameter integer WIDTH0 = 20,",
+        "parameter integer WIDTH1 = 20,",
+        "parameter [3:0] SWING = 4'b1000,",
+        "parameter [1:0] INVERT_RX = 2'b00,",
+        "parameter [1:0] INVERT_TX = 2'b00\n",
+    ];
+    let files = [
+        ("gtp_lane.v", LINK_LANE, &lane[..]),
+        ("gtp_pair.v", LINK_PAIR, &both[..]),
+        ("gtp_ends.v", LINK_ENDS, &both[..]),
+    ];
+    for (name, file, lines) in files {
+        for line in lines {
+            assert_eq!(file.matches(line).count(), 1, "{name}: {line}");
+        }
+    }
+}
+
+/// The clocks of the ports, which the lane chooses by its width.
+#[test]
+fn a_lane_of_20_bits_has_the_clocks_of_the_test() {
+    let (_, rest) = LINK_LANE
+        .split_once("if (WIDTH == 20) begin : halves")
+        .expect("the lane of 20 bits");
+    let (halves, _) = rest
+        .split_once("end else begin : whole")
+        .expect("the lane of 40 bits");
+    for line in [
+        "assign clk_got  = clk_recovered;",
+        "assign clk_give = clk_250;",
+    ] {
+        assert_eq!(halves.matches(line).count(), 1, "{line}");
+    }
 }
 
 #[test]

@@ -4,10 +4,11 @@
 // the buffer of the clock it recovers, and that clock's gate (issue 2333).
 //
 // Written by hand, since it holds what a lowered unit cannot say: the
-// transceiver itself, with its ports and its attributes. There is no other
-// logic here. The resets come from the units of `lib/parts/src/gtp.rs`, and
-// the order of the characters from `lineorder.rs`; `gtp_ends.v` joins them.
-// The page numbers are those of the transceivers' guide, UG482 (v1.9).
+// transceiver itself, with its ports and its attributes. The only logic here
+// joins and parts the words. The resets come from the units of
+// `lib/parts/src/gtp.rs`, and the order of the characters from `lineorder.rs`;
+// `gtp_ends.v` joins them. The page numbers are those of the transceivers'
+// guide, UG482 (v1.9).
 //
 // Four characters go each way with each edge of a 125 MHz clock, coded as
 // 8b/10b in the transceiver. Character 0, bits 7 to 0, is the first on the
@@ -19,21 +20,22 @@
 // `clk_line` is every second pulse of the clock recovered from the line,
 // behind its gate: it stands still, low, while `rx_gate` or the PLL's lock is
 // low, and everything on it keeps its value then. The recovered clock itself
-// does not leave the lane.
+// does not leave the lane; `beat` does, which says that it runs.
 //
-// The receiver takes both: RXUSRCLK is the recovered clock behind its buffer,
-// RXUSRCLK2 is `clk_line`, at half its rate (p. 214, table 4-45). The guide
-// wants their rising edges together, with as little skew as can be, and so
-// both from global buffers (p. 214). That is so by their place: two global
-// buffers of one net, each of them straight to the transceiver. Nothing here
-// shows how far apart they come. The timing report of the design has to: the
-// transceiver's own paths between the two, and the skew it finds there.
-// `clk_line` is high for a quarter of its period, as long as the recovered
-// clock is, and not for half of it. The guide says nothing on that. The same
-// report shows the width of its pulses against what the transceiver wants.
+// The transceiver has two characters a clock at its ports, and one clock for
+// each side: the recovered one behind its buffer for the receiver's inputs,
+// and `clk_250` for the transmitter's. So it runs in the bit error test of the
+// two cages too. `clk_line` is for the fabric alone. Here two clocks' worth
+// are joined to a word, and a word is taken apart.
 //
-// `rx_pma` and the lock belong to no clock. `tx_done` is on TXUSRCLK2, which is
-// `clk_board` (p. 43), and `rx_done` on RXUSRCLK2, which is `clk_line` (p. 51).
+// With `WIDTH` at 40 the transceiver has the four characters itself. Then
+// RXUSRCLK2 is `clk_line` and TXUSRCLK2 is `clk_board`, each at half the rate
+// of the other clock (p. 214, table 4-45). The guide wants the receiver's two
+// with their rising edges together and as little skew as can be. `clk_line` is
+// high for a quarter of its period only, and the guide says nothing on that.
+//
+// `rx_pma` and the lock belong to no clock. `tx_done` is on TXUSRCLK2 (p. 43),
+// and `rx_done` on RXUSRCLK2 (p. 51).
 // The reset units take all four over two flip-flops.
 //
 // The same transceiver is set in the bit error test of the two cages, and
@@ -42,6 +44,10 @@
 `timescale 1ps / 1ps
 
 module gtp_lane #(
+    // The bits of the line in a clock of the transceiver's ports: 20, or 40.
+    parameter integer WIDTH = 20,
+    // `OTHER` of the clock's gate.
+    parameter GATE_OTHER = 1'b1,
     // The driver's swing, 743 mV (p. 115).
     parameter [3:0] SWING = 4'b1000,
     // A pair whose two wires are exchanged on the board.
@@ -78,7 +84,21 @@ module gtp_lane #(
     output wire [ 3:0] rx_k,
     output wire [ 3:0] rx_bad,
     input  wire        search,
-    // What is sent, on `clk_board`.
+    // What a look at the line wants to know, on `clk_line`: the two parts of
+    // `rx_bad`, not in the table and the wrong disparity; that the receiver
+    // saw a comma; that it takes itself for aligned, at 20 bits as of the
+    // later half of the word; and the state of its buffer, which is 5 at an
+    // underflow and 6 at an overflow (p. 187).
+    output wire [ 3:0] rx_table,
+    output wire [ 3:0] rx_disparity,
+    output wire        rx_comma,
+    output wire        rx_aligned,
+    output wire [ 2:0] rx_buffer,
+    // The recovered clock over 32, before the gate, so it changes as long as
+    // that clock runs. It belongs to no clock outside.
+    output wire        beat,
+    // What is sent, on `clk_board`. At 20 bits the lane takes it on `clk_250`,
+    // so it has 4 ns to get here and not 8.
     input  wire [31:0] sent_data,
     input  wire [ 3:0] sent_k,
     // The line's pairs.
@@ -88,13 +108,17 @@ module gtp_lane #(
     output wire        tx_n
 );
   // The recovered clock: through a buffer of its own for the receiver's
-  // inside, and through the gate, which halves it, for the words.
+  // inside, and for its ports too at 20 bits; and through the gate, which
+  // halves it, for the words. The two rise together, and Vivado times the
+  // ways between them, `search` and the halves of a word.
   wire recovered, clk_recovered;
   BUFG recovered_buf (
       .I(recovered),
       .O(clk_recovered)
   );
-  line_clock_gate line_gate (
+  line_clock_gate #(
+      .OTHER(GATE_OTHER)
+  ) line_gate (
       .clk_board(clk_board),
       .gate(rx_gate),
       .lock(pll_lock),
@@ -103,9 +127,92 @@ module gtp_lane #(
       .clk_half(clk_line)
   );
 
+  reg [4:0] beats = 5'd0;
+  always @(posedge clk_recovered) beats <= beats + 5'd1;
+  assign beat = beats[4];
+
+  // The transceiver's ports, of which the upper half has nothing at 20 bits,
+  // and their clocks.
+  wire [31:0] got_data, give_data;
+  wire [3:0] got_k, got_table, got_disparity, give_k;
+  wire got_comma, got_aligned;
+  wire [2:0] got_buffer;
+  wire clk_got, clk_give;
+  generate
+    if (WIDTH == 20) begin : halves
+      assign clk_got  = clk_recovered;
+      assign clk_give = clk_250;
+
+      // Received: the earlier two characters are the lower ones. Which two
+      // make a word is as it comes, so a comma is on character 0 or 2. The
+      // earlier half waits in `last` for the edge of `clk_line`, which is the
+      // recovered clock's next one. An underflow or an overflow of the buffer
+      // in either half is told.
+      reg [15:0] last_data = 16'd0;
+      reg [1:0] last_k = 2'd0, last_table = 2'd0, last_disparity = 2'd0;
+      reg last_comma = 1'b0;
+      reg [2:0] last_buffer = 3'd0;
+      always @(posedge clk_recovered) begin
+        last_data <= got_data[15:0];
+        last_k <= got_k[1:0];
+        last_table <= got_table[1:0];
+        last_disparity <= got_disparity[1:0];
+        last_comma <= got_comma;
+        last_buffer <= got_buffer;
+      end
+      reg [31:0] word = 32'd0;
+      reg [3:0] word_k = 4'd0, word_table = 4'd0, word_disparity = 4'd0;
+      reg word_comma = 1'b0, word_aligned = 1'b0;
+      reg [2:0] word_buffer = 3'd0;
+      always @(posedge clk_line) begin
+        word <= {got_data[15:0], last_data};
+        word_k <= {got_k[1:0], last_k};
+        word_table <= {got_table[1:0], last_table};
+        word_disparity <= {got_disparity[1:0], last_disparity};
+        word_comma <= got_comma | last_comma;
+        word_aligned <= got_aligned;
+        word_buffer <= last_buffer[2] ? last_buffer : got_buffer;
+      end
+      assign rx_data = word;
+      assign rx_k = word_k;
+      assign rx_table = word_table;
+      assign rx_disparity = word_disparity;
+      assign rx_comma = word_comma;
+      assign rx_aligned = word_aligned;
+      assign rx_buffer = word_buffer;
+
+      // Sent: `turn` changes with each word, so the clock of `clk_250` in
+      // which it differs from `turned` is the first of the word's two. Both
+      // clocks are of one generator.
+      reg turn = 1'b0;
+      always @(posedge clk_board) turn <= !turn;
+      reg turned = 1'b0;
+      reg [15:0] half = 16'd0;
+      reg [1:0] half_k = 2'd0;
+      always @(posedge clk_250) begin
+        turned <= turn;
+        half <= turn != turned ? sent_data[15:0] : sent_data[31:16];
+        half_k <= turn != turned ? sent_k[1:0] : sent_k[3:2];
+      end
+      assign give_data = {16'h0000, half};
+      assign give_k = {2'b00, half_k};
+    end else begin : whole
+      assign clk_got = clk_line;
+      assign clk_give = clk_board;
+      assign rx_data = got_data;
+      assign rx_k = got_k;
+      assign rx_table = got_table;
+      assign rx_disparity = got_disparity;
+      assign rx_comma = got_comma;
+      assign rx_aligned = got_aligned;
+      assign rx_buffer = got_buffer;
+      assign give_data = sent_data;
+      assign give_k = sent_k;
+    end
+  endgenerate
+
   // A character that is not in the table, or that has the wrong disparity.
-  wire [3:0] not_in_table, disparity;
-  assign rx_bad = not_in_table | disparity;
+  assign rx_bad = rx_table | rx_disparity;
 
   // The guide leaves many attributes to the vendor's wizard. Where the wizard
   // has another value than the primitive, for 5 Gb/s from 125 MHz, its value
@@ -119,9 +226,9 @@ module gtp_lane #(
       // The reference clock over this is 25 MHz, for the timers inside.
       .RX_CLK25_DIV(5),
       .TX_CLK25_DIV(5),
-      // 40 bits of the line a word, which are four characters.
-      .RX_DATA_WIDTH(40),
-      .TX_DATA_WIDTH(40),
+      // The bits of the line in a clock of the ports.
+      .RX_DATA_WIDTH(WIDTH),
+      .TX_DATA_WIDTH(WIDTH),
       // The comma of either disparity that is looked for, all ten bits of it,
       // as K28.5 is the only one sent. It goes to an even character, 0 or 2.
       .ALIGN_COMMA_DOUBLE("FALSE"),
@@ -147,16 +254,17 @@ module gtp_lane #(
       .CLK_CORRECT_USE("FALSE"),
       // No clock correction in the receiver's buffer (p. 188), whose first
       // filling is the smaller one of these two even so (p. 190 and 193).
-      // Both are the wizard's for 8b/10b at 40 bits.
+      // Both are the wizard's for each width.
       .RXBUF_ADDR_MODE("FAST"),
-      .CLK_COR_MIN_LAT(8),
-      .CLK_COR_MAX_LAT(10),
+      .CLK_COR_MIN_LAT(WIDTH == 20 ? 7 : 8),
+      .CLK_COR_MAX_LAT(WIDTH == 20 ? 9 : 10),
       // The characters as they are decoded (p. 192).
       .CBCC_DATA_SOURCE_SEL("DECODED"),
       .TXBUF_RESET_ON_RATE_CHANGE("TRUE"),
-      // The clock recovery for 8b/10b at this divider, for two ends that are
-      // up to 200 ppm apart (p. 145, table 4-15).
-      .RXCDR_CFG(83'h0_0001_07FE_4060_0104_1010),
+      // The clock recovery as in the bit error test, where it has followed a
+      // scrambled line on the boards. The guide has another value for 8b/10b
+      // (p. 145, table 4-15), which no board has shown.
+      .RXCDR_CFG(83'h0_0011_07FE_2060_2104_1010),
       // The input's termination for a line coupled by capacitors, with a bias
       // that the receiver makes itself (p. 129 and 130, mode 3).
       .RX_CM_SEL(2'b11),
@@ -210,21 +318,21 @@ module gtp_lane #(
       .RXRATEDONE(),
       .TXRATEDONE(),
 
-      // The user's clocks: 20 bits with each edge inside, and 40 at the
-      // ports, at half the frequency. The receiver's comes out of its analog
-      // part (p. 146), and the transmitter's own output is not used.
+      // The user's clocks: 20 bits with each edge inside, and `WIDTH` at the
+      // ports. The receiver's comes out of its analog part (p. 146), and the
+      // transmitter's own output is not used.
       .RXOUTCLKSEL(3'b010),
       .RXOUTCLK(recovered),
       .RXOUTCLKFABRIC(),
       .RXOUTCLKPCS(),
       .RXUSRCLK(clk_recovered),
-      .RXUSRCLK2(clk_line),
+      .RXUSRCLK2(clk_got),
       .TXOUTCLKSEL(3'b000),
       .TXOUTCLK(),
       .TXOUTCLKFABRIC(),
       .TXOUTCLKPCS(),
       .TXUSRCLK(clk_250),
-      .TXUSRCLK2(clk_board),
+      .TXUSRCLK2(clk_give),
 
       // The resets, each in sequence and whole (p. 40 and 51).
       .GTRXRESET(rx_reset),
@@ -348,7 +456,7 @@ module gtp_lane #(
       // was told of two ends 100 ppm apart, with the buffer, 8b/10b and 40
       // bits, and it aligns nothing either: its pins are as the ones here.
       .RXBUFRESET(1'b0),
-      .RXBUFSTATUS(),
+      .RXBUFSTATUS(got_buffer),
       .TXBUFSTATUS(),
       .RXDDIEN(1'b0),
       .RXDLYBYPASS(1'b1),
@@ -397,16 +505,16 @@ module gtp_lane #(
       .TXPIPPMSTEPSIZE(5'b00000),
 
       // The words. The receiver moves to a comma only while `search` is high.
-      .RXDATA(rx_data),
-      .TXDATA(sent_data),
+      .RXDATA(got_data),
+      .TXDATA(give_data),
       .RX8B10BEN(1'b1),
       .RXCHARISCOMMA(),
-      .RXCHARISK(rx_k),
-      .RXDISPERR(disparity),
-      .RXNOTINTABLE(not_in_table),
-      .RXBYTEISALIGNED(),
+      .RXCHARISK(got_k),
+      .RXDISPERR(got_disparity),
+      .RXNOTINTABLE(got_table),
+      .RXBYTEISALIGNED(got_aligned),
       .RXBYTEREALIGN(),
-      .RXCOMMADET(),
+      .RXCOMMADET(got_comma),
       .RXCOMMADETEN(1'b1),
       .RXMCOMMAALIGNEN(search),
       .RXPCOMMAALIGNEN(search),
@@ -415,7 +523,7 @@ module gtp_lane #(
       .TX8B10BBYPASS(4'b0000),
       .TXCHARDISPMODE(4'b0000),
       .TXCHARDISPVAL(4'b0000),
-      .TXCHARISK(sent_k),
+      .TXCHARISK(give_k),
 
       // No channel of several lanes, no gearbox.
       .RXCLKCORCNT(),

@@ -73,6 +73,7 @@ rust_test(
     name = "gtp_lists_test",
     srcs = ["tests/gtp_lists.rs"],
     compile_data = [
+        "gtp_ends.v",
         "gtp_lane.v",
         "gtp_pair.v",
         "//sfp:board/bit_errors_lane.v",

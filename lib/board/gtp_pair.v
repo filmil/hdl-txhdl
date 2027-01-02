@@ -30,6 +30,10 @@
 `timescale 1ps / 1ps
 
 module gtp_pair #(
+    // `WIDTH` of each lane, and a bit for each lane's `GATE_OTHER`.
+    parameter integer WIDTH0 = 20,
+    parameter integer WIDTH1 = 20,
+    parameter [1:0] GATE_OTHER = 2'b11,
     parameter [3:0] SWING = 4'b1000,
     // A bit for each lane whose pair has its wires exchanged on the board.
     parameter [1:0] INVERT_RX = 2'b00,
@@ -64,6 +68,12 @@ module gtp_pair #(
     output wire [ 3:0] rx_k0,
     output wire [ 3:0] rx_bad0,
     input  wire        search0,
+    output wire [ 3:0] rx_table0,
+    output wire [ 3:0] rx_disparity0,
+    output wire        rx_comma0,
+    output wire        rx_aligned0,
+    output wire [ 2:0] rx_buffer0,
+    output wire        beat0,
     input  wire [31:0] sent_data0,
     input  wire [ 3:0] sent_k0,
     input  wire        rx_p0,
@@ -89,6 +99,12 @@ module gtp_pair #(
     output wire [ 3:0] rx_k1,
     output wire [ 3:0] rx_bad1,
     input  wire        search1,
+    output wire [ 3:0] rx_table1,
+    output wire [ 3:0] rx_disparity1,
+    output wire        rx_comma1,
+    output wire        rx_aligned1,
+    output wire [ 2:0] rx_buffer1,
+    output wire        beat1,
     input  wire [31:0] sent_data1,
     input  wire [ 3:0] sent_k1,
     input  wire        rx_p1,
@@ -228,6 +244,8 @@ module gtp_pair #(
   );
 
   gtp_lane #(
+      .WIDTH(WIDTH0),
+      .GATE_OTHER(GATE_OTHER[0]),
       .SWING(SWING),
       .INVERT_RX(INVERT_RX[0]),
       .INVERT_TX(INVERT_TX[0])
@@ -257,6 +275,12 @@ module gtp_pair #(
       .rx_k(rx_k0),
       .rx_bad(rx_bad0),
       .search(search0),
+      .rx_table(rx_table0),
+      .rx_disparity(rx_disparity0),
+      .rx_comma(rx_comma0),
+      .rx_aligned(rx_aligned0),
+      .rx_buffer(rx_buffer0),
+      .beat(beat0),
       .sent_data(sent_data0),
       .sent_k(sent_k0),
       .rx_p(rx_p0),
@@ -266,6 +290,8 @@ module gtp_pair #(
   );
 
   gtp_lane #(
+      .WIDTH(WIDTH1),
+      .GATE_OTHER(GATE_OTHER[1]),
       .SWING(SWING),
       .INVERT_RX(INVERT_RX[1]),
       .INVERT_TX(INVERT_TX[1])
@@ -295,6 +321,12 @@ module gtp_pair #(
       .rx_k(rx_k1),
       .rx_bad(rx_bad1),
       .search(search1),
+      .rx_table(rx_table1),
+      .rx_disparity(rx_disparity1),
+      .rx_comma(rx_comma1),
+      .rx_aligned(rx_aligned1),
+      .rx_buffer(rx_buffer1),
+      .beat(beat1),
       .sent_data(sent_data1),
       .sent_k(sent_k1),
       .rx_p(rx_p1),
