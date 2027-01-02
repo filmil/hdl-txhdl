@@ -23,11 +23,10 @@ set_property PACKAGE_PIN D5 [get_ports {sfp2_tx_p}]
 set_property PACKAGE_PIN C5 [get_ports {sfp2_tx_n}]
 
 # The cages' two slow signals. The manual gives the pins and what a high
-# level means, and nothing more. Taken as given here, and not from the
-# manual: the bank has 3.3 V, as the LEDs in it have; and the signals go
-# straight from the FPGA to the cage, not inverted. A passive copper cable
-# uses neither of them. If TX_DIS were inverted on its way, an active cable
-# would send nothing, and the far end's lane would not be good.
+# level means, and the schematics the rest: bank 15 has 3.3 V (core board,
+# pages 7 and 10), and TX_DIS goes straight from the FPGA to the cage (base
+# board, page 3), so a low level means "send". A passive copper cable uses
+# neither of them.
 set_property -dict { PACKAGE_PIN J15 IOSTANDARD LVCMOS33 } [get_ports { sfp1_tx_dis }]
 set_property -dict { PACKAGE_PIN H14 IOSTANDARD LVCMOS33 } [get_ports { sfp2_tx_dis }]
 set_property -dict { PACKAGE_PIN H15 IOSTANDARD LVCMOS33 PULLUP true } [get_ports { sfp1_loss }]
