@@ -12,8 +12,8 @@
 //
 // Four characters go each way with each edge of a 125 MHz clock, coded as
 // 8b/10b in the transceiver. Character 0, bits 7 to 0, is the first on the
-// line. What is sent is in that order. What is received has the comma on
-// character 0 or on character 2, which changes from one start to the next.
+// line. What is sent is in that order. What is received has the comma on any
+// of the four, and which one it is may change from one start to the next.
 //
 // The clocks: `clk_board`, 125 MHz, runs the sending side and the register
 // port; `clk_250`, from the same source, the inside of the transmitter.
@@ -144,7 +144,7 @@ module gtp_lane #(
       assign clk_give = clk_250;
 
       // Received: the earlier two characters are the lower ones. Which two
-      // make a word is as it comes, so a comma is on character 0 or 2. The
+      // make a word is as it comes, so a comma may be in either of them. The
       // earlier half waits in `last` for the edge of `clk_line`, which is the
       // recovered clock's next one. An underflow or an overflow of the buffer
       // in either half is told.
@@ -230,10 +230,14 @@ module gtp_lane #(
       .RX_DATA_WIDTH(WIDTH),
       .TX_DATA_WIDTH(WIDTH),
       // The comma of either disparity that is looked for, all ten bits of it,
-      // as K28.5 is the only one sent. It goes to an even character, 0 or 2.
+      // as K28.5 is the only one sent. It may go to any character: for a clock
+      // correction sequence of one character, which is the primitive's own
+      // value and is not used here, the guide allows nothing else (p. 197,
+      // table 4-38).
       .ALIGN_COMMA_DOUBLE("FALSE"),
       .ALIGN_COMMA_ENABLE(10'b1111111111),
-      .ALIGN_COMMA_WORD(2),
+      .ALIGN_COMMA_WORD(1),
+      .CLK_COR_SEQ_LEN(1),
       .ALIGN_MCOMMA_DET("TRUE"),
       .ALIGN_MCOMMA_VALUE(10'b1010000011),
       .ALIGN_PCOMMA_DET("TRUE"),
