@@ -64,6 +64,9 @@ filegroup(
     ],
 )
 
+# The pins and the clocks of a design whose instance of `gtp_ends` is `ends`.
+exports_files(["gtp_ends.xdc"])
+
 # The bit error test sets the same transceivers. This compares the
 # attributes and the tied pins of both, and wants a reason for each that
 # differs.

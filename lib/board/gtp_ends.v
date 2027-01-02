@@ -35,6 +35,9 @@
 // stands still, and the watchdog begins the whole reset again within 1 ms. So
 // it costs a start, and if it came each time, the lane would never come up. The
 // bit error test shows the same output to its host.
+//
+// `gtp_ends.xdc` has the constraints that this needs: the pins, the clocks,
+// among them the line's with its pulse of 2 ns, and the ways between them.
 `default_nettype none
 `timescale 1ps / 1ps
 
