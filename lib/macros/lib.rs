@@ -3192,6 +3192,11 @@ thread_local! {
     /// value's type, so a field of a port's value can be sliced out.
     static PTYPES: std::cell::RefCell<Vec<(String, String)>> =
         const { std::cell::RefCell::new(Vec::new()) };
+    /// The same ports, each with its kind: `In`, `Out`, `Tx`, `Rx`, or
+    /// `Ports` for one read through a struct of ports, whose kind only
+    /// the struct knows. [`port_net`] is what asks it.
+    static PKINDS: std::cell::RefCell<Vec<(String, String)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
     /// The sending ports `#[axi(..)]` on `run` names: each offers its
     /// `valid` without waiting for `ready`, and holds its data while it
     /// waits (#1871).
@@ -3518,6 +3523,35 @@ fn indexes_a_field(rest: &[TokenTree]) -> bool {
     }
 }
 
+/// The port that a net of the netlist belongs to, and for a channel's net
+/// which of its three it is: `data`, `valid` or `ready`. A wire has its own
+/// name for its net, so one called `line_data` is itself, whatever `line` is.
+/// A channel has the three and none of its bare name, and a wire has none of
+/// the three, so a register `line_data` beside a wire `line` is no port's
+/// (issue 2402). [`field_of`], and [`seq`] where a process has
+/// more than one wait, ask here and not the end of a name; what is asked when
+/// `lowered` runs goes by the kinds of the ports there. A port of a struct of
+/// ports, or of an array, may be either, which is not known here, and has the
+/// nets of both (issue 2405). The names are those of the source: a reserved
+/// one is escaped only where the netlist is written.
+pub(crate) fn port_net(net: &str) -> Option<(String, Option<&'static str>)> {
+    let kind = |n: &str| {
+        PKINDS.with(|p| {
+            let p = p.borrow();
+            let found = p.iter().find(|(x, _)| x == n);
+            found.map(|(_, k)| k.clone())
+        })
+    };
+    if kind(net).is_some_and(|k| !matches!(k.as_str(), "Tx" | "Rx")) {
+        return Some((net.to_string(), None));
+    }
+    ["data", "valid", "ready"].into_iter().find_map(|end| {
+        let port = net.strip_suffix(end)?.strip_suffix('_')?;
+        matches!(kind(port)?.as_str(), "Tx" | "Rx" | "Ports")
+            .then(|| (port.to_string(), Some(end)))
+    })
+}
+
 /// A field of a port's value, `p.f`: the base must be a port's data,
 /// or a field of it this lowering wrote, and the field's bits are found
 /// from the value type's layout when `lowered` runs, so a generic
@@ -3532,18 +3566,21 @@ fn field_of(base: &str, f: &str) -> Result<String, String> {
         .ok_or_else(|| {
             format!("`.{f}` needs a port's value before it, not a computed one")
         })?;
-    let port = name.strip_suffix("_data").unwrap_or(name);
+    let port = match port_net(name) {
+        Some((port, None | Some("data"))) => port,
+        _ => name.to_string(),
+    };
     let ty = PTYPES.with(|p| {
         p.borrow()
             .iter()
-            .find(|(n, _)| n == port)
+            .find(|(n, _)| *n == port)
             .map(|(_, t)| t.clone())
     });
     let Some(ty) = ty else {
         let side = BUNDLED.with(|d| {
             d.borrow()
                 .iter()
-                .find(|(n, _, _)| n == port)
+                .find(|(n, _, _)| *n == port)
                 .map(|(_, t, fld)| (t.clone(), fld.clone()))
         });
         return match side {
@@ -3644,13 +3681,47 @@ mod raw_tests {
 
 #[cfg(test)]
 mod field_tests {
-    use super::{field_of, typed_field, FIELDS, PTYPES};
+    use super::{field_of, port_net, typed_field, FIELDS, PKINDS, PTYPES};
 
     const P: &str = "NlE::Name(\"p_data\".to_string())";
 
     fn port_p() {
         FIELDS.with(|f| f.borrow_mut().clear());
         PTYPES.with(|p| *p.borrow_mut() = vec![("p".into(), "Beat".into())]);
+        PKINDS.with(|p| *p.borrow_mut() = vec![("p".into(), "Rx".into())]);
+    }
+
+    /// A name is the port that has it, and its ending counts only for a
+    /// channel (issue 2402).
+    #[test]
+    fn a_net_is_its_ports_by_name_and_then_by_ending() {
+        let kinds = [
+            ("line", "In"),
+            ("line_data", "In"),
+            ("words", "Rx"),
+            ("done_valid", "Out"),
+            ("bus_aw", "Ports"),
+        ];
+        PKINDS.with(|p| {
+            *p.borrow_mut() =
+                kinds.map(|(n, k)| (n.to_string(), k.to_string())).to_vec()
+        });
+        let port = |n: &str| port_net(n).map(|(p, e)| format!("{p} {e:?}"));
+        for (net, want) in [
+            ("line", Some("line None")),
+            ("line_data", Some("line_data None")),
+            ("line_valid", None),
+            ("words_data", Some("words Some(\"data\")")),
+            ("words_ready", Some("words Some(\"ready\")")),
+            ("words", None),
+            ("bus_aw", Some("bus_aw None")),
+            ("done_valid", Some("done_valid None")),
+            ("done", None),
+            ("bus_aw_valid", Some("bus_aw Some(\"valid\")")),
+            ("wordsdata", None),
+        ] {
+            assert_eq!(port(net).as_deref(), want, "{net}");
+        }
     }
 
     /// One field is written as before; a field of it goes on from the
@@ -3685,6 +3756,16 @@ mod field_tests {
                 "::txhdl::netlist::field_path::<Beat>({b}, &[\"h\", \"lo\"])"
             )
         );
+    }
+
+    /// A channel's valid and ready are one bit and have no fields.
+    #[test]
+    fn a_field_of_a_handshake_is_refused() {
+        port_p();
+        for end in ["valid", "ready"] {
+            let e = field_of(&P.replace("data", end), "f").unwrap_err();
+            assert!(e.contains(&format!("`p_{end}` is not a port")), "{e}");
+        }
     }
 
     /// A field of a computed value is still refused.
@@ -8769,6 +8850,7 @@ fn lower_in(item: TokenStream) -> TokenStream {
         *a.borrow_mut() = axi.iter().map(|(n, _)| n.clone()).collect()
     });
     PTYPES.with(|p| p.borrow_mut().clear());
+    PKINDS.with(|p| p.borrow_mut().clear());
     FIELDS.with(|f| f.borrow_mut().clear());
     BUNDLES.with(|p| p.borrow_mut().clear());
     BUNDLED.with(|p| p.borrow_mut().clear());
@@ -9183,6 +9265,7 @@ fn lower_in(item: TokenStream) -> TokenStream {
             pnames.push(f);
         }
     }
+    PKINDS.with(|p| p.borrow_mut().clone_from(&pkinds));
     // Every `loop` in run's body is a process: one, or several under
     // `join!(async { loop .. }, async { loop .. })` or `join2(..)`.
     fn find_loops(ts: &[TokenTree], out: &mut Vec<Group>) {
