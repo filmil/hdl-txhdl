@@ -373,6 +373,13 @@ module bit_errors_lane (
       // the same buffers. They are low here, as the vendor's model of the
       // transceiver gives words with both low and only x with both high. The
       // model doesn't say what a device does with them high.
+      //
+      // Nor are the clocks' phases aligned. The guide asks for it where the two
+      // ends have an oscillator each and the receiver corrects no clock
+      // (p. 214), which is read here as meant for a receiver without its
+      // buffer, where the way to do it stands (p. 176). The vendor's wizard
+      // was told of two ends 100 ppm apart, with the buffer and no encoding,
+      // and it aligns nothing either.
       .RXBUFRESET(1'b0),
       .RXBUFSTATUS(),
       .TXBUFSTATUS(),
