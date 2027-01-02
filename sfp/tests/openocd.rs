@@ -27,6 +27,8 @@ const IR_USER4: u32 = 0x23;
 const GOOD: u16 = 0b0001_0111;
 const SILENT: u16 = 0b1010_0001;
 const SEEN: u16 = 1 << 3;
+const IS_GOOD: u16 = 1 << 2;
+const STILL: u16 = 1 << 5;
 /// What the cage says of the signal, which decides nothing.
 const LOSS: u16 = 1 << 7;
 
@@ -75,6 +77,9 @@ impl State {
     }
 }
 
+/// How long a wrong word keeps a lane from being good.
+const NOT_GOOD: Duration = Duration::from_millis(134);
+
 /// What the lanes do.
 #[derive(Clone, Copy)]
 struct Lanes {
@@ -86,7 +91,7 @@ struct Lanes {
     spoilt: [u32; 2],
     /// The words that go wrong without one, after a clear.
     wrong: [u32; 2],
-    /// Which receivers start anew after a clear.
+    /// Which receivers start anew half a second after a clear.
     restarts: [bool; 2],
     /// The blocks in a millisecond.
     rate: [f64; 2],
@@ -124,7 +129,10 @@ struct Fpga<F: Future<Output = ()>> {
     began: [Instant; 2],
     wrongs: [u32; 2],
     seen: [bool; 2],
-    starts: [u16; 2],
+    /// When the last wrong word from the other end came.
+    broke: [Option<Instant>; 2],
+    /// When the last clear came.
+    cleared: Option<Instant>,
     /// Pulses since the start, as `Pins::pulses` has them.
     pulses: [u32; 6],
     state: State,
@@ -196,7 +204,10 @@ impl<F: Future<Output = ()>> Fpga<F> {
         for lane in 0..2 {
             if taken[lane] > 0 {
                 self.wrongs[lane] += self.lanes.spoilt[lane];
-                self.seen[lane] |= self.lanes.spoilt[lane] > 0;
+                if self.lanes.spoilt[lane] > 0 {
+                    self.seen[lane] = true;
+                    self.broke[lane] = Some(Instant::now());
+                }
             }
             if taken[4 + lane] > 0 {
                 let ms = Duration::from_millis;
@@ -204,15 +215,22 @@ impl<F: Future<Output = ()>> Fpga<F> {
                 self.reset = self.lanes.reset.map(|at| self.asked + ms(at));
                 self.wrongs[lane] = self.lanes.wrong[lane];
                 self.seen[lane] = self.lanes.wrong[lane] > 0;
-                self.starts[lane] += u16::from(self.lanes.restarts[lane]);
+                self.cleared = Some(self.asked);
             }
             let ms = self.began[lane].elapsed().as_secs_f64() * 1e3;
             let blocks = (ms * self.lanes.rate[lane]) as u64;
             self.pins.blocks[lane].set(U::from(blocks));
             self.pins.wrongs[lane].set(U::from(self.wrongs[lane]));
             let seen = if self.seen[lane] { SEEN } else { 0 };
-            let state = self.lanes.states[lane] | seen;
-            self.pins.states[lane].set(U::from(state | self.starts[lane] << 8));
+            let mut state = self.lanes.states[lane] | seen;
+            if self.broke[lane].is_some_and(|at| at.elapsed() < NOT_GOOD) {
+                state &= !IS_GOOD;
+            }
+            let half = Duration::from_millis(500);
+            let anew = self.lanes.restarts[lane]
+                && self.cleared.is_some_and(|at| at.elapsed() >= half);
+            let starts = 1 + u16::from(anew);
+            self.pins.states[lane].set(U::from(state | starts << 8));
         }
     }
 }
@@ -308,7 +326,8 @@ fn openocd(name: &str, lanes: Lanes, commands: &str) -> Done {
         began: [Instant::now(); 2],
         wrongs: [0; 2],
         seen: [false; 2],
-        starts: [1; 2],
+        broke: [None; 2],
+        cleared: None,
         pulses: [0; 6],
         state: State::Reset,
         ir: IR_IDCODE,
@@ -441,7 +460,7 @@ fn a_measurement_of_no_time_is_refused() {
 #[test]
 fn a_measurement_fails_for_each_reason() {
     let states = [GOOD, SILENT];
-    let still = [GOOD | 1 << 5, GOOD];
+    let still = [GOOD | STILL, GOOD];
     for (name, lanes, says, others) in [
         (
             "silent",
@@ -539,6 +558,38 @@ fn a_reset_at_the_clear_ends_the_measurement() {
     let done = openocd("gone", lanes, "sfp_open; sfp_measure 1");
     done.bad(&["no mark of the clear: the design was reset just now"]);
     assert!(!done.log.contains(" bits, "), "{}", done.log);
+}
+
+/// A lane that is not good at the clear does not keep a break in `seen`, and
+/// 134 ms later it looks as if nothing had been. So it is told at once.
+#[test]
+fn a_lane_that_breaks_just_before_the_clear() {
+    let commands = "sfp_open\n\
+                    rename sfp_clear clear_now\n\
+                    proc sfp_clear {} { sfp_write 3 3; clear_now }\n\
+                    sfp_measure 1";
+    let done = openocd("broken", FINE, commands);
+    done.bad(&["sfp: SFP1 just after the clear: not good: BAD"]);
+    assert!(!done.log.contains(" bits, "), "{}", done.log);
+    // Good again by then, as far as the host can tell.
+    let lanes = Lanes {
+        rate: [3906.25, 1e9],
+        ..FINE
+    };
+    openocd("slow_host", lanes, "sfp_open; sfp_measure 1")
+        .bad(&["sfp: SFP2 was read too long after the clear, "]);
+}
+
+/// The settings that count are those after the clear. The ones before it may
+/// be of before a reset.
+#[test]
+fn a_measurement_speaks_of_the_settings_it_ran_with() {
+    let commands = "sfp_open\n\
+                    rename sfp_clear clear_now\n\
+                    proc sfp_clear {} { sfp_write 2 0x02040224; clear_now }\n\
+                    sfp_measure 1";
+    openocd("settings", FINE, commands)
+        .good(&["sfp: SFP1 in the loopback, not the cable: ", "sfp: SFP2: "]);
 }
 
 /// A checker that sees no error when one was made can't vouch for none.

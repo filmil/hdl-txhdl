@@ -43,6 +43,8 @@
 set sfp_lanes {0 1}
 # Blocks of 64 words of 20 bits in a millisecond, at 5 Gb/s.
 set sfp_rate 3906.25
+# Blocks without an error that make a lane good, GOOD of sfp/src/counting.rs.
+set sfp_good [expr {1 << 19}]
 
 proc sfp_scan {request} {
     irscan xc7.tap 0x23
@@ -241,22 +243,36 @@ proc sfp_spoilt {} {
 }
 
 proc sfp_measure {seconds} {
-    global sfp_lanes sfp_rate
+    global sfp_lanes sfp_rate sfp_good
     if {$seconds < 1} {
         error "sfp: a measurement takes a second or more, not $seconds"
     }
     sfp_wait 1
-    set settings [sfp_read 1]
-    foreach lane $sfp_lanes {
-        array set l [sfp_lane $lane]
-        set starts($lane) $l(starts)
-    }
     # The blocks have to fit the time. It is taken on both sides of the
     # clear and of the reading, so that a slow host fails nothing.
     set before [clock milliseconds]
     sfp_clear
     set after [clock milliseconds]
     set end [expr {$after + 1000 * $seconds}]
+    # What was read before the clear may be of before a reset, which the
+    # clear's own mark would hide.
+    set settings [sfp_read 1]
+    # Only a lane that is good keeps a break in `seen`. Each has to be good
+    # here, after fewer blocks than it takes to get good. So nothing has
+    # broken it since the clear, and what breaks it from now on is seen.
+    foreach lane $sfp_lanes {
+        array set l [set all [sfp_lane $lane]]
+        set name "SFP[expr {$lane + 1}]"
+        set what [sfp_wrong_with $all]
+        if {$what ne ""} {
+            error "sfp: $name just after the clear: $what: BAD"
+        }
+        if {$l(blocks) >= $sfp_good} {
+            error "sfp: $name was read too long after the clear, $l(blocks)\
+                   blocks: BAD"
+        }
+        set starts($lane) $l(starts)
+    }
     while {[set left [expr {$end - [clock milliseconds]}]] > 0} {
         sleep [expr {$left < 1000 ? $left : 1000}]
     }
