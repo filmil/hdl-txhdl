@@ -4,17 +4,20 @@
 //!
 //! Each rise of OpenOCD's TCK is one clock of the cable in the simulation,
 //! and the board's clock runs only along with it, so the readout has no more
-//! time than at the fastest cable. The blocks alone go by the real time,
-//! since the host compares them with its own clock. A clear counts from the
-//! moment its scan ended: the host may sleep after it, with no TCK, and the
-//! board's clock would run on.
+//! time than at the fastest cable.
+//!
+//! The blocks go by a clock of the test's own, in milliseconds, and so does
+//! everything else here that takes time. A scan of the readout moves it by
+//! as much as the test says, and the host's `sleep` by as much as it sleeps.
+//! The host's `clock` reads it. So no result depends on how fast the machine
+//! is. A clear counts from the moment its scan ended.
 use crate::cable::{edge, Host};
 use crate::readout::{readout, Pins};
 use remote_bitbang::{serve, Openocd};
 use std::future::Future;
 use std::net::TcpListener;
 use std::path::PathBuf;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use txhdl::comp::Running;
 use txhdl::types::{Bit, U};
 
@@ -22,6 +25,18 @@ const IDCODE: u32 = 0x1363_6093;
 const IR_LEN: u32 = 6;
 const IR_IDCODE: u32 = 0x09;
 const IR_USER4: u32 = 0x23;
+/// The test's clock, which the design does not have: a scan reads it and
+/// moves it on by what it writes.
+const IR_CLOCK: u32 = 0x22;
+
+/// The host's two commands that go by the time, by the test's clock.
+const CLOCK: &str = "\
+    proc clock_scan {ms} {\n\
+        irscan xc7.tap 0x22\n\
+        expr {\"0x[drscan xc7.tap 32 [format 0x%x $ms]]\" + 0}\n\
+    }\n\
+    proc clock {milliseconds} { clock_scan 0 }\n\
+    proc sleep {ms} { clock_scan $ms; return }";
 
 /// The state of a lane that is good, and of one with no signal.
 const GOOD: u16 = 0b0001_0111;
@@ -77,8 +92,8 @@ impl State {
     }
 }
 
-/// How long a wrong word keeps a lane from being good.
-const NOT_GOOD: Duration = Duration::from_millis(134);
+/// The milliseconds that a wrong word keeps a lane from being good.
+const NOT_GOOD: u64 = 134;
 
 /// What the lanes do.
 #[derive(Clone, Copy)]
@@ -95,10 +110,13 @@ struct Lanes {
     restarts: [bool; 2],
     /// The blocks in a millisecond.
     rate: [f64; 2],
+    /// The milliseconds that each scan of the readout takes.
+    scan: u64,
     /// The milliseconds from a clear to the start of the counts.
     late: u64,
-    /// The milliseconds from a clear to a reset of the readout. The counts
-    /// go on over it here, so that they don't tell of it.
+    /// The milliseconds from a clear to a reset of the readout. The wrong
+    /// words are none after it. The blocks go on over it here, so that they
+    /// don't tell of it.
     reset: Option<u64>,
 }
 
@@ -110,6 +128,7 @@ const FINE: Lanes = Lanes {
     wrong: [0; 2],
     restarts: [false; 2],
     rate: [3906.25; 2],
+    scan: 1,
     late: 0,
     reset: None,
 };
@@ -120,19 +139,21 @@ struct Fpga<F: Future<Output = ()>> {
     run: Running<F>,
     /// Makes the three above, as they are after a reset.
     fresh: fn() -> (Host, Pins, Running<F>),
-    /// When the next reset comes.
-    reset: Option<Instant>,
     lanes: Lanes,
+    /// The test's clock, and the times below by it.
+    now: u64,
+    /// When the next reset comes.
+    reset: Option<u64>,
     /// When the last request came.
-    asked: Instant,
+    asked: u64,
     /// When the counts began, and the wrong words since.
-    began: [Instant; 2],
+    began: [u64; 2],
     wrongs: [u32; 2],
     seen: [bool; 2],
     /// When the last wrong word from the other end came.
-    broke: [Option<Instant>; 2],
+    broke: [Option<u64>; 2],
     /// When the last clear came.
-    cleared: Option<Instant>,
+    cleared: Option<u64>,
     /// Pulses since the start, as `Pins::pulses` has them.
     pulses: [u32; 6],
     state: State,
@@ -153,11 +174,11 @@ impl<F: Future<Output = ()>> Fpga<F> {
         let user = self.ir == IR_USER4 && !self.lanes.other_design;
         // Between two scans, or the model's own register would lose its
         // place in one. The design's would too, and the host would see that.
-        if self.state == SelectDr
-            && self.reset.is_some_and(|at| at <= Instant::now())
+        if self.state == SelectDr && self.reset.is_some_and(|at| at <= self.now)
         {
             self.reset = None;
             (self.host, self.pins, self.run) = (self.fresh)();
+            (self.wrongs, self.seen) = ([0; 2], [false; 2]);
         }
         self.host.sel.set(user);
         self.host.capture.set(self.state == CaptureDr);
@@ -166,7 +187,8 @@ impl<F: Future<Output = ()>> Fpga<F> {
         self.host.tdi.set(self.tdi);
         self.play();
         if user && self.state == UpdateDr {
-            self.asked = Instant::now();
+            self.now += self.lanes.scan;
+            self.asked = self.now;
         }
         let pins = &self.pins;
         edge(&mut self.run, &mut || pins.count());
@@ -184,7 +206,14 @@ impl<F: Future<Output = ()>> Fpga<F> {
             CaptureDr if self.ir == IR_IDCODE => {
                 (self.shift, self.len) = (IDCODE, 32);
             }
+            CaptureDr if self.ir == IR_CLOCK => {
+                let now = u32::try_from(self.now).unwrap();
+                (self.shift, self.len) = (now, 32);
+            }
             CaptureDr => (self.shift, self.len) = (0, 1),
+            UpdateDr if self.ir == IR_CLOCK => {
+                self.now += u64::from(self.shift);
+            }
             UpdateIr => self.ir = self.shift,
             _ => {}
         }
@@ -206,29 +235,27 @@ impl<F: Future<Output = ()>> Fpga<F> {
                 self.wrongs[lane] += self.lanes.spoilt[lane];
                 if self.lanes.spoilt[lane] > 0 {
                     self.seen[lane] = true;
-                    self.broke[lane] = Some(Instant::now());
+                    self.broke[lane] = Some(self.now);
                 }
             }
             if taken[4 + lane] > 0 {
-                let ms = Duration::from_millis;
-                self.began[lane] = self.asked + ms(self.lanes.late);
-                self.reset = self.lanes.reset.map(|at| self.asked + ms(at));
+                self.began[lane] = self.asked + self.lanes.late;
+                self.reset = self.lanes.reset.map(|at| self.asked + at);
                 self.wrongs[lane] = self.lanes.wrong[lane];
                 self.seen[lane] = self.lanes.wrong[lane] > 0;
                 self.cleared = Some(self.asked);
             }
-            let ms = self.began[lane].elapsed().as_secs_f64() * 1e3;
-            let blocks = (ms * self.lanes.rate[lane]) as u64;
+            let ms = self.now.saturating_sub(self.began[lane]);
+            let blocks = (ms as f64 * self.lanes.rate[lane]) as u64;
             self.pins.blocks[lane].set(U::from(blocks));
             self.pins.wrongs[lane].set(U::from(self.wrongs[lane]));
             let seen = if self.seen[lane] { SEEN } else { 0 };
             let mut state = self.lanes.states[lane] | seen;
-            if self.broke[lane].is_some_and(|at| at.elapsed() < NOT_GOOD) {
+            if self.broke[lane].is_some_and(|at| self.now - at < NOT_GOOD) {
                 state &= !IS_GOOD;
             }
-            let half = Duration::from_millis(500);
             let anew = self.lanes.restarts[lane]
-                && self.cleared.is_some_and(|at| at.elapsed() >= half);
+                && self.cleared.is_some_and(|at| self.now - at >= 500);
             let starts = 1 + u16::from(anew);
             self.pins.states[lane].set(U::from(state | starts << 8));
         }
@@ -309,6 +336,7 @@ fn openocd(name: &str, lanes: Lanes, commands: &str) -> Done {
          remote_bitbang port {port}\n\
          transport select jtag\n\
          jtag newtap xc7 tap -irlen {IR_LEN} -expected-id {IDCODE:#010x}\n\
+         {CLOCK}\n\
          source {{{}}}\n\
          {commands}\n\
          shutdown\n",
@@ -320,10 +348,11 @@ fn openocd(name: &str, lanes: Lanes, commands: &str) -> Done {
         pins,
         run,
         fresh: readout,
-        reset: None,
         lanes,
-        asked: Instant::now(),
-        began: [Instant::now(); 2],
+        now: 0,
+        reset: None,
+        asked: 0,
+        began: [0; 2],
         wrongs: [0; 2],
         seen: [false; 2],
         broke: [None; 2],
@@ -571,13 +600,23 @@ fn a_lane_that_breaks_just_before_the_clear() {
     let done = openocd("broken", FINE, commands);
     done.bad(&["sfp: SFP1 just after the clear: not good: BAD"]);
     assert!(!done.log.contains(" bits, "), "{}", done.log);
-    // Good again by then, as far as the host can tell.
-    let lanes = Lanes {
-        rate: [3906.25, 1e9],
-        ..FINE
-    };
-    openocd("slow_host", lanes, "sfp_open; sfp_measure 1")
-        .bad(&["sfp: SFP2 was read too long after the clear, "]);
+    // On a slow host it is good again when it is read.
+    let done = openocd("broken_slow", Lanes { scan: 30, ..FINE }, commands);
+    done.bad(&["sfp: SFP1 was read too long after the clear, 820312 blocks"]);
+    assert!(!done.log.contains(" bits, "), "{}", done.log);
+}
+
+/// A lane gets good in 2^19 blocks, a little more than 134 ms. The host asks
+/// for the blocks of SFP1 7 scans after the clear, and of SFP2 13 scans.
+#[test]
+fn a_host_that_is_too_slow_after_the_clear_is_refused() {
+    let commands = "sfp_open; sfp_measure 1";
+    let done = openocd("in_time", Lanes { scan: 10, ..FINE }, commands);
+    done.good(&[]);
+    assert_eq!(done.log.matches(" a bit: ok\n").count(), 2, "{}", done.log);
+    let done = openocd("too_late", Lanes { scan: 11, ..FINE }, commands);
+    done.bad(&["sfp: SFP2 was read too long after the clear, 558593 blocks"]);
+    assert!(!done.log.contains(" bits, "), "{}", done.log);
 }
 
 /// The settings that count are those after the clear. The ones before it may
