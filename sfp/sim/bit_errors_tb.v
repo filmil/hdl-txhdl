@@ -279,7 +279,9 @@ module bit_errors_tb;
   endtask
 
   // Whether each block since `keep` was wrong in all of its 64 words. The
-  // blocks are read first, so a block can end between the two readings.
+  // wrong words are read two scans after the blocks, some 17 blocks later.
+  // That is so now and at `keep`, so the two differences are of spans of one
+  // length, and a block or two may end in one of them only.
   function all_wrong(input [47:0] blocks, input [47:0] wrongs);
     all_wrong = wrongs + 128 >= 64 * blocks;
   endfunction

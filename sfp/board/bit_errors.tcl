@@ -32,9 +32,10 @@
 # The blocks and the wrong words are read one after the other, so they are
 # not from one moment, and a new start between the two leaves blocks out of
 # one of them. The wrong words come last: none of them is none in all the
-# blocks before. A rate of errors from a lane that is not good is not exact.
-# sfp_measure takes no such rate, and it fails when the receiver has started
-# anew.
+# blocks before, once the counts have begun. Until then a lane that gets good
+# for the first time sets both to 0, which can be between the two. A rate of
+# errors from a lane that is not good is not exact. sfp_measure takes no such
+# rate, and it fails when the receiver has started anew.
 #
 # The design resets itself when its clock generator loses its lock, and then
 # its settings are the defaults again and its counts begin at zero. A clear

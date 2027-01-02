@@ -79,7 +79,11 @@ set_max_delay -datapath_only -from $clk_board -to [get_clocks {clk_recovered_0 c
 # is there 40 ns after the change has arrived, and is loaded two of the
 # cable's clocks after the request at the soonest, which are 66 ns. With
 # 8 ns each way that makes 56 ns. The board's reset goes the second way too.
-# It ends once the clock generator has its lock, long before a host's scan.
+# After the configuration it ends long before a host's scan. When the clock
+# generator loses its lock later, the cable's clock may stand still all the
+# while. `asked` can stay up then, and the last request is done once more. In
+# a measurement that is a read, as sfp_clear reads the mark after its clear,
+# so no second clear sets the mark that the reset has taken away.
 set_max_delay -datapath_only -from [get_clocks tck] -to $clk_board 8.000
 set_max_delay -datapath_only -from $clk_board -to [get_clocks tck] 8.000
 
