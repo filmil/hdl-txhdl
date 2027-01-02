@@ -38,7 +38,7 @@ impl Clock for Line {
 /// held for the first. The program of the other half asks for one step of
 /// `0xffff_ffff` cycles and then only reads whether that is done. Another
 /// design's bridges need the same look, and the time is this long for them: the
-/// pair's longest access took 8 clocks in cut_boards.cc, which prints it.
+/// pair's longest access took 8 clocks in cut_boards.rs, which prints it.
 ///
 /// The host has to wait for longer, or it gives up an access before the port
 /// says that it is dead. Its driver, simif_ax7a200b_eth.cc, asks again every

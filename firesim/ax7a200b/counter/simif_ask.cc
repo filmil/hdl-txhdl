@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // FireSim's host interface to a half whose board is a model in a process of
 // its own (issue 2387): each access goes there over a socket, +ask=<fd>, as it
-// goes to a board over its Ethernet. cut_boards.cc is at the other end. So a
+// goes to a board over its Ethernet. cut_boards.rs is at the other end. So a
 // run can end, and the next begin on the same two boards.
 #include <cstdio>
 #include <cstdlib>
@@ -23,7 +23,7 @@ public:
       if (strncmp(argv[k], "+ask=", 5) == 0)
         fd = atoi(argv[k] + 5);
     if (fd < 0) {
-      fprintf(stderr, "no +ask=: cut_boards.cc starts this program\n");
+      fprintf(stderr, "no +ask=: cut_boards.rs starts this program\n");
       exit(2);
     }
   }

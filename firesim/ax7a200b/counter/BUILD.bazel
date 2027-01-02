@@ -9,6 +9,7 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
 load("@rules_verilator//verilator:defs.bzl", "verilator_cc_library")
 load("@rules_verilog//verilog:defs.bzl", "verilog_library")
+load("//lib:foreign.bzl", "verilog_model")
 
 # The simulation is for this package alone; the board takes :box_sources, and
 # its host the test and the header.
@@ -593,15 +594,17 @@ test_suite(
     "half",
 ]]
 
-[verilog_library(
-    name = "board_" + half + "_sim_v",
+[verilog_model(
+    name = "board_" + half,
+    testonly = True,
     srcs = [
         "bufgce.v",
-        ":cut_half_" + half + ".v",
         ":pair_" + half + "/FireSim-generated.sv",
         "//firesim/ax7a200b:cut_side_" + half + "_v",
     ] + boxes,
-    top_module = "cut_half_" + half,
+    header = ":cut_half_" + half + ".v",
+    timing = False,
+    top = "cut_half_" + half,
 ) for half, boxes in [
     ("base", [
         "cut_out.v",
@@ -612,17 +615,6 @@ test_suite(
         "far_box.v",
         ":far_v",
     ]),
-]]
-
-[verilator_cc_library(
-    name = "board_" + half + "_verilated",
-    copts = ["-Wno-sign-compare"],
-    module = ":board_" + half + "_sim_v",
-    timing = False,
-    vopts = ["-Wno-fatal"],
-) for half in [
-    "base",
-    "half",
 ]]
 
 [cc_binary(
@@ -642,7 +634,7 @@ test_suite(
     ],
     deps = [
         ":pair_" + half + "_const",
-        "//firesim/ax7a200b:cut_run",
+        "//firesim/ax7a200b:ask",
         "@firesim_target//:examples_driver_hdrs",
         "@firesim_target//:midas_bridges",
     ],
@@ -663,26 +655,28 @@ test_suite(
     ("long", "2000"),
 ]]
 
-cc_test(
+rust_test(
     name = "cut_boards_test",
     size = "medium",
-    srcs = ["cut_boards.cc"],
+    srcs = ["cut_boards.rs"],
     args = [
         "$(rootpath :pair_base_asks)",
         "$(rootpath :pair_half_asks)",
         "$(rootpath boards_short_script.txt)",
         "$(rootpath boards_long_script.txt)",
     ],
-    copts = ["-std=c++20"],
     data = [
         "boards_long_script.txt",
         "boards_short_script.txt",
         ":pair_base_asks",
         ":pair_half_asks",
     ],
+    edition = "2021",
+    # It is a program of its own, which a board's program may be too.
+    use_libtest_harness = False,
     deps = [
-        ":board_base_verilated",
-        ":board_half_verilated",
+        ":board_base",
+        ":board_half",
         "//firesim/ax7a200b:cut_run",
     ],
 )
