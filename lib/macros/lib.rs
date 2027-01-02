@@ -3228,8 +3228,8 @@ thread_local! {
     /// below: an expression that names one of them is not a constant.
     static PNAMES: std::cell::RefCell<Vec<String>> =
         const { std::cell::RefCell::new(Vec::new()) };
-    /// The wires an inlined call asked for, each a name and what
-    /// drives it, waiting for the statement being lowered to take
+    /// The wires an inlined call asked for, each its number, its name and
+    /// what drives it, waiting for the statement being lowered to take
     /// them. An inlined function used to paste an argument's whole
     /// expression wherever the body read it, so a body that read a
     /// parameter three times held three copies and eight nested calls
@@ -3237,7 +3237,7 @@ thread_local! {
     /// more than once, and a `let` inside it read more than once,
     /// becomes a wire named here and read by name, so each expression
     /// is written once however deep the calls go.
-    static INLINED: std::cell::RefCell<Vec<(String, String)>> =
+    static INLINED: std::cell::RefCell<Vec<(usize, String, String)>> =
         const { std::cell::RefCell::new(Vec::new()) };
     /// How many wires the inlining has named in this lowering, so the
     /// next one gets a name no other has.
@@ -3280,11 +3280,26 @@ fn runs(e: &str) -> bool {
 /// call has to hold: the function's name, the parameter's or `let`'s,
 /// and a number.
 fn inline_name(f: &str, n: &str) -> String {
+    inline_wire(f, n).1
+}
+
+/// [`inline_name`], and its number by itself.
+fn inline_wire(f: &str, n: &str) -> (usize, String) {
     let k = INLINED_N.with(|c| {
         c.set(c.get() + 1);
         c.get()
     });
-    format!("{f}_{n}_{k}")
+    // A netlist has no `r#in`.
+    let plain = |x: &str| x.trim_start_matches("r#").to_string();
+    (k, format!("{}_{}_{k}", plain(f), plain(n)))
+}
+
+/// The Rust source of an `Expr` for the wire of an inlined call with the
+/// number `k`, by a constant that `#[lower]` writes: where a field has the
+/// wire's name the wire takes another, and its readers have to as well
+/// (issue 2440).
+fn held_name(k: usize) -> String {
+    format!("NlE::Name(Self::__TXHDL_HELD_{k}.to_string())")
 }
 
 /// Whether an expression the lowering wrote costs so little to read
@@ -4767,14 +4782,14 @@ fn inline_helper(
         if reads < 2 || is_cheap(&v) {
             return v;
         }
-        let w = inline_name(&h.name, n);
+        let (k, w) = inline_wire(&h.name, n);
         if runs(&v) {
             let var = format!("__hw_{w}");
             held.borrow_mut().push((var.clone(), dyn_wire(&w, &v)));
             return format!("{var}.clone()");
         }
-        INLINED.with(|ws| ws.borrow_mut().push((w.clone(), v)));
-        ename(&w)
+        INLINED.with(|ws| ws.borrow_mut().push((k, w, v)));
+        held_name(k)
     };
     // A closure's captures first, so its parameters, bound after them,
     // shadow them as Rust's do (issue 1838). A function of the file
@@ -6041,6 +6056,9 @@ struct Cx<'a> {
     /// chosen here, where the ports and the other wires are known,
     /// and used by the constant that makes the choice.
     wire_alts: &'a mut Vec<(String, String)>,
+    /// The wires that inlined calls asked for, each its number and its place
+    /// in `wires`.
+    inlined: &'a mut Vec<(usize, usize)>,
     /// Each wire as the `let` named it, as the netlist names it, and
     /// where the `let` names it, for the checks on names.
     named: &'a mut Vec<(String, String, Span)>,
@@ -6058,6 +6076,15 @@ struct Cx<'a> {
 }
 
 impl Cx<'_> {
+    /// Takes the wires that the calls inlined so far asked for into the
+    /// unit's.
+    fn take_inlined(&mut self) {
+        for (n, w, v) in INLINED.with(|w| w.take()) {
+            self.inlined.push((n, self.wires.len()));
+            self.wires.push((w, v));
+        }
+    }
+
     /// The drives hoisted since there were `from` of them. By then each
     /// variable that such a drive reads has its declaration, which the
     /// outermost `if` writes.
@@ -6508,7 +6535,7 @@ fn lower_stmts(
         // was inlining a call, taken into the unit's. They are
         // continuous assignments, so where they sit among the others
         // does not matter; that they are there does. See issue 126.
-        cx.wires.extend(INLINED.with(|w| w.take()));
+        cx.take_inlined();
         let ts: Vec<TokenTree> = st;
         let text: String = ts
             .iter()
@@ -7454,7 +7481,7 @@ fn lower_stmts(
         return Err(err(ts[0].span(), &format!("cannot lower `{text}`")));
     }
     // And the last statement's, which no next one would take.
-    cx.wires.extend(INLINED.with(|w| w.take()));
+    cx.take_inlined();
     Ok(stmts)
 }
 
@@ -9321,6 +9348,8 @@ fn lower_in(item: TokenStream) -> TokenStream {
     // each; a name bound twice gets a numbered second wire.
     let mut wires: Vec<(String, String)> = Vec::new();
     let mut wire_alts: Vec<(String, String)> = Vec::new();
+    // The inlined calls' wires among them, each its number and its place.
+    let mut inlined: Vec<(usize, usize)> = Vec::new();
     let mut named: Vec<(String, String, Span)> = Vec::new();
     let mut procs: Vec<String> = Vec::new();
     // The helpers `lowered` calls for a body or wires past the budget
@@ -9374,6 +9403,7 @@ fn lower_in(item: TokenStream) -> TokenStream {
             chan_clock: String::new(),
             wires: &mut wires,
             wire_alts: &mut wire_alts,
+            inlined: &mut inlined,
             named: &mut named,
             subst: Vec::new(),
             guard: None,
@@ -9584,6 +9614,16 @@ fn lower_in(item: TokenStream) -> TokenStream {
              <Self as ::txhdl::netlist::Fields>::NAMES, {w:?}, {alt:?});"
         );
         checks.extend(placed_at(text.parse().unwrap(), span));
+    }
+    // An inlined call's wire is read by its number, since its place among
+    // the wires is known only once the statement that calls is lowered. What
+    // a body does not use is not read.
+    for (n, k) in &inlined {
+        let text = format!(
+            "#[doc(hidden)] #[allow(dead_code)] \
+             const __TXHDL_HELD_{n}: &'static str = Self::__TXHDL_WIRE_{k};"
+        );
+        checks.extend(text.parse::<TokenStream>().unwrap());
     }
     for (k, (net, msg, span)) in named_nets.iter().enumerate() {
         uses.push_str(&format!("let () = Self::__TXHDL_NAME_{k};\n"));
