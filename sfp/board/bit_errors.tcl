@@ -12,7 +12,9 @@
 #                             the design doesn't say that it did
 #   sfp_restart               start both receivers anew
 #   sfp_spoil                 send one wrong word from each cage
-#   sfp_spoilt                fail unless one came to each cage; clear
+#   sfp_spoilt                fail unless one came to each cage since the
+#                             last sfp_clear; wait until both lanes are good
+#                             again, and clear
 #   sfp_measure SECONDS       count for so long; fail with any error; say
 #                             so if it was the loopback and not the cable
 #
@@ -227,18 +229,30 @@ proc sfp_wait {seconds} {
 
 # One wrong word at the other end makes a few here, since the checker
 # expects the next bits by the ones before. A line with errors of its own
-# has many more by the time one looks.
+# has many more by the time one looks, and a single block in which the line
+# stood still has 64.
 proc sfp_spoilt {} {
     global sfp_lanes
     foreach lane $sfp_lanes {
         array set l [sfp_lane $lane]
         set name "SFP[expr {$lane + 1}]"
-        if {!$l(seen) || $l(wrongs) < 1 || $l(wrongs) > 64} {
+        if {$l(still)} {
+            error "sfp: $name stands still or is not checked: BAD"
+        }
+        if {!$l(seen) || $l(wrongs) < 1 || $l(wrongs) >= 64} {
             error "sfp: $name counts $l(wrongs) words with an error after\
                    a wrong one was sent to it: BAD"
         }
         echo "sfp: $name saw the wrong word, as $l(wrongs): ok"
     }
+    # After the lanes were read, so that it holds for what was read. The
+    # clear below would hide it.
+    if {![sfp_marked]} {
+        error "sfp: no sfp_clear since the design's last reset, so its\
+               settings may be the defaults again: BAD"
+    }
+    # The wrong word has ended `good`, for 134 ms.
+    sfp_wait 1
     sfp_clear
 }
 

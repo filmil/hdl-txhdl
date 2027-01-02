@@ -598,10 +598,62 @@ fn a_wrong_word_that_nobody_saw() {
     for (name, spoilt, says) in [
         ("neither", [0, 0], "SFP1 counts 0 words"),
         ("second", [2, 0], "SFP2 counts 0 words"),
-        ("many", [65, 2], "SFP1 counts 65 words"),
+        // As many as one block has in which the line stood still.
+        ("many", [64, 2], "SFP1 counts 64 words"),
     ] {
         let lanes = Lanes { spoilt, ..FINE };
         let commands = "sfp_open; sfp_clear; sfp_spoil; sfp_spoilt";
+        openocd(name, lanes, commands).bad(&[says]);
+    }
+}
+
+/// The wrong word itself keeps a lane from being good for a while, and its
+/// clear comes after that.
+#[test]
+fn a_wrong_word_is_cleared_when_the_lanes_are_good_again() {
+    let spoilt = "sfp_open; sfp_clear; sfp_spoil; sfp_spoilt";
+    openocd("again", FINE, &format!("{spoilt}; sfp_status")).good(&[
+        "sfp: SFP1 saw the wrong word, as 2: ok\n",
+        "sfp: SFP1: good\n",
+        "sfp: SFP2: good\n",
+    ]);
+    for (name, state, says) in [
+        ("never", GOOD & !IS_GOOD, "after 1 s, SFP2: not good: BAD"),
+        (
+            "dead",
+            GOOD | STILL,
+            "SFP2 stands still or is not checked: BAD",
+        ),
+    ] {
+        let lanes = Lanes {
+            states: [GOOD, state],
+            ..FINE
+        };
+        openocd(name, lanes, spoilt).bad(&[says]);
+    }
+}
+
+/// The clear at the end of `sfp_spoilt` would hide a reset before it.
+#[test]
+fn a_reset_before_the_wrong_word_is_told() {
+    let lanes = Lanes {
+        reset: Some(300),
+        ..FINE
+    };
+    // One after the wrong word leaves nothing to count. Of one before it
+    // only the mark tells.
+    for (name, commands, says) in [
+        (
+            "unmarked",
+            "sfp_open; sfp_clear; sleep 400; sfp_spoil; sfp_spoilt",
+            "no sfp_clear since the design's last reset",
+        ),
+        (
+            "uncounted",
+            "sfp_open; sfp_clear; sfp_spoil; sleep 400; sfp_spoilt",
+            "SFP1 counts 0 words with an error",
+        ),
+    ] {
         openocd(name, lanes, commands).bad(&[says]);
     }
 }
