@@ -42,7 +42,12 @@
 // of the lock the gate opens again by itself. Whether the receiver has to be
 // reset is for the reset units to say, by `gate`.
 `timescale 1ps / 1ps
-module line_clock_gate (
+module line_clock_gate #(
+  // The level of the buffer's other input, which is never selected, and
+  // whether the buffer ignores that it stands still. Both are high where the
+  // guide makes a clock enable of this buffer (UG472, figure 2-7).
+  parameter OTHER = 1'b1
+) (
   input clk_board,
   input gate,
   input lock,
@@ -75,9 +80,9 @@ module line_clock_gate (
     .CE0(half),
     .S0(opens[1]),
     .IGNORE0(1'b0),
-    .I1(1'b0),
+    .I1(OTHER),
     .CE1(1'b0),
     .S1(1'b0),
-    .IGNORE1(1'b0)
+    .IGNORE1(OTHER)
   );
 endmodule

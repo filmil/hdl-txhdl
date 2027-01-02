@@ -65,6 +65,11 @@
 //! 2,040 clocks, and a few times later than that where idle beats arrive
 //! bad. [`LATEST`] is 131,072. Whoever makes it shorter has to stay well
 //! above those, and above the recovery time.
+//!
+//! Each reset begins the recovery of the clock and the equalizer's
+//! adaptation anew, so a receiver that needs longer than `LATEST` for them
+//! would never get there. [`LINE_LATEST`] is for a receiver whose bit stands
+//! still until the line is in order, and gives it 100 ms.
 use txhdl::comp::{Clock, Domain, In, IsDomain, Out, Reg, Unit};
 use txhdl::types::{Bit, U};
 use txhdl::{join, lower, with, Trace};
@@ -90,6 +95,10 @@ pub const RECOVERY: usize = 57_500;
 /// The `LATEST` of a [`TxReset`] and a [`RxReset`]: 1 ms.
 pub const LATEST: usize = 1 << 17;
 
+/// The `LATEST` of a [`RxReset`] whose `turn` waits for the order of the
+/// line's characters: 100 ms.
+pub const LINE_LATEST: usize = 12_500_000;
+
 /// The register of the transceiver that [`RxReset`] writes, its address on
 /// the reconfiguration port (p. 267).
 pub const WIDTH_ADDRESS: u32 = 0x011;
@@ -99,7 +108,8 @@ pub const WIDTH_ADDRESS: u32 = 0x011;
 /// 40 bits, two and four characters of ten.
 pub const WIDTH_BIT: u32 = 1 << 11;
 
-/// A time that fits the counters, which count to 2^18.
+/// A time that fits the counters of [`PllReset`] and [`TxReset`], which
+/// count to 2^18.
 const fn counted(clocks: usize) -> bool {
     clocks > 2 * HOLD as usize && clocks <= 1 << 18
 }
@@ -397,7 +407,7 @@ pub struct RxReset<const RECOVERY: usize, const LATEST: usize, Domain: Clock> {
     /// The step, one of [`CLOSED`] to [`RUN`].
     pub state: Reg<U<4>, Domain>,
     /// Clocks of this step, or since the last change of the line's bit.
-    pub count: Reg<U<18>, Domain>,
+    pub count: Reg<U<24>, Domain>,
     /// The PLL was locked one clock before.
     pub was_up: Reg<Bit, Domain>,
     /// `up` fell, and the link does not know it yet.
@@ -434,7 +444,10 @@ impl<const RECOVERY: usize, const LATEST: usize, C: Clock>
 {
     /// The times fit their counter, checked where the unit is built.
     const CHECKED: () = {
-        assert!(counted(LATEST), "LATEST is 33 to 2^18");
+        assert!(
+            LATEST > 2 * HOLD as usize && LATEST <= 1 << 24,
+            "LATEST is 33 to 2^24"
+        );
         assert!(RECOVERY >= 1, "RECOVERY is at least 1");
         assert!(RECOVERY < LATEST, "RECOVERY is shorter than LATEST");
     };

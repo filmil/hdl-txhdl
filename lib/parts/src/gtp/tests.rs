@@ -362,8 +362,12 @@ type LaneEnds = (
     Box<dyn Fn() -> Told>,
 );
 
-/// Builds [`LaneEnds`] on the PLL's `down` and `up`.
-fn lane(down: In<Bit, Board>, up: In<Bit, Board>) -> LaneEnds {
+/// Builds [`LaneEnds`] on the PLL's `down` and `up`. `LATEST` is the
+/// receiver's.
+fn lane<const LATEST: usize>(
+    down: In<Bit, Board>,
+    up: In<Bit, Board>,
+) -> LaneEnds {
     let (tx_ask, tx_ask_in) = signal::<Bit, Board>();
     let (tx_done, tx_done_in) = signal::<Bit, Board>();
     let (ask, ask_in) = signal::<Bit, Board>();
@@ -389,7 +393,7 @@ fn lane(down: In<Bit, Board>, up: In<Bit, Board>) -> LaneEnds {
             <TxReset![LATEST = SHORT_LATEST, Domain = Board]>::default();
         let mut rx = <RxReset![
             RECOVERY = SHORT_RECOVERY,
-            LATEST = SHORT_LATEST,
+            LATEST = LATEST,
             Domain = Board
         ]>::default();
         join!(
@@ -455,8 +459,10 @@ impl World {
         let (down, down_in) = signal::<Bit, Board>();
         let (reset, reset_in) = signal::<Bit, Board>();
         let (up, up_in) = signal::<Bit, Board>();
-        let (units0, set0, get0) = lane(down_in.clone(), up_in.clone());
-        let (units1, set1, get1) = lane(down_in.clone(), up_in.clone());
+        let (units0, set0, get0) =
+            lane::<SHORT_LATEST>(down_in.clone(), up_in.clone());
+        let (units1, set1, get1) =
+            lane::<SHORT_LATEST>(down_in.clone(), up_in.clone());
         World {
             run: Running::new(Box::pin(async move {
                 let mut pll =
@@ -1000,6 +1006,30 @@ fn random_trouble() {
     }
 }
 
+/// The receiver's reset waits for longer than the 2^18 clocks that the other
+/// two units count to. Its register doesn't answer, so it begins anew.
+#[test]
+fn a_time_of_more_than_18_bits() {
+    const LONGER: usize = (1 << 18) + 1000;
+    while !Board::rising_at(now()) {
+        settle();
+    }
+    let (_down, down_in) = signal::<Bit, Board>();
+    let (_up, up_in) = signal::<Bit, Board>();
+    let (units, set, get) = lane::<LONGER>(down_in, up_in);
+    let mut run = Running::new(units);
+    set(Given::default());
+    let mut begins = Vec::new();
+    for clock in 0..LONGER + 3 * HOLD as usize {
+        run.cycle();
+        if get().enable {
+            begins.push(clock);
+        }
+    }
+    assert_eq!(begins.len(), 2, "{begins:?}");
+    assert_eq!(begins[1] - begins[0], LONGER + HOLD as usize);
+}
+
 /// The real times against the numbers of the guide and the data sheet, at
 /// 8 ns a clock and 40 bits a clock.
 #[test]
@@ -1011,6 +1041,7 @@ fn the_real_times() {
         // The longest frames, 255 clocks, with bad idle beats among them.
         assert!(LATEST > 10 * 8 * 255);
         assert!(LATEST > 2 * RECOVERY);
+        assert!(LINE_LATEST * 8 >= 100 * 1_000_000);
     }
 }
 

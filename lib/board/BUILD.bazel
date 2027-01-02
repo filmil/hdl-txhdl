@@ -3,6 +3,7 @@
 # lowered from Rust because they are about clocks and pads rather than
 # about what the design computes, and that more than one area needs.
 load("@rules_cc//cc:cc_test.bzl", "cc_test")
+load("@rules_rust//rust:defs.bzl", "rust_test")
 load("@rules_verilator//verilator:defs.bzl", "verilator_cc_library")
 load("@rules_verilog//verilog:defs.bzl", "verilog_library")
 
@@ -41,6 +42,45 @@ filegroup(
 )
 
 exports_files(["bscan_user4.xdc"])
+
+# The two lanes of a serial link through the SFP cages (issue 2333):
+# `gtp_pair` is the transceivers and their clocks, and `gtp_ends` that pair
+# with its reset units and the order of the characters. A design with
+# `gtp_ends` brings the netlists of those units itself.
+filegroup(
+    name = "gtp_pair",
+    srcs = [
+        "gtp_lane.v",
+        "gtp_pair.v",
+        ":line_clock_gate",
+    ],
+)
+
+filegroup(
+    name = "gtp_ends",
+    srcs = [
+        "gtp_ends.v",
+        ":gtp_pair",
+    ],
+)
+
+# The pins and the clocks of a design whose instance of `gtp_ends` is `ends`.
+exports_files(["gtp_ends.xdc"])
+
+# The bit error test sets the same transceivers. This compares the
+# attributes and the ports of both, and wants a reason for each that differs.
+rust_test(
+    name = "gtp_lists_test",
+    srcs = ["tests/gtp_lists.rs"],
+    compile_data = [
+        "gtp_ends.v",
+        "gtp_lane.v",
+        "gtp_pair.v",
+        "//sfp:board/bit_errors_lane.v",
+        "//sfp:board/sfp_bit_errors_top.v",
+    ],
+    edition = "2021",
+)
 
 # chan_cdc's resets, released in either order and alone (issue 1325), and how
 # long reset_hold holds one (issue 2281), under the hermetic Verilator, as
