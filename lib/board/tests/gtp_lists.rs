@@ -5,15 +5,12 @@
 //! up in one file, and a link runs through another one, set up in `gtp_lane.v`
 //! and `gtp_pair.v` (issue 2333). What is found with the first holds for the
 //! second only as far as the two are set alike. So this reads every attribute
-//! of both, and every port that either of them leaves open or ties to a
-//! constant, and fails at a difference that `DIFFERENT` doesn't have with its
-//! reason, or has with other values. An entry there that no longer differs is
-//! red too.
+//! and every port of both, and fails at a difference that `DIFFERENT` doesn't
+//! have with its reason, or has with other values. An entry there that no
+//! longer differs is red too. The PLL has a list of its own, `PLL`.
 //!
-//! A port with a signal on both sides isn't looked at: what drives it is
-//! another matter than how the transceiver is set. So it says nothing of the
-//! swing and the polarity, which are parameters of the link and the host's
-//! registers in the test.
+//! Only the text is compared. Two signals of one name pass for the same here,
+//! whatever drives them, and one signal of two names is listed.
 use std::collections::BTreeMap;
 
 const LINK_LANE: &str = include_str!("../gtp_lane.v");
@@ -82,12 +79,31 @@ const DIFFERENT: &[Entry] = &[
     ("RXDISPERR", "disparity", "", DECODED),
     ("RXNOTINTABLE", "not_in_table", "", DECODED),
     ("RXPRBSERR", "", "rx_error", PATTERN),
+    (
+        "TXDIFFCTRL",
+        "SWING",
+        "swing",
+        "fixed in the link, and the host's in the test; 1000 in both at first",
+    ),
+    ("RXPOLARITY", "INVERT_RX", "rx_polarity", POLARITY),
+    ("TXPOLARITY", "INVERT_TX", "tx_polarity", POLARITY),
+    ("RXUSRCLK2", "clk_line", "clk_recovered", HALF),
+    ("TXUSRCLK2", "clk_board", "clk_line", HALF),
+    ("TXUSRCLK", "clk_250", "clk_line", NAME),
+    ("GTRXRESET", "rx_reset", "rx_gtreset", NAME),
+    ("GTTXRESET", "tx_reset", "tx_gtreset", NAME),
+    ("RXPMARESETDONE", "rx_pma", "rx_pma_done", NAME),
 ];
+/// The same for the PLL that both lanes share.
+const PLL: &[Entry] = &[("PLL0RESET", "pll_reset", "pll_reset_out", NAME)];
 const COMMA: &str = "the test's line has no commas";
 const WIZARD: &str = "the vendor's wizard has it so for each width";
 const DECODED: &str = "only the link's characters are decoded";
 const SENT: &str = "the test sends the transceiver's own pattern";
 const PATTERN: &str = "the link sends no pattern";
+const POLARITY: &str = "fixed in the link, and the host's in the test";
+const HALF: &str = "four characters a clock take it at half the rate";
+const NAME: &str = "the same signal by another name";
 
 /// Low in both, as the vendor's wizard has them: the model of the
 /// transceiver gives no word while the receiver's is high, and the guide
@@ -131,6 +147,10 @@ fn list(text: &str) -> (Values, &str) {
 
 /// The attributes and the ports of the one `cell` in a file.
 fn cell(file: &str, cell: &str) -> (Values, Values) {
+    assert!(
+        !file.contains("/*"),
+        "only comments of one line are read here"
+    );
     let lines = file.lines().map(|l| l.split("//").next().unwrap());
     let text = lines.collect::<Vec<_>>().join("\n");
     let parts: Vec<_> = text.split(&format!("{cell} #")).collect();
@@ -139,35 +159,17 @@ fn cell(file: &str, cell: &str) -> (Values, Values) {
     (attributes, list(rest).0)
 }
 
-/// Numbers alone, also joined or repeated, and no name.
-fn is_constant(value: &str) -> bool {
-    let of_a_word = |c: char| c.is_alphanumeric() || "_'$".contains(c);
-    let mut words = value.split(|c| !of_a_word(c)).filter(|w| !w.is_empty());
-    let is_number =
-        |w: &str| w.starts_with(|c: char| c.is_ascii_digit() || c == '\'');
-    !value.is_empty() && words.all(is_number)
-}
-
-/// What differs between the link's and the test's: attributes, and ports
-/// that one of them leaves open or ties to a constant.
+/// What differs between the link's and the test's, attributes and ports.
 fn differences(
     link: &(Values, Values),
     test: &(Values, Values),
 ) -> BTreeMap<String, (String, String)> {
     let mut found = BTreeMap::new();
-    let sides = [(&link.0, &test.0, true), (&link.1, &test.1, false)];
-    for (ours, theirs, attributes) in sides {
+    for (ours, theirs) in [(&link.0, &test.0), (&link.1, &test.1)] {
         for name in ours.keys().chain(theirs.keys()) {
             let value = |v: &Values| v.get(name).map_or("-", |s| s).to_string();
             let (a, b) = (value(ours), value(theirs));
-            let matters = attributes
-                || a == "-"
-                || b == "-"
-                || a.is_empty()
-                || b.is_empty()
-                || is_constant(&a)
-                || is_constant(&b);
-            if a != b && matters {
+            if a != b {
                 found.insert(name.clone(), (a, b));
             }
         }
@@ -175,13 +177,11 @@ fn differences(
     found
 }
 
-#[test]
-fn a_lane_differs_only_where_it_says_so() {
-    let link = cell(LINK_LANE, "GTPE2_CHANNEL");
-    let test = cell(TEST_LANE, "GTPE2_CHANNEL");
-    let found = differences(&link, &test);
+/// The two files' `cell` differs in what `list` has, and in nothing else.
+fn differs_only_by(list: &[Entry], of: &str, link: &str, test: &str) {
+    let found = differences(&cell(link, of), &cell(test, of));
     let mut listed = BTreeMap::new();
-    for (name, ours, theirs, why) in DIFFERENT {
+    for (name, ours, theirs, why) in list {
         assert!(!why.is_empty());
         let pair = (ours.to_string(), theirs.to_string());
         let old = listed.insert(name.to_string(), pair);
@@ -196,10 +196,13 @@ fn a_lane_differs_only_where_it_says_so() {
 }
 
 #[test]
-fn the_pll_is_the_same() {
-    let link = cell(LINK_PAIR, "GTPE2_COMMON");
-    let test = cell(TEST_TOP, "GTPE2_COMMON");
-    assert_eq!(differences(&link, &test), BTreeMap::new());
+fn a_lane_differs_only_where_it_says_so() {
+    differs_only_by(DIFFERENT, "GTPE2_CHANNEL", LINK_LANE, TEST_LANE);
+}
+
+#[test]
+fn the_pll_differs_only_where_it_says_so() {
+    differs_only_by(PLL, "GTPE2_COMMON", LINK_PAIR, TEST_TOP);
 }
 
 #[test]
@@ -217,9 +220,9 @@ fn a_difference_is_seen() {
     let of = |text: &str| cell(text, "CELL");
     let a = of("CELL #(.A(1), .B(\"x\"), .C(3)) c (
             .I(1'b0), // a comment (with .X(1) in it
-            .J({2{1'b0}}), .K(), .O(o), .P(), .S(s));");
+            .J({2{1'b0}}), .K(), .O(o), .P(), .S(s), .T(t));");
     let b = of("CELL #(.A(2), .C(3)) c (
-            .I(i), .J(j), .K(k), .O(p), .P(), .S({s, 1'b0}));");
+            .I(i), .J(j), .K(k), .O(p), .P(), .S({s, 1'b0}), .T(t));");
     let names: Vec<_> = differences(&a, &b).into_keys().collect();
-    assert_eq!(names, ["A", "B", "I", "J", "K"]);
+    assert_eq!(names, ["A", "B", "I", "J", "K", "O", "S"]);
 }

@@ -68,8 +68,7 @@ filegroup(
 exports_files(["gtp_ends.xdc"])
 
 # The bit error test sets the same transceivers. This compares the
-# attributes and the tied pins of both, and wants a reason for each that
-# differs.
+# attributes and the ports of both, and wants a reason for each that differs.
 rust_test(
     name = "gtp_lists_test",
     srcs = ["tests/gtp_lists.rs"],
