@@ -27,7 +27,7 @@ Parameter & Meaning \\
 \code{RECOVERY} & The clocks the receiver has to recover the line's clock,
 at least 1 and less than \code{LATEST}. \\
 \code{LATEST} & The clocks each step has, and each change of the line's
-bit, 33 to $2^{18}$. \\
+bit, 33 to $2^{24}$. \\
 \code{Domain} & The board's clock, 125 MHz in the times below. It is the
 transceiver's \code{DRPCLK} too. \\
 \bottomrule
@@ -40,6 +40,8 @@ longest time the data sheet DS181 gives a receiver at 5 Gb/s. The constant
 line full of the longest frames, 255 clocks each with the idle beat after it,
 turns the bit over every 2{,}040 clocks. Where idle beats arrive bad it takes
 a few times as long. A shorter \code{LATEST} has to stay well above that.
+The constant \code{gtp::LINE\_LATEST} is 12{,}500{,}000, which is 100 ms. It is
+for a line whose bit stands still until its characters are in order.
 \code{default()} checks the limits, so a unit that breaks one does not
 compile. The tables below use a \code{RECOVERY} of 12 and a \code{LATEST} of
 400, as \code{ex\_gtpreset} does to keep its run short, and
