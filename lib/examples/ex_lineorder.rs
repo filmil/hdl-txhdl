@@ -3,18 +3,19 @@
 //!
 //! A receiver that gives four characters a clock has to begin a beat
 //! somewhere. It finds where a character begins by the comma, and then
-//! puts the first one on character 0 or on character 2, and which of the
-//! two may differ from one start to the next. `LineOrder` looks at the
-//! idle beats, which it knows, and joins the halves of two beats where
-//! the characters came in the second position.
+//! puts the first one on any of the four, and which one it is may differ
+//! from one start to the next. `LineOrder` looks at the idle beats, which
+//! it knows, and joins the last characters of one beat to the first ones of
+//! the next where the first one is not on character 0.
 //!
-//! The line here begins in that position: every beat holds the upper half
-//! of one sent beat and the lower half of the next. After a frame the
-//! cable is pulled, and all that comes is bad. When it is back the
-//! characters are on character 0, and the same frame comes again. The run
-//! prints when the line is in order, when it is lost, when the bit that a
-//! second clock watches turns, and each word that is not idle. The build
-//! simulates the netlist against this run under nvc and Verilator.
+//! The line here begins on character 3: every beat holds the last three of
+//! one sent beat and the first one of the next. After a frame the cable
+//! is pulled, and all that comes is bad. When it is back the first one is
+//! on character 1, and the same frame comes again. Then it is on character
+//! 2, and at last on character 0. The run prints when the line is in order,
+//! when it is lost, when the bit that a second clock watches turns, and
+//! each word that is not idle. The build simulates the netlist against this
+//! run under nvc and Verilator.
 use txhdl::comp::trace::{stop, Wave};
 use txhdl::comp::{now, signal, DefaultClock, Running, Unit};
 use txhdl::types::{Bit, U};
@@ -39,9 +40,11 @@ const FRAME: [Beat; 4] = [
 ];
 
 /// What a receiver makes of the beat `last` and then `now` where it puts
-/// the first character on character 2.
-fn second_position(last: Beat, now: Beat) -> Beat {
-    (now.0 << 16 | last.0 >> 16, (now.1 << 2 | last.1 >> 2) & 15)
+/// the first character on character `place`.
+fn received(place: u32, last: Beat, now: Beat) -> Beat {
+    let data = (now.0 as u64) << 32 | last.0 as u64;
+    let marks = (now.1 << place | last.1 >> (4 - place)) & 15;
+    ((data >> (32 - 8 * place)) as u32, marks)
 }
 
 fn main() {
@@ -85,34 +88,26 @@ fn main() {
         ),
     ));
 
-    // What is sent in each cycle, and nothing where the cable is out.
-    let idle = |n: usize| vec![Some((IDLE, 1)); n];
-    let frame = FRAME.map(Some).to_vec();
-    let script = [
-        vec![Some((0, 0)); 2],
-        idle(12),
-        frame.clone(),
-        idle(4),
-        vec![None; 70],
-        idle(12),
-        frame,
-        idle(4),
-    ];
+    // Where the receiver puts the first character in each cycle, and what
+    // is sent, or nothing where the cable is out.
+    let places = [3, 1, 2, 0];
+    let mut script = vec![(places[0], Some((0, 0))); 2];
+    for (i, place) in places.into_iter().enumerate() {
+        if i != 0 {
+            script.extend([(place, None); 70]);
+        }
+        let line = [vec![FRAME[3]; 12], FRAME.to_vec(), vec![FRAME[3]; 4]];
+        script.extend(line.concat().iter().map(|beat| (place, Some(*beat))));
+    }
     let mut last: Beat = (0, 0);
-    let mut high = true;
     let mut was = (false, false);
     let mut words = vec![];
-    for (cycle, sent) in script.concat().into_iter().enumerate() {
+    for (cycle, (place, sent)) in script.into_iter().enumerate() {
         // The receiver is in reset for the first two cycles, and nothing
         // moves in them: the wave has no sample of the first one's inputs.
         runs_out.set(cycle >= 2);
-        high &= sent.is_some();
         let beat = sent.unwrap_or_default();
-        let (d, marks) = if high {
-            second_position(last, beat)
-        } else {
-            beat
-        };
+        let (d, marks) = received(place, last, beat);
         last = beat;
         data_out.set(U::from(d));
         k_out.set(U::from(marks));
@@ -137,7 +132,7 @@ fn main() {
         }
     }
     let sent = [0, 1, 2].map(|i| FRAME[i].0);
-    assert_eq!(words, [sent, sent].concat());
+    assert_eq!(words, [sent; 4].concat());
 
     stop();
     txhdl::netlist::write_vhdl_from_env(&Order::lowered("line_order"));

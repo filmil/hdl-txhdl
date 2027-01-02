@@ -10,8 +10,8 @@ they were sent, with a word on whether they are in order.}
 
 A receiver with four characters a clock finds the borders of the
 characters by the comma, but not which of the four is the first. The
-seven-series one puts the comma on character 0 or on character 2, and
-which of the two it is changes from one start to the next. A
+seven-series one may put the comma on any of them, and which one it is
+changes from one start to the next. A
 \code{BoardLink} wants it on character 0. \code{LineOrder} stands between
 the two, on the line's clock. It finds the position by the line's idle
 beats, gives the characters in their order, and says when the order is
@@ -77,15 +77,19 @@ The tables below use a \code{LOST} of 64, as \code{ex\_lineorder} does.
 \item An idle beat is \code{K28.5} and three times \code{D16.2}. A good one
 has these characters and marks and no bad character.
 \item Eight good idle beats in one position bring the order. A bad
-character between them, or a good idle beat in the other position, begins
+character between them, or a good idle beat in another position, begins
 the count again, and so do \code{LOST} beats without a good idle one.
 Other beats may stand between them.
-\item \code{high} is the position: the first character is on character 2.
-Half a beat then waits in \code{held} for half of the next one. While there
-is no order, a good idle beat in the other position moves \code{high}. While
-there is order nothing moves it.
-\item A beat comes out one clock after it came in, and one more where half
+\item \code{place} is the position: the character that the first one is on.
+Where it is not 0, the characters from there on wait in \code{held} for the
+first ones of the next beat. While \code{runs} is high and there is no
+order, a good idle beat in another position sets \code{place} to it. Nothing
+else changes it.
+\item A beat comes out one clock after it came in, and one more where a part
 of it waits. All outputs come from registers.
+\item The characters are taken to be in the order they were sent. A line
+with the two of each half exchanged has the idle beats of one that begins on
+another character, so it comes in order, and no frame in it is right.
 \item While there is order a bad character changes nothing but
 \code{line\_bad}. The order ends after \code{LOST} beats without a good idle
 one, or when \code{runs} is low.
@@ -117,8 +121,8 @@ brings it over with two flip-flops of its own.
 \subsection*{Verification}
 
 \begin{itemize}
-\item \code{//lib/parts:parts\_test} gives the unit both positions, and a
-change from one to the other with a reset and without one. A bad character
+\item \code{//lib/parts:parts\_test} gives the unit all four positions, and a
+change from each to each other with a reset and without one. A bad character
 is put at each place among the eight idle beats and between them. Idle
 beats come at the limit of their distance and beyond it. Lines are full of
 the longest frames with every other idle beat bad, for a \code{LOST} of 64
@@ -126,11 +130,13 @@ and of 510. A line that is silent, or noise, is lost at the limit and not a
 beat before, for 64, 510 and 512. The clock stops, and the bit stands
 still.
 \item In the same target two ends of \code{BoardLink}, with this unit before
-each, pass their words in all four pairs of positions.
-\item \code{//lib/examples:ex\_lineorder} brings a line in order in the
-second position, gives it a frame, takes the cable out, and gives the frame
-again. The build checks the netlist against that run, at the ports and at
-every register, under nvc in
+each, pass their words in all sixteen pairs of positions. With the
+characters of each half exchanged no session begins and no word is taken.
+\item \code{//lib/examples:ex\_lineorder} brings a line in order with the
+first character on character 3, gives it a frame, and takes the cable out.
+It does the same with characters 1 and 2, and ends with a frame on
+character 0. The build checks the netlist against that run, at the ports
+and at every register, under nvc in
 \code{//docs:lineorder\_sim\_line\_order\_tb\_test} and under Verilator in
 \code{//docs:lineorder\_vsim\_test}.
 \end{itemize}
@@ -142,14 +148,12 @@ Recovered Line'' of the examples document.
 
 \subsection*{Limits}
 
-It is for four characters a clock, and for a receiver that puts the first
-one on character 0 or on character 2. On another character the order is
-never found.
+It is for four characters a clock.
 
 No transceiver was part of any check, and the unit has not been placed or
 timed. In the tests a few lines that shift the characters take the
 receiver's place.
 
 There is no Lean model of the unit. The generator of the models refuses the
-way the unit chooses between the bad characters of the two positions, and
+way the unit chooses between the bad characters of the four positions, and
 \code{docs/lean\_units.tsv} says so.
