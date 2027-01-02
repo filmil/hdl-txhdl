@@ -48,3 +48,8 @@ set_max_delay -datapath_only -from $line_clocks -to $board_clocks 8.000
 # says on that clock that the receiver runs. Each rises through two flip-flops.
 set_false_path -to [get_pins {ends/pair/lane0/line_gate/opens_reg[*]/CLR ends/pair/lane1/line_gate/opens_reg[*]/CLR}]
 set_false_path -to [get_pins {ends/line_on0_reg/CLR ends/line_on1_reg/CLR}]
+
+# The gate opens and closes by S0, which may change at any time: at worst one
+# pulse more or less passes, and a whole one (UG472 v1.14, p. 39 and 45). CE0
+# stays timed.
+set_false_path -to [get_pins {ends/pair/lane0/line_gate/buffer/S0 ends/pair/lane1/line_gate/buffer/S0}]
