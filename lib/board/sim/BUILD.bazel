@@ -1,0 +1,42 @@
+# SPDX-License-Identifier: Apache-2.0
+# The gate of a serial line's clock under Vivado's simulator, with the
+# vendor's own model of the clock buffer:
+#   bazel test //lib/board/sim:line_clock_gate_test
+# Manual, as every Vivado target is.
+load("@rules_vivado//build/vivado:rules.bzl", "vivado_library", "vivado_test")
+
+package(default_visibility = ["//visibility:public"])
+
+vivado_library(
+    name = "glbl",
+    srcs = [],
+    tags = ["manual"],
+    use_glbl = True,
+)
+
+vivado_library(
+    name = "line_clock_gate_tb",
+    srcs = [
+        "line_clock_gate_tb.v",
+        "//lib/board:line_clock_gate",
+    ],
+    tags = ["manual"],
+    deps = [":glbl"],
+)
+
+vivado_test(
+    name = "line_clock_gate_test",
+    timeout = "eternal",
+    custom_tcl_script = "verdict.tcl",
+    extra_modules = ["glbl.glbl"],
+    library = ":line_clock_gate_tb",
+    tags = ["manual"],
+    top = "line_clock_gate_tb",
+    xelab_args = [
+        "--debug",
+        "typical",
+        "-L",
+        "unisims_ver",
+    ],
+    xelab_relaxed = True,
+)

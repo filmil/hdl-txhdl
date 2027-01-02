@@ -20,6 +20,13 @@ filegroup(
     srcs = ["reset_hold.v"],
 )
 
+# The gate of a serial line's clock, a BUFGCTRL that closes at any moment
+# without cutting a pulse. Its test is in //lib/board/sim.
+filegroup(
+    name = "line_clock_gate",
+    srcs = ["line_clock_gate.v"],
+)
+
 # The sources by name, for the documents' listings.
 filegroup(
     name = "sources",
