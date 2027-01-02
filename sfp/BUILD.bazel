@@ -1,0 +1,149 @@
+# SPDX-License-Identifier: Apache-2.0
+# The two SFP cages of the Alinx AX7A200B: a bit error test of their two
+# serial lanes.
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//tools/vivado:defs.bzl", "vivado_place_and_route2", "vivado_synthesis2")
+load(":board/crossings.bzl", "CROSSINGS")
+
+exports_files([
+    "board/ax7a200_sfp.cfg",
+    "board/bit_errors.tcl",
+    "board/bit_errors_lane.v",
+    "board/sfp_bit_errors_top.v",
+])
+
+package(default_visibility = ["//visibility:public"])
+
+rust_library(
+    name = "sfp",
+    srcs = [
+        "src/checking.rs",
+        "src/counting.rs",
+        "src/lib.rs",
+        "src/readout.rs",
+        "src/sending.rs",
+    ],
+    crate_name = "sfp",
+    edition = "2021",
+    proc_macro_deps = ["//lib:txhdl_macros"],
+    deps = [
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
+
+# Each unit alone, all of them around a model of two transceivers, and the
+# host's commands in the pinned OpenOCD against the readout.
+rust_test(
+    name = "units_test",
+    srcs = [
+        "tests/all.rs",
+        "tests/cable.rs",
+        "tests/checking.rs",
+        "tests/counting.rs",
+        "tests/link.rs",
+        "tests/openocd.rs",
+        "tests/readout.rs",
+        "tests/sending.rs",
+    ],
+    crate_root = "tests/all.rs",
+    data = [
+        "board/bit_errors.tcl",
+        "//third_party/openocd",
+    ],
+    edition = "2021",
+    env = {
+        "COMMANDS": "$(rootpath board/bit_errors.tcl)",
+        "OPENOCD": "$(rootpath //third_party/openocd)",
+    },
+    deps = [
+        ":sfp",
+        "//lib:txhdl",
+        "//tools/openocd:remote_bitbang",
+    ],
+)
+
+# The cable's configuration with the commands, up to opening the cable.
+sh_test(
+    name = "cfg_test",
+    srcs = ["tests/cfg_test.sh"],
+    data = [
+        "board/ax7a200_sfp.cfg",
+        "board/bit_errors.tcl",
+        "//third_party/openocd",
+    ],
+    env = {
+        "CFG": "$(rootpath board/ax7a200_sfp.cfg)",
+        "COMMANDS": "$(rootpath board/bit_errors.tcl)",
+        "OPENOCD": "$(rootpath //third_party/openocd)",
+    },
+)
+
+# Their Verilog and that of the transceivers' resets, for the board's top.
+rust_binary(
+    name = "bit_errors_netlist",
+    srcs = ["src/bin/bit_errors_netlist.rs"],
+    edition = "2021",
+    deps = [
+        ":sfp",
+        "//lib:txhdl",
+        "//lib/parts:txhdl_parts",
+    ],
+)
+
+genrule(
+    name = "bit_errors_v",
+    outs = ["sfp_bit_errors.v"],
+    cmd = "$(location :bit_errors_netlist) > $@",
+    tools = [":bit_errors_netlist"],
+)
+
+filegroup(
+    name = "bit_errors_xdc",
+    srcs = ["board/ax7a200_sfp.xdc"],
+)
+
+# The bit error test through Vivado's synthesis and then place and route
+# with the board's pins to a bitstream, one for both boards:
+#   bazel build //sfp:bit_errors_synth
+#   bazel build //sfp:bit_errors_pnr
+# Manual, as every Vivado target is.
+vivado_synthesis2(
+    name = "bit_errors_synth",
+    srcs = [
+        "board/bit_errors_lane.v",
+        "board/sfp_bit_errors_top.v",
+        ":bit_errors_v",
+        "//lib/board:bscan_user4",
+    ],
+    part = "xc7a200tfbg484-2",
+    tags = ["manual"],
+    top = "sfp_bit_errors_top",
+    xdcs = [":bit_errors_xdc"],
+)
+
+# After the routing, each bound on a way between two clocks has to meet the
+# registers that it is for.
+vivado_place_and_route2(
+    name = "bit_errors_pnr",
+    post_route_design = CROSSINGS,
+    synthesis = ":bit_errors_synth",
+    tags = ["manual"],
+    xdcs = [":bit_errors_xdc"],
+)
+
+# The sources by name, for the documents' listings.
+filegroup(
+    name = "sources",
+    srcs = glob([
+        "board/*.cfg",
+        "board/*.tcl",
+        "board/*.v",
+        "board/*.xdc",
+        "src/*.rs",
+        "src/bin/*.rs",
+        "tests/*.rs",
+        "tests/*.sh",
+    ]),
+)

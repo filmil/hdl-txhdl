@@ -39,6 +39,13 @@ TOPS = [
         ["//pcie:bar_v"],
     ),
     (
+        [
+            "//sfp:board/sfp_bit_errors_top.v",
+            "//sfp:board/bit_errors_lane.v",
+        ],
+        ["//sfp:bit_errors_v"],
+    ),
+    (
         ["//firesim/ax7a200b:firesim_eth_top.v"],
         [
             "//firesim/ax7a200b:board_led_v",
