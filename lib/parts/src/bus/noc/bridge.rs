@@ -115,8 +115,9 @@ pub struct HostBridge<
     sqos: Reg<U<4>>,
     sregion: Reg<U<4>>,
     /// Answers still to come for the split burst before the host is
-    /// answered; zero when none is owed.
-    pend: Reg<U<8>>,
+    /// answered; zero when none is owed. Nine bits, since a burst has up
+    /// to 256 beats (issue 2412).
+    pend: Reg<U<9>>,
     /// Whether any of the answers in so far was an error, which makes
     /// the merged answer `SlvErr`.
     err: Reg<Bit>,
@@ -203,7 +204,7 @@ impl<
             // held one while splitting and the offered phase's else.
             let none = U::<8>::from(0u8);
             let splitting = self.left.get() != none;
-            let merging = self.pend.get() != none;
+            let merging = self.pend.get() != 0;
             let eating = self.eat.get();
             let offered = aw.peek().is_some();
             let long = ah.len != none;
@@ -292,7 +293,7 @@ impl<
             let got = rsp.peek().is_some();
             let is_b = ph.chan == Chan::B;
             let mine = is_b & merging & (ph.id == self.sid.get());
-            let last_one = self.pend.get() == U::<8>::from(1u8);
+            let last_one = self.pend.get() == 1;
             let done_b = got & mine & last_one & b.ready();
             let merge = got & mine & (!last_one | b.ready());
             let to_b = got & is_b & !mine & b.ready();
@@ -323,7 +324,7 @@ impl<
                 },
                 go_w ? saddr: addr + step,
                 start ? {
-                    pend: ah.len + 1,
+                    pend: ah.len.zext::<9>() + 1,
                     err: Bit::Zero,
                 } else {
                     merge ? {
