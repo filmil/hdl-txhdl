@@ -3,7 +3,8 @@
 // pulse of the halved clock is whole, at whatever moment the gate opens and
 // closes. `closes_by_enable` below is the same gate with the closing on `CE0`,
 // where the guide forbids it. It gets the same inputs and has to break a pulse
-// in every sweep, or the sweep would say nothing.
+// in every sweep, or the sweep would say nothing. The gate is there with its
+// buffer's other input at 1 and at 0, and both have to do the same.
 //
 // The model counts in picoseconds, and a `CE0` does harm in it only within the
 // last one before a rising edge. So the moments are one picosecond apart, and
@@ -97,16 +98,23 @@ module line_clock_gate_tb;
   end
   always @(clk_recovered) clk_250 <= #(late) clk_recovered;
 
-  wire out, wrong;
+  wire out, out_low, wrong;
   line_clock_gate dut (
     .clk_board(clk_board), .gate(gate), .lock(lock),
     .clk_recovered(clk_recovered), .clk_250(clk_250), .clk_half(out)
+  );
+  line_clock_gate #(
+    .OTHER(1'b0)
+  ) dut_low (
+    .clk_board(clk_board), .gate(gate), .lock(lock),
+    .clk_recovered(clk_recovered), .clk_250(clk_250), .clk_half(out_low)
   );
   closes_by_enable copy (
     .clk_board(clk_board), .gate(gate), .lock(lock),
     .clk_recovered(clk_recovered), .clk_250(clk_250), .clk_half(wrong)
   );
   pulses seen (.clk_recovered(clk_recovered), .out(out));
+  pulses seen_low (.clk_recovered(clk_recovered), .out(out_low));
   pulses seen_wrong (.clk_recovered(clk_recovered), .out(wrong));
 
   reg ok = 0;
@@ -155,11 +163,12 @@ module line_clock_gate_tb;
   // meets `clk_250` and the number of flip-flops is certain. It closes by the
   // lock or by the board's register. With `flutter` the lock comes back that
   // much later, for none to six edges and `moment`, and is lost for good then.
-  integer broken_then, wrong_then, gaps_then, at_close;
+  integer broken_then, low_then, wrong_then, gaps_then, at_close;
   task trial(input integer moment, input level, input by_board,
              input integer how, input integer flutter);
     begin
       broken_then = seen.broken;
+      low_then = seen_low.broken;
       wrong_then = seen_wrong.broken;
       at_close = seen.count;
       align(level);
@@ -210,6 +219,10 @@ module line_clock_gate_tb;
       if (seen.count != at_close) fault("a pulse behind a closed gate");
       if (out !== 1'b0) fault("the output does not rest low");
       if (seen.broken != broken_then) fault("a broken pulse");
+      if (seen_low.broken != low_then)
+        fault("a broken pulse with the other at 0");
+      if (seen_low.count != seen.count || seen_low.gaps != seen.gaps
+          || out_low !== out) fault("the other input is not without effect");
       if (meets) begin
         met = met + 1;
         if (seen.broken != broken_then) met_broken = met_broken + 1;
@@ -222,7 +235,8 @@ module line_clock_gate_tb;
 
   // Every moment of a period, on the half picoseconds and on the whole ones,
   // with `half` high and low.
-  integer tried, moment, level, place, sweep_broken, sweep_wrong, wrong_at;
+  integer tried, moment, level, place;
+  integer sweep_broken, sweep_low, sweep_wrong, wrong_at;
   integer sweeps = 0;
   task sweep(input [8 * 30 - 1:0] name, input by_board, input integer how,
              input flutters);
@@ -233,6 +247,7 @@ module line_clock_gate_tb;
       met = 0;
       met_broken = 0;
       sweep_broken = seen.broken;
+      sweep_low = seen_low.broken;
       sweep_wrong = seen_wrong.broken;
       wrong_at = 0;
       for (place = 5; place >= 0; place = place - 5) begin
@@ -252,6 +267,8 @@ module line_clock_gate_tb;
                name, late / 10, late % 10, tried);
       $display("  the gate: %0d broken; %0d moments with CE0, %0d broken",
                seen.broken - sweep_broken, met, met_broken);
+      $display("  the gate: %0d broken with the other at 0",
+               seen_low.broken - sweep_low);
       $display("  the copy: %0d broken, at %0d moments",
                seen_wrong.broken - sweep_wrong, wrong_at);
     end
