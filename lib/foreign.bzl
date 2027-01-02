@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""A foreign module as a unit: `verilog_unit()` and `vhdl_unit()`."""
+"""A foreign module in Rust: as a unit by `verilog_unit()` and `vhdl_unit()`,
+and as a model that a program moves by itself by `verilog_model()`."""
 
 load("@rules_cc//cc:cc_library.bzl", "cc_library")
 load("@rules_nvc//internal:providers.bzl", "ElaborateProvider", "VHDLLibraryProvider")
@@ -64,6 +65,61 @@ def verilog_unit(name, src, top, clock = "clk"):
         deps = ["//lib:txhdl"],
         # The shim is C++; rules_rust 0.74 wants it here, for manual
         # FFI linkage, and warns on a C++ library in `deps` (issue 532).
+        link_deps = [":" + name + "_shim"],
+    )
+
+def verilog_model(name, top, header, srcs = [], testonly = False, timing = None):
+    """A Verilog module as a struct that a Rust program moves by itself.
+
+    For a module that no unit can be, since it has several clocks or is
+    made of files that somebody else has written. `header` is the file
+    with the module `top`, whose ports are in its header, and `srcs` are
+    the others. The crate `name` has one struct, named after `name` in
+    CamelCase: `new()`, `eval()`, a `set_x()` for each input `x` and a
+    `get_x()` for each output. Nothing happens but by `eval()`, so the
+    program makes the clocks' edges itself. The C shim under it is
+    written by `//tools/vshim`, as for `verilog_unit()`. As there, two
+    with one `name` or one `top` cannot be in the same program, since
+    their symbols have the same names."""
+    verilog_library(
+        name = name + "_vl",
+        testonly = testonly,
+        srcs = [header] + srcs,
+        top_module = top,
+    )
+    verilator_cc_library(
+        name = name + "_verilated",
+        testonly = testonly,
+        module = ":" + name + "_vl",
+        copts = ["-Wno-sign-compare"],
+        vopts = ["-Wno-fatal"],
+        **({} if timing == None else {"timing": timing})
+    )
+    native.genrule(
+        name = name + "_gen",
+        testonly = testonly,
+        srcs = [header],
+        outs = [name + "_shim.cc", name + ".rs"],
+        cmd = "$(location //tools/vshim) --model $(location " + header + ") " +
+              top + " " + name + " $(location " + name + "_shim.cc)" +
+              " $(location " + name + ".rs)",
+        tools = ["//tools/vshim"],
+    )
+    cc_library(
+        name = name + "_shim",
+        testonly = testonly,
+        srcs = [name + "_shim.cc"],
+        copts = ["-Wno-sign-compare"],
+        deps = [":" + name + "_verilated"],
+    )
+    rust_library(
+        name = name,
+        testonly = testonly,
+        srcs = [name + ".rs"],
+        crate_name = name,
+        crate_root = name + ".rs",
+        edition = "2021",
+        # As for `verilog_unit()` (issue 532).
         link_deps = [":" + name + "_shim"],
     )
 

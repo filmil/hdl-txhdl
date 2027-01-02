@@ -3,6 +3,7 @@
 # Writes the C shim over a Verilated module and the Rust unit that
 # drives it, from the module's port list: see lib/foreign.bzl.
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("//lib:foreign.bzl", "verilog_model")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -17,4 +18,21 @@ rust_test(
     name = "vshim_test",
     crate = ":vshim",
     edition = "2021",
+)
+
+# The second form, `verilog_model()`, on a module with two clocks and a pin of
+# each kind of width.
+verilog_model(
+    name = "two_clocks",
+    testonly = True,
+    srcs = ["add_one.v"],
+    header = "two_clocks.v",
+    top = "two_clocks",
+)
+
+rust_test(
+    name = "model_test",
+    srcs = ["model_test.rs"],
+    edition = "2021",
+    deps = [":two_clocks"],
 )

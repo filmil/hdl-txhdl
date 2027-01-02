@@ -151,12 +151,25 @@ rust_binary(
 
 # The host's steps for a design that is cut over two boards (issue 2406), for
 # the two boards of the simulation too.
-cc_library(
+rust_library(
     name = "cut_run",
-    hdrs = [
-        "ask.h",
-        "cut_run.h",
-    ],
+    srcs = glob(["cut_run/*.rs"]),
+    crate_root = "cut_run/lib.rs",
+    edition = "2021",
+    visibility = ["//firesim/ax7a200b/counter:__pkg__"],
+)
+
+rust_test(
+    name = "cut_run_test",
+    size = "small",
+    crate = ":cut_run",
+    edition = "2021",
+)
+
+# What FireSim's programs for the two halves ask with, over a socket.
+cc_library(
+    name = "ask",
+    hdrs = ["ask.h"],
     includes = ["."],
     visibility = ["//firesim/ax7a200b/counter:__pkg__"],
 )
