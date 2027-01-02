@@ -6,17 +6,18 @@ A serial line has no mark that says where a word begins. The receiver of
 a transceiver finds where a character begins by the comma, a pattern of
 bits that no other characters make. It then hands over four characters a
 clock, and has to begin with one of them. The transceiver of a
-seven-series FPGA puts the comma on character 0 or on character 2, and
-which of the two it is may change each time the receiver starts.
+seven-series FPGA may put the comma on any of the four, and which one it
+is may change each time the receiver starts.
 
 \code{LineOrder} in \code{//lib/parts} stands between such a receiver and
 the \code{BoardLink} of section~\ref{sec:x-boardlink}, which wants the
 first character on character 0. The line's idle beat is a comma and three
 fixed characters, so it looks different in each position. Eight good ones
 in one position are the order, with no bad character between them, none
-in the other position, and never \code{LOST} beats from one to the next.
-In the second position half a beat is held back and joined to half of the
-next, in one more clock.
+in another position, and never \code{LOST} beats from one to the next.
+Where the first character is not on character 0, the characters from it on
+are held back and joined to the first ones of the next beat, in one more
+clock.
 
 \subsection{How the order is lost}
 
@@ -42,12 +43,13 @@ may begin the receiver again.
 
 \subsection{What was checked}
 
-The tests give the part both positions, a change from one to the other
-with and without a reset, a bad character at each place among the eight
+The tests give the part all four positions, a change from each to each
+other with and without a reset, a bad character at each place among the eight
 idle beats and between them, idle beats too far apart, lines full of the
 longest frames, silence, noise, and a clock that stops. Two ends of
-\code{BoardLink} with the part before each pass their words in all four
-pairs of positions. The example is checked against its netlist, at the
+\code{BoardLink} with the part before each pass their words in all sixteen
+pairs of positions, and none where the characters of each half are
+exchanged. The example is checked against its netlist, at the
 ports and at every register. No transceiver was part of any of this: its
 place is taken by a few lines that shift the characters.
 
@@ -55,13 +57,13 @@ place is taken by a few lines that shift the characters.
 \centering
 \input{lineorder_timing.tex}
 \caption{The line comes in order. The idle beats in \code{data} have
-their comma, \code{bc}, on character 2. After the eighth of them
+their comma, \code{bc}, on character 3. After the eighth of them
 \code{turn} changes and \code{line\_valid} rises, and the frame that
-begins with \code{fb} in the middle of \code{data} is whole in
+begins with \code{fb} at the top of \code{data} is whole in
 \code{line\_data}.}
 \label{fig:x-lineorder}
 \end{figure*}
 
 \lstinputlisting[caption={\code{ex\_lineorder.rs}. Run with \code{bazel run //lib/examples:ex\_lineorder}.},label={lst:x-lineorder}]{lib/examples/ex_lineorder.rs}
 
-\lstinputlisting[style=ascii,caption={What \code{ex\_lineorder} printed when the build ran it: the line in order, a frame, the line lost with the cable out, and the frame again.},label={lst:x-lineorder-out}]{out_lineorder.txt}
+\lstinputlisting[style=ascii,caption={What \code{ex\_lineorder} printed when the build ran it: the line in order, a frame, the line lost with the cable out, and a frame in each of the three other places.},label={lst:x-lineorder-out}]{out_lineorder.txt}

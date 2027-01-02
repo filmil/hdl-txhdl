@@ -3,17 +3,18 @@
 //!
 //! A receiver with four characters a clock finds the borders of the
 //! characters by the comma, but not which of the four is the first. The
-//! seven-series one puts the comma on character 0 or on character 2, and
-//! which of the two it is changes from one start to the next. A
+//! seven-series one may put the comma on any of them, and which one it is
+//! changes from one start to the next. A
 //! [`crate::boardlink::BoardLink`] wants it on character 0. [`LineOrder`]
 //! stands between the two, on the line's clock:
 //!
 //! - It looks for the order: eight good idle beats
 //!   ([`crate::boardlink::IDLE`]) in one position, with no bad character
-//!   between them and none in the other position, and never `LOST` beats
+//!   between them and none in another position, and never `LOST` beats
 //!   from one to the next without another.
-//! - It gives the beats in that order. In the second position half a beat
-//!   is held back and joined to half of the next one.
+//! - It gives the beats in that order. Where the comma is not on character
+//!   0, the characters from the comma on are held back and joined to the
+//!   first ones of the next beat.
 //! - It says when the order is lost: when no good idle beat came for
 //!   `LOST` beats. A link's end puts one after each frame, so [`lost_after`]
 //!   gives a time that a line full of the longest frames never takes.
@@ -22,6 +23,11 @@
 //! is the level that lets the receiver look for commas. It is low while
 //! there is order, since a bad character may look like a comma, and the
 //! receiver would then move the borders of a line that was good.
+//!
+//! The unit takes the characters to be in the order they were sent. A line
+//! with the two of each half exchanged has the idle beats of one that
+//! begins on another character. It comes in order here, and no frame in it
+//! is right.
 //!
 //! # What the board's side sees
 //!
@@ -67,15 +73,15 @@ pub const fn lost_after(clocks: usize) -> usize {
 )]
 #[derive(Trace)]
 pub struct LineOrder<const LOST: usize, Domain: Clock> {
-    /// The upper half of the beat before, which is the lower half of a
-    /// word in the second position: its characters, marks and errors.
-    pub held: Reg<U<16>, Domain>,
+    /// Characters 1 to 3 of the beat before. A word that doesn't begin on
+    /// character 0 begins with the last ones of them.
+    pub held: Reg<U<24>, Domain>,
     /// The marks of `held`.
-    pub held_k: Reg<U<2>, Domain>,
+    pub held_k: Reg<U<3>, Domain>,
     /// The errors of `held`.
-    pub held_bad: Reg<U<2>, Domain>,
-    /// The first character is on character 2, and not on 0.
-    pub high: Reg<Bit, Domain>,
+    pub held_bad: Reg<U<3>, Domain>,
+    /// The character that the first one is on.
+    pub place: Reg<U<2>, Domain>,
     /// Good idle beats in that position, by eights.
     pub count: Reg<U<3>, Domain>,
     /// The line is in order.
@@ -111,7 +117,7 @@ impl<const LOST: usize, C: Clock> Default for LineOrder<LOST, Domain<C>> {
             held: Reg::default(),
             held_k: Reg::default(),
             held_bad: Reg::default(),
-            high: Reg::default(),
+            place: Reg::default(),
             count: Reg::default(),
             order: Reg::default(),
             since: Reg::default(),
@@ -159,39 +165,54 @@ impl<const LOST: usize, C: Clock>
             C::rising().await;
             let (data, k, bad, runs) =
                 (data.get(), k.get(), bad.get(), runs.get());
-            // The word in the second position: half of the beat before,
-            // then half of this one.
-            let data2 = cat!(data.slice::<0, 16>(), self.held.get());
-            let k2 = cat!(k.slice::<0, 2>(), self.held_k.get());
-            let bad2 = cat!(bad.slice::<0, 2>(), self.held_bad.get());
+            let (held, held_k, held_bad) =
+                (self.held.get(), self.held_k.get(), self.held_bad.get());
+            // The word that begins on each of the other characters: the last
+            // ones of the beat before, then the first ones of this one.
+            let data1 = cat!(data.slice::<0, 8>(), held);
+            let data2 = cat!(data.slice::<0, 16>(), held.slice::<8, 16>());
+            let data3 = cat!(data.slice::<0, 24>(), held.slice::<16, 8>());
+            let k1 = cat!(k.slice::<0, 1>(), held_k);
+            let k2 = cat!(k.slice::<0, 2>(), held_k.slice::<1, 2>());
+            let k3 = cat!(k.slice::<0, 3>(), held_k.slice::<2, 1>());
+            let bad1 = cat!(bad.slice::<0, 1>(), held_bad);
+            let bad2 = cat!(bad.slice::<0, 2>(), held_bad.slice::<1, 2>());
+            let bad3 = cat!(bad.slice::<0, 3>(), held_bad.slice::<2, 1>());
+            // At most one of these is an idle beat, since it has one mark.
             let idle0 = (data == IDLE) & (k == 1) & (bad == 0);
+            let idle1 = (data1 == IDLE) & (k1 == 1) & (bad1 == 0);
             let idle2 = (data2 == IDLE) & (k2 == 1) & (bad2 == 0);
-            let high = self.high.get();
+            let idle3 = (data3 == IDLE) & (k3 == 1) & (bad3 == 0);
+            // The one that is, as `place` has it.
+            let (odd, upper) = (idle1 | idle3, idle2 | idle3);
+            let idle = idle0 | odd | upper;
+            let at = cat!(upper, odd);
+            let place = self.place.get();
             let order = self.order.get();
-            let good = mux(high, idle2, idle0);
-            let other = mux(high, idle0, idle2);
-            let fault = mux(high, bad2, bad) != 0;
+            let (is0, is1, is2) = (place == 0, place == 1, place == 2);
+            let fault =
+                mux(is0, bad, mux(is1, bad1, mux(is2, bad2, bad3))) != 0;
             with!(self <= {
-                held: data.slice::<16, 16>(),
-                held_k: k.slice::<2, 2>(),
-                held_bad: bad.slice::<2, 2>(),
-                word: mux(high, data2, data),
-                marks: mux(high, k2, k),
+                held: data.slice::<8, 24>(),
+                held_k: k.slice::<1, 3>(),
+                held_bad: bad.slice::<1, 3>(),
+                word: mux(is0, data, mux(is1, data1, mux(is2, data2, data3))),
+                marks: mux(is0, k, mux(is1, k1, mux(is2, k2, k3))),
                 wrong: fault,
             });
             if !runs {
                 self.order.set(false);
                 self.count.set(0);
                 self.since.set(0);
-            } else if good {
+            } else if idle & (at == place) {
                 self.count.set(self.count + 1);
                 self.since.set(0);
                 if self.count == 7 {
                     self.order.set(true);
                     self.turned.set(!self.turned.get());
                 }
-            } else if !order & other {
-                self.high.set(!high);
+            } else if !order & idle {
+                self.place.set(at);
                 self.count.set(1);
                 self.since.set(0);
             } else if !order & fault {

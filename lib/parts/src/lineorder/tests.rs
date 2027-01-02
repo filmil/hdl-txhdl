@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! A line whose first character is on either of its two places, given to
-//! the unit beat by beat.
+//! A line whose first character is on any of the four, given to the unit
+//! beat by beat.
 use super::*;
 use crate::boardlink::{frame_clocks, START};
 use std::cell::Cell;
@@ -67,8 +67,8 @@ struct Seen {
 /// The unit with a receiver before it.
 struct Bench {
     run: Running<Pin<Box<dyn Future<Output = ()>>>>,
-    /// The receiver puts the first character on character 2.
-    high: bool,
+    /// The character that the receiver puts the first one on.
+    place: u32,
     /// The beat sent before.
     held: Beat,
     /// Sets the characters, the marks and the errors.
@@ -80,7 +80,7 @@ struct Bench {
 }
 
 impl Bench {
-    fn new<const LOST: usize, C: Clock + 'static>(high: bool) -> Self {
+    fn new<const LOST: usize, C: Clock + 'static>(place: u32) -> Self {
         while !C::rising_at(now()) {
             settle();
         }
@@ -104,7 +104,7 @@ impl Bench {
                 )
                 .await;
             })),
-            high,
+            place,
             held: Beat {
                 data: 0,
                 k: 0,
@@ -132,25 +132,25 @@ impl Bench {
         }
     }
     /// A bench that has not seen a clock yet, on the usual one.
-    fn usual(high: bool) -> Self {
-        Self::new::<64, DefaultClock>(high)
+    fn usual(place: u32) -> Self {
+        Self::new::<64, DefaultClock>(place)
     }
     /// How many clocks after a beat its word is seen: one for the unit's
-    /// register, and one more where half of it waits for the next beat.
+    /// register, and one more where a part of it waits for the next beat.
     fn late(&self) -> usize {
-        1 + self.high as usize
+        1 + (self.place != 0) as usize
     }
     /// One clock, with what another unit would read at its edge.
     fn beat(&mut self, sent: Beat) -> Seen {
         let held = std::mem::replace(&mut self.held, sent);
-        (self.set)(if self.high {
-            Beat {
-                data: sent.data << 16 | held.data >> 16,
-                k: (sent.k << 2 | held.k >> 2) & 15,
-                bad: (sent.bad << 2 | held.bad >> 2) & 15,
-            }
-        } else {
-            sent
+        let bits = self.place;
+        let four =
+            |sent: u8, held: u8| (sent << bits | held >> (4 - bits)) & 15;
+        let data = (sent.data as u64) << 32 | held.data as u64;
+        (self.set)(Beat {
+            data: (data >> (32 - 8 * bits)) as u32,
+            k: four(sent.k, held.k),
+            bad: four(sent.bad, held.bad),
         });
         self.run.cycle();
         (self.get)()
@@ -165,16 +165,16 @@ fn word(beat: Beat) -> Option<(u32, u8, bool)> {
     Some((beat.data, beat.k, beat.bad != 0))
 }
 
-/// Both places of the first character.
-const PLACES: [bool; 2] = [false, true];
+/// The places of the first character.
+const PLACES: [u32; 4] = [0, 1, 2, 3];
 
 /// From the eighth idle beat on every beat comes out as it was sent, with
 /// its bad characters told, and a bad one does not lose the line.
 #[test]
-fn either_place_is_put_in_order() {
-    for high in PLACES {
+fn every_place_is_put_in_order() {
+    for place in PLACES {
         let mut rng = Rng(7);
-        let mut bench = Bench::usual(high);
+        let mut bench = Bench::usual(place);
         let mut sent = vec![GOOD; 8];
         sent.extend(rng.frames(60));
         for beat in &mut sent[8..] {
@@ -191,18 +191,19 @@ fn either_place_is_put_in_order() {
     }
 }
 
-/// The first character moves to the other place, with a reset of the
+/// The first character moves to each other place, with a reset of the
 /// receiver and without one. The line is lost, and then in order again.
 #[test]
 fn the_place_changes() {
-    for high in PLACES {
+    for (place, by) in PLACES.iter().flat_map(|p| [1, 2, 3].map(|by| (*p, by)))
+    {
         for reset in [false, true] {
             let mut rng = Rng(11);
-            let mut bench = Bench::usual(high);
+            let mut bench = Bench::usual(place);
             bench.send(&[GOOD; 10]);
             let seen = bench.send(&rng.frames(9));
             assert!(seen.iter().all(|s| s.word.is_some()));
-            bench.high = !high;
+            bench.place = (place + by) % 4;
             if reset {
                 (bench.runs)(false);
                 bench.beat(rng.beat());
@@ -227,10 +228,10 @@ fn the_place_changes() {
 /// and so does one in a beat between them.
 #[test]
 fn a_bad_character_begins_the_count_again() {
-    for high in PLACES {
+    for place in PLACES {
         for at in 0..8 {
             for character in 0..4 {
-                let mut bench = Bench::usual(high);
+                let mut bench = Bench::usual(place);
                 let mut sent = [GOOD; 20];
                 sent[at].bad = 1 << character;
                 let seen = bench.send(&sent);
@@ -242,7 +243,7 @@ fn a_bad_character_begins_the_count_again() {
                     continue;
                 }
                 let mut rng = Rng(23);
-                let mut bench = Bench::usual(high);
+                let mut bench = Bench::usual(place);
                 let mut sent = [GOOD; 40];
                 for beat in sent.iter_mut().skip(1).step_by(2) {
                     *beat = rng.beat();
@@ -257,13 +258,30 @@ fn a_bad_character_begins_the_count_again() {
     }
 }
 
+/// The first idle beat in another place counts, also where the word of the
+/// place before has a bad character in the same clock. That word has the last
+/// characters of the beat before the idle one.
+#[test]
+fn the_first_idle_beat_of_a_place_counts() {
+    for (old, new) in [(1, 2), (1, 3), (1, 0), (2, 3), (2, 0), (3, 0)] {
+        let mut bench = Bench::usual(old);
+        bench.send(&[GOOD; 4]);
+        bench.place = new;
+        let mut sent = [GOOD; 12];
+        sent[0].bad = 8;
+        let seen = bench.send(&sent);
+        let first = seen.iter().position(|s| s.word.is_some());
+        assert_eq!(first, Some(8 + bench.late()));
+    }
+}
+
 /// The characters of an idle beat with other marks are data, and data does
 /// not bring the order or keep it.
 #[test]
 fn an_idle_beat_has_its_mark() {
-    for high in PLACES {
+    for place in PLACES {
         for k in (0..16).filter(|k| *k != GOOD.k) {
-            let mut bench = Bench::usual(high);
+            let mut bench = Bench::usual(place);
             let data = [Beat { k, ..GOOD }; 80];
             let seen = bench.send(&data);
             assert!(seen.iter().all(|s| s.word.is_none() && !s.turn));
@@ -277,9 +295,9 @@ fn an_idle_beat_has_its_mark() {
 /// Idle beats with `between` other ones between them bring the order at the
 /// eighth, or never where they are too far apart.
 fn sparse(between: usize, comes: bool) {
-    for high in PLACES {
+    for place in PLACES {
         let mut rng = Rng(29);
-        let mut bench = Bench::usual(high);
+        let mut bench = Bench::usual(place);
         let mut sent = vec![];
         for _ in 0..20 {
             sent.extend((0..between).map(|_| rng.beat()));
@@ -305,11 +323,11 @@ fn idle_beats_too_far_apart_are_not_counted_together() {
 /// bring it back in the same place, and the bit turns with the last.
 #[test]
 fn the_count_begins_again_after_the_order() {
-    for high in PLACES {
+    for place in PLACES {
         for reset in [false, true] {
             for more in 0..8 {
                 let mut rng = Rng(31);
-                let mut bench = Bench::usual(high);
+                let mut bench = Bench::usual(place);
                 bench.send(&vec![GOOD; 8 + more]);
                 // None of these beats is bad.
                 let lost: Vec<_> = (0..70).map(|_| rng.beat()).collect();
@@ -332,27 +350,32 @@ fn the_count_begins_again_after_the_order() {
     }
 }
 
-/// Seven idle beats on one place and seven on the other, again and again,
+/// Seven idle beats on one place and seven on another, again and again,
 /// are never eight.
 #[test]
 fn idle_beats_that_move_are_not_counted_together() {
-    let mut bench = Bench::usual(false);
-    for _ in 0..40 {
-        // The first after a move to character 2 has lost its lower half.
-        let sent = vec![GOOD; 7 + bench.high as usize];
-        let seen = bench.send(&sent);
-        assert!(seen.iter().all(|s| s.word.is_none() && !s.turn));
-        bench.high = !bench.high;
+    for (place, by) in PLACES.iter().flat_map(|p| [1, 2, 3].map(|by| (*p, by)))
+    {
+        let mut rng = Rng(37);
+        let mut bench = Bench::usual(place);
+        for _ in 0..40 {
+            // The last one is whole before the place changes.
+            let mut sent = [GOOD; 8];
+            sent[7] = rng.beat();
+            let seen = bench.send(&sent);
+            assert!(seen.iter().all(|s| s.word.is_none() && !s.turn));
+            bench.place = (bench.place + by) % 4;
+        }
+        assert!(bench.send(&[GOOD; 11])[10].word.is_some());
     }
-    assert!(bench.send(&[GOOD; 11])[10].word.is_some());
 }
 
 /// A line full of frames of `clocks` clocks, with every other of the idle
 /// beats between them bad, stays in order.
 fn full<const LOST: usize>(clocks: usize) {
-    for high in PLACES {
+    for place in PLACES {
         let mut rng = Rng(13);
-        let mut bench = Bench::new::<LOST, DefaultClock>(high);
+        let mut bench = Bench::new::<LOST, DefaultClock>(place);
         bench.send(&[GOOD; 10]);
         for n in 0..8 {
             let mut frame = rng.frame(clocks);
@@ -377,7 +400,7 @@ fn a_line_full_of_the_longest_frames_stays_in_order() {
 /// After `LOST` beats without a good idle one the line is lost, and after
 /// one less it is not. The beats are of a line that is silent, or noise.
 fn lost<const LOST: usize>() {
-    for high in PLACES {
+    for place in PLACES {
         for noise in [false, true] {
             let mut rng = Rng(17);
             let mut junk = |n: usize| -> Vec<Beat> {
@@ -391,7 +414,7 @@ fn lost<const LOST: usize>() {
                 };
                 (0..n).map(one).collect()
             };
-            let mut bench = Bench::new::<LOST, DefaultClock>(high);
+            let mut bench = Bench::new::<LOST, DefaultClock>(place);
             bench.send(&[GOOD; 10]);
             let mut sent = junk(LOST - 1);
             sent.push(GOOD);
@@ -418,9 +441,9 @@ fn a_line_with_no_idle_beat_is_lost_at_the_limit() {
 /// receiver in reset leaves it as it is.
 #[test]
 fn the_bit_turns_at_every_eighth_idle_beat() {
-    for high in PLACES {
+    for place in PLACES {
         let mut rng = Rng(19);
-        let mut bench = Bench::usual(high);
+        let mut bench = Bench::usual(place);
         let mut sent = vec![GOOD; 8];
         sent.extend(rng.frames(17));
         sent.push(GOOD);
@@ -472,7 +495,7 @@ fn a_clock_that_stops_leaves_the_bit() {
         settle();
     }
     let end = now() + Later::PERIOD;
-    let mut bench = Bench::new::<64, Halting>(false);
+    let mut bench = Bench::new::<64, Halting>(0);
     let moves = |bench: &mut Bench| {
         let seen = bench.send(&[GOOD; 40]);
         assert!(seen[10..].iter().all(|s| s.word.is_some()));

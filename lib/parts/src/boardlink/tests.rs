@@ -98,7 +98,7 @@ impl<const FRAME: usize> LinkConfig for Least<FRAME> {
 }
 
 /// The least times for a frame of five clocks, on a way that is longer by
-/// [`LineOrder`]: by its register, and by the half of a beat that waits.
+/// [`LineOrder`]: by its register, and by the part of a beat that waits.
 struct Ordered;
 impl LinkConfig for Ordered {
     const TRIES: usize = Short::TRIES;
@@ -284,9 +284,14 @@ struct User {
 struct World {
     lanes: [RefCell<Lane>; 2],
     users: [RefCell<User>; 2],
-    /// The receiver of this lane puts the first character on character 2.
+    /// The receiver of this lane puts the first character on this one.
     /// Only [`ordered`] has such a receiver.
-    high: [Cell<bool>; 2],
+    place: [Cell<usize>; 2],
+    /// The two characters of each half are exchanged: of the halves that were
+    /// sent, and of those that the receiver gives.
+    swapped: [Cell<bool>; 2],
+    /// The characters are in order.
+    ordered: [Cell<bool>; 2],
     /// Restart this end.
     restart: [Cell<bool>; 2],
     session: [Cell<u64>; 2],
@@ -310,7 +315,9 @@ impl World {
         Rc::new(World {
             lanes: [seed, !seed].map(|s| RefCell::new(Lane::new(s))),
             users: Default::default(),
-            high: Default::default(),
+            place: Default::default(),
+            swapped: Default::default(),
+            ordered: Default::default(),
             restart: Default::default(),
             session: Default::default(),
             up: Default::default(),
@@ -556,7 +563,7 @@ async fn ordered<C: Clock, D: Clock>(
     let (at, at_in) = signal::<U<32>, D>();
     let (at_k, at_k_in) = signal::<U<4>, D>();
     let (at_bad, at_bad_in) = signal::<U<4>, D>();
-    let (search, _search_in) = signal::<Bit, D>();
+    let (search, search_in) = signal::<Bit, D>();
     let (turn, _turn_in) = signal::<Bit, D>();
     let mut order = <LineOrder![LOST = 64, Domain = D]>::default();
     let receiver = async {
@@ -565,20 +572,33 @@ async fn ordered<C: Clock, D: Clock>(
         loop {
             D::rising().await;
             assert!(on_in.get().to_bool(), "a beat in every clock");
+            world.ordered[end].set(!search_in.get().to_bool());
             let bad = 15 * bad_in.get().to_bool() as u128;
             let beat = [data_in.get().raw(), k_in.get().raw(), bad];
-            let half = [16, 2, 2];
-            let [d, k, b] = std::array::from_fn(|i| {
-                if world.high[end].get() {
-                    beat[i] << half[i] | held[i] >> half[i]
-                } else {
-                    beat[i]
-                }
+            // The bits of a character in each, and the lower one of a half.
+            let (size, low) = ([8, 1, 1], [0x00ff_00ff, 5, 5]);
+            let halves = |which: usize, beat: [u128; 3]| -> [u128; 3] {
+                std::array::from_fn(|i| {
+                    if world.swapped[which].get() {
+                        (beat[i] & low[i]) << size[i]
+                            | beat[i] >> size[i] & low[i]
+                    } else {
+                        beat[i]
+                    }
+                })
+            };
+            let beat = halves(0, beat);
+            let place = world.place[end].get();
+            let given = std::array::from_fn(|i| {
+                let all = beat[i] << (size[i] * place)
+                    | held[i] >> (size[i] * (4 - place));
+                all & ((1 << (4 * size[i])) - 1)
             });
             held = beat;
-            at.set(U::<32>::from(d & 0xffff_ffff));
-            at_k.set(U::<4>::from(k & 15));
-            at_bad.set(U::<4>::from(b & 15));
+            let [d, k, b] = halves(1, given);
+            at.set(U::<32>::from(d));
+            at_k.set(U::<4>::from(k));
+            at_bad.set(U::<4>::from(b));
         }
     };
     join!(
@@ -850,12 +870,12 @@ words_pass!(
 /// the first character, and nothing is sent twice. They pass again after
 /// both places have changed in a session, and with damage.
 #[test]
-fn words_pass_from_either_place() {
-    for places in 0..4 {
-        let world = World::new(40 + places);
-        let high = [places & 1 != 0, places & 2 != 0];
-        world.high[0].set(high[0]);
-        world.high[1].set(high[1]);
+fn words_pass_from_every_place() {
+    for places in 0..16 {
+        let world = World::new(40 + places as u64);
+        let place = [places % 4, places / 4];
+        world.place[0].set(place[0]);
+        world.place[1].set(place[1]);
         let mut run = Running::new(pair!(
             world, Ordered, 2, 64, 96, 4, 16, Slow, Second, ordered
         ));
@@ -864,11 +884,36 @@ fn words_pass_from_either_place() {
         settles(&mut run, &world);
         assert_eq!(world.runs.get(), 1, "the link stayed up");
         assert_eq!(world.resends(), 0, "nothing was lost");
-        world.high[0].set(!high[0]);
-        world.high[1].set(!high[1]);
+        // Each end goes from each place to each other one.
+        world.place[0].set((place[0] + 1 + place[1] % 3) % 4);
+        world.place[1].set((place[1] + 1 + place[0] % 3) % 4);
         settles(&mut run, &world);
         world.errors(200);
         ticks(&mut run, &world, 20_000);
+        settles(&mut run, &world);
+    }
+}
+
+/// A line with the characters of each half exchanged comes in order too, on
+/// another character, and no frame in it is right. So no session begins and
+/// no word is taken, until the line is as it was sent.
+#[test]
+fn no_word_passes_with_the_characters_exchanged() {
+    for (which, place) in (0..8).map(|i| (i / 4, i % 4)) {
+        let world = World::new(60 + place as u64);
+        world.place[0].set(place);
+        world.place[1].set(3 - place);
+        world.swapped[which].set(true);
+        let mut run = Running::new(pair!(
+            world, Ordered, 2, 64, 96, 4, 16, Slow, Second, ordered
+        ));
+        for _ in 0..60_000 {
+            ticks(&mut run, &world, 1);
+            assert!(!world.up.iter().any(|up| up.get()), "no session");
+        }
+        assert!(world.ordered.iter().all(|o| o.get()), "both are in order");
+        assert!(world.all().iter().all(|n| *n == 0), "no word is taken");
+        world.swapped[which].set(false);
         settles(&mut run, &world);
     }
 }

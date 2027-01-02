@@ -1037,7 +1037,7 @@ waveform(
 )
 
 # The characters of a recovered line put in order: the line comes in order
-# in the second position, and a frame. Issue 2312.
+# with the first one on character 3, and a frame. Issues 2312 and 2430.
 waveform(
     name = "lineorder",
     example = "//lib/examples:ex_lineorder",
