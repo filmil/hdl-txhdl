@@ -32,8 +32,9 @@
 // clock is, and not for half of it. The guide says nothing on that. The same
 // report shows the width of its pulses against what the transceiver wants.
 //
-// `rx_done`, `rx_pma`, `tx_done` and the lock belong to no clock here. The
-// reset units bring them over.
+// `rx_pma` and the lock belong to no clock. `tx_done` is on TXUSRCLK2, which is
+// `clk_board` (p. 43), and `rx_done` on RXUSRCLK2, which is `clk_line` (p. 51).
+// The reset units take all four over two flip-flops.
 //
 // The same transceiver is set in the bit error test of the two cages, and
 // `gtp_lists_test` compares the two: a difference has to be listed there.

@@ -17,12 +17,24 @@
 //
 // A line's clock stands still while its receiver is being reset, and with
 // the cable out nobody promises one at all. So nothing waits for an edge of
-// it without a limit. What was on it keeps its value, `line_valid` too, and is
-// taken when the clock goes on. The link covers that by its quiet time, which
-// it counts in beats of the line.
+// it without a limit. What was on it keeps its value, `line_valid` too. When
+// the clock goes on, `line_valid` may stay high for up to three beats more,
+// until the line's side knows that the receiver doesn't run, and what they
+// bring is no word. Nothing comes of them: `restart` is high from before, the
+// link is quiet as long as it is, and its quiet time, which it counts in beats
+// of the line, only begins after it. `search` and `turn` may change in these
+// beats too. The receiver isn't done with its reset then, `RxReset` heeds no
+// `turn` before it is, and the order is looked for anew.
 //
 // `restart` is high when the link has to begin anew: the lock was lost, or the
 // receiver does not run. The second is there to be safe; no test shows a need.
+//
+// `late` of `RxReset` is open in both lanes. It says that the register of the
+// width was written back after the receiver had looked at it, which may leave
+// the receiver with the wrong width. Then it finds no order in the line, `turn`
+// stands still, and the watchdog begins the whole reset again within 1 ms. So
+// it costs a start, and if it came each time, the lane would never come up. The
+// bit error test shows the same output to its host.
 `default_nettype none
 `timescale 1ps / 1ps
 
