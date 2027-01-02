@@ -351,3 +351,264 @@ impl Unit for Parent {
 fn an_escaped_port_and_a_child_in_capitals_are_refused() {
     let _ = Parent::lowered("parent").vhdl();
 }
+
+/// An inlined function that reads its argument twice, and a `let` of its
+/// own: a wire each.
+#[lower]
+fn folded(x: U<8>) -> U<8> {
+    let s = x ^ (x >> 1u32);
+    s + (s >> 2u32)
+}
+
+/// Registers with the names of those wires, and of a closure's.
+#[derive(Trace, Default)]
+pub struct Inlined {
+    pub folded_x_1: Reg<U<8>>,
+    pub folded_s_2: Reg<U<8>>,
+    pub half_y_3: Reg<U<8>>,
+}
+
+#[lower]
+impl Unit for Inlined {
+    async fn run(&mut self, a: In<U<8>>, q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            self.folded_x_1.set(folded(a.get() + 1));
+            let half = |y: U<8>| y ^ (y >> 3u32);
+            self.half_y_3.set(half(a.get() + 2));
+            self.folded_s_2.set(self.folded_x_1.get());
+            q.set(self.folded_s_2.get() ^ self.half_y_3.get());
+        }
+    }
+}
+
+#[test]
+fn an_inlined_calls_wire_gives_way_and_its_readers_follow() {
+    let l = Inlined::lowered("inlined");
+    once(
+        l.verilog(),
+        &[
+            "assign folded_x_1_w = (a + 8'h1);",
+            "assign folded_s_2_w = (folded_x_1_w ^ (folded_x_1_w >>",
+            "folded_x_1 <= (folded_s_2_w + (folded_s_2_w >>",
+            "assign half_y_3_w = (a + 8'h2);",
+            "half_y_3 <= (half_y_3_w ^ (half_y_3_w >>",
+            "folded_s_2 <= folded_x_1;",
+        ],
+    );
+    let v = l.vhdl();
+    for want in [
+        "folded_s_2_w <= (folded_x_1_w xor ",
+        "folded_x_1 <= (folded_s_2_w + ",
+        "half_y_3 <= (half_y_3_w xor ",
+    ] {
+        assert!(v.contains(want), "no `{want}` in\n{v}");
+    }
+}
+
+/// A `let` with the name of a wire that a call before it has made, and a
+/// register of that name too.
+#[derive(Trace, Default)]
+pub struct LetAfter {
+    pub folded_x_1: Reg<U<8>>,
+    pub n: Reg<U<8>>,
+}
+
+#[lower]
+impl Unit for LetAfter {
+    async fn run(&mut self, a: In<U<8>>, q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            self.folded_x_1.set(folded(a.get() + 1));
+            let folded_x_1 = a.get() + 2;
+            self.n.set(folded_x_1 ^ (folded_x_1 >> 3u32));
+            q.set(self.folded_x_1.get() ^ self.n.get());
+        }
+    }
+}
+
+#[test]
+fn a_let_gives_way_to_an_inlined_calls_wire() {
+    once(
+        LetAfter::lowered("let_after").verilog(),
+        &[
+            "assign folded_x_1_w_w = (a + 8'h1);",
+            "assign folded_s_2 = (folded_x_1_w_w ^ (folded_x_1_w_w >>",
+            "assign folded_x_1_w = (a + 8'h2);",
+            "n <= (folded_x_1_w ^ (folded_x_1_w >>",
+        ],
+    );
+}
+
+/// The same without the register.
+#[derive(Trace, Default)]
+pub struct LetAlone {
+    pub m: Reg<U<8>>,
+    pub n: Reg<U<8>>,
+}
+
+#[lower]
+impl Unit for LetAlone {
+    async fn run(&mut self, a: In<U<8>>, q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            self.m.set(folded(a.get() + 1));
+            let folded_x_1 = a.get() + 2;
+            self.n.set(folded_x_1 ^ (folded_x_1 >> 3u32));
+            q.set(self.m.get() ^ self.n.get());
+        }
+    }
+}
+
+#[test]
+fn a_let_gives_way_with_no_register_of_the_name() {
+    once(
+        LetAlone::lowered("let_alone").verilog(),
+        &[
+            "assign folded_x_1 = (a + 8'h1);",
+            "assign folded_s_2 = (folded_x_1 ^ (folded_x_1 >>",
+            "assign folded_x_1_w = (a + 8'h2);",
+            "n <= (folded_x_1_w ^ (folded_x_1_w >>",
+        ],
+    );
+}
+
+/// A call in each arm of an `if` and of a `match`, and a register with the
+/// name of the wire in the second of each.
+#[derive(Trace, Default)]
+pub struct Arms {
+    pub folded_x_3: Reg<U<8>>,
+    pub folded_s_8: Reg<U<8>>,
+}
+
+#[lower]
+impl Unit for Arms {
+    async fn run(&mut self, (a, which): (In<U<8>>, In<Bit>), q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            if which.get() {
+                self.folded_x_3.set(folded(a.get() + 1));
+            } else {
+                self.folded_x_3.set(folded(a.get() + 2));
+            }
+            self.folded_s_8.set(match which.get() {
+                Bit::One => folded(a.get() + 3),
+                Bit::Zero => folded(a.get() + 4),
+            });
+            q.set(self.folded_x_3.get() ^ self.folded_s_8.get());
+        }
+    }
+}
+
+#[test]
+fn a_call_in_an_arm_has_the_wire_of_its_own() {
+    once(
+        Arms::lowered("arms").verilog(),
+        &[
+            "assign folded_s_2 = (folded_x_1 ^ (folded_x_1 >>",
+            "assign folded_x_3_w = (a + 8'h2);",
+            "assign folded_s_4 = (folded_x_3_w ^ (folded_x_3_w >>",
+            "assign folded_s_6 = (folded_x_5 ^ (folded_x_5 >>",
+            "assign folded_s_8_w = (folded_x_7 ^ (folded_x_7 >>",
+            "folded_x_3 <= (folded_s_2 + (folded_s_2 >>",
+            "folded_x_3 <= (folded_s_4 + (folded_s_4 >>",
+            "(folded_s_6 + (folded_s_6 >>",
+            "(folded_s_8_w + (folded_s_8_w >>",
+        ],
+    );
+}
+
+/// A call within a function that is inlined, of a value that has a wire
+/// already.
+#[lower]
+fn mixed(y: U<8>) -> U<8> {
+    let t = y ^ (y >> 3u32);
+    folded(t) ^ t
+}
+
+#[derive(Trace, Default)]
+pub struct Within {
+    pub mixed_t_2: Reg<U<8>>,
+}
+
+#[lower]
+impl Unit for Within {
+    async fn run(&mut self, a: In<U<8>>, q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            self.mixed_t_2.set(mixed(a.get() + 1));
+            q.set(self.mixed_t_2.get());
+        }
+    }
+}
+
+/// A value that has a wire gets no second one in the call within.
+#[test]
+fn a_call_within_a_call_reads_the_wire_by_its_second_name() {
+    let l = Within::lowered("within");
+    let wires: Vec<&str> = l.wires.iter().map(|(w, _)| w.as_str()).collect();
+    assert_eq!(wires, ["mixed_y_1", "mixed_t_2_w", "folded_s_3"]);
+    once(
+        l.verilog(),
+        &["assign folded_s_3 = (mixed_t_2_w ^ (mixed_t_2_w >>"],
+    );
+}
+
+/// A parameter and a function with names that only Rust's `r#` allows.
+#[lower]
+fn r#final(r#in: U<8>) -> U<8> {
+    r#in ^ (r#in >> 1u32)
+}
+
+#[derive(Trace, Default)]
+pub struct Raw {
+    pub final_in_1: Reg<U<8>>,
+}
+
+#[lower]
+impl Unit for Raw {
+    async fn run(&mut self, a: In<U<8>>, q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            self.final_in_1.set(r#final(a.get() + 1));
+            q.set(self.final_in_1.get());
+        }
+    }
+}
+
+#[test]
+fn a_raw_name_makes_a_name_of_the_netlist() {
+    let v = Raw::lowered("raw").verilog();
+    assert!(!v.contains('#'), "{v}");
+    once(
+        v,
+        &[
+            "assign final_in_1_w = (a + 8'h1);",
+            "final_in_1 <= (final_in_1_w ^ (final_in_1_w >>",
+        ],
+    );
+}
+
+/// The `let` before the call, whose wire gives way to a field alone.
+#[derive(Trace, Default)]
+pub struct LetBefore {
+    pub n: Reg<U<8>>,
+}
+
+#[lower]
+impl Unit for LetBefore {
+    async fn run(&mut self, a: In<U<8>>, q: Out<U<8>>) {
+        loop {
+            DefaultClock::rising().await;
+            let folded_x_1 = a.get() + 2;
+            self.n.set(folded(a.get() + 1) ^ folded_x_1);
+            q.set(self.n.get() ^ folded_x_1);
+        }
+    }
+}
+
+#[test]
+#[should_panic(expected = "would declare `folded_x_1` twice")]
+fn a_let_before_the_call_is_refused() {
+    let _ = LetBefore::lowered("let_before");
+}
